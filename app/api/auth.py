@@ -39,7 +39,9 @@ ROLE_SCOPES: dict[str, set[str]] = {
         # fingerprint builds) are day-to-day operation, not administration:
         # the manager may run and steer them (owner decision 2026-10-16).
         # QWEN provider/model/API-key changes use the separate, admin-only
-        # `settings:write` scope.
+        # `settings:write` scope. The resumable «Обновление базы» pipeline is
+        # also admin-only (`pipeline:write`, 28.11.2026): the UI hides it from
+        # the manager, so the API must not be a way around that decision.
         "jobs:read",
         "jobs:write",
         # Names for the addresses (schema/022) are day-to-day curation work,

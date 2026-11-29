@@ -82,6 +82,15 @@ data/crops/
 data/models/
 weights/
 *.pt
+*.part
+
+# Generated experiment data, derived media and local reports
+data/experiments/
+data/clip/
+data/yolo/
+data/reports/
+data/fingerprints/pca.npz
+data/fingerprints/pca_whitening_experiment.npz
 
 # Windows demo deployment: local env, data and photo drop folder
 deploy/windows/.env.demo

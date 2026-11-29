@@ -417,6 +417,21 @@ def get_live_recognition_quality(hybrid_run_id: int | None = Query(None, ge=1)):
     return live_snapshot(hybrid_run_id)
 
 
+@read_router.get("/v1/recognition-quality/all", response_model=None)
+def get_all_recognition_quality(mode: str = Query("current", pattern="^(current|history)$")):
+    """
+    Качество сортировки за все периоды (вкладка «Качество»).
+
+    В отличие от `/live`, считает по всем фото базы с учётом ручных
+    исправлений адреса, нормализации названий и порогов уверенности. В таблице
+    — фото в слепке, распознанные фото, совпадение, путаница и рекомендации.
+    """
+
+    from app.api.recognition_quality_all import all_snapshot
+
+    return all_snapshot(mode)
+
+
 @read_router.get("/v1/recognition-quality/runs", response_model=None)
 def list_recognition_quality_runs(limit: int = Query(20, ge=1, le=100)):
     """Последние завершённые HYBRID-прогоны (выбор периода в «Качестве»)."""
@@ -3939,7 +3954,7 @@ def run_ingest(request: SourceRunRequest):
 @jobs_router.post(
     "/v1/pipeline/start",
     status_code=202,
-    dependencies=[Depends(require_scope("jobs:write"))],
+    dependencies=[Depends(require_scope("pipeline:write"))],
 )
 def start_pipeline_run(request: PipelineStartRequest):
     """Start a fresh run (a stopped run is superseded)."""
@@ -3979,9 +3994,9 @@ def start_pipeline_run(request: PipelineStartRequest):
 
 @jobs_router.post(
     "/v1/pipeline/{run_id}/stop",
-    dependencies=[Depends(require_scope("jobs:write"))],
+    dependencies=[Depends(require_scope("pipeline:write"))],
 )
-def stop_pipeline_run(run_id: int, principal=Depends(require_scope("jobs:write"))):
+def stop_pipeline_run(run_id: int, principal=Depends(require_scope("pipeline:write"))):
     from app.supervisor import runs as pipeline_runs
 
     # Имя в журнале: видно, кто приостановил процесс.
@@ -3997,7 +4012,7 @@ def stop_pipeline_run(run_id: int, principal=Depends(require_scope("jobs:write")
 
 @jobs_router.post(
     "/v1/pipeline/{run_id}/resume",
-    dependencies=[Depends(require_scope("jobs:write"))],
+    dependencies=[Depends(require_scope("pipeline:write"))],
 )
 def resume_pipeline_run(run_id: int):
     from app.supervisor import runs as pipeline_runs

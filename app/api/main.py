@@ -275,6 +275,12 @@ def _mount_spa(app: FastAPI) -> None:
         if not ENABLE_DOCS and full_path in docs_paths:
             raise HTTPException(status_code=404, detail="not found")
 
+        # Неизвестный /api-путь не должен подменяться оболочкой SPA: клиент
+        # вызовет response.json(), получит «<!DOCTYPE html>» и покажет
+        # непонятную ошибку вместо «такой ручки нет» (28.11.2026).
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="not found")
+
         candidate = SPA_DIST / full_path
 
         if full_path and candidate.is_file():

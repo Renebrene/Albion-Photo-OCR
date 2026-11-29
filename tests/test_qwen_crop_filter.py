@@ -157,3 +157,51 @@ def test_deferred_crop_is_read_when_everything_is_empty(monkeypatch):
     # правило multi_crop_full_frame, фильтр его не меняет.
     assert harness.order[:2] == ["main.jpg", "second.jpg"]
     assert harness.saved["fields"]["description"] == "Баннер «Покров»"
+
+
+def test_retry_reads_deferred_crop_too(monkeypatch):
+    """Повтор пустых кропов не должен терять рекламу из отложенного."""
+
+    harness = _CropHarness(
+        monkeypatch,
+        readings={"main.jpg": "", "second.jpg": ""},
+        order=[],
+    )
+    harness.install(monkeypatch)
+
+    monkeypatch.setattr(
+        crop_quality, "order_crops", lambda paths, threshold: (["main.jpg"], ["second.jpg"])
+    )
+
+    calls = {"main.jpg": 0, "second.jpg": 0}
+
+    def fake_analyze(path, config=None):
+        if path in calls:
+            calls[path] += 1
+            text = (
+                "Баннер «Покров»"
+                if path == "second.jpg" and calls[path] == 2
+                else ""
+            )
+        else:
+            text = ""
+
+        return ({"description": text, "client": None, "brand": None, "category": None,
+                 "tags": []}, {}, 0.1)
+
+    monkeypatch.setattr(processor, "analyze_image", fake_analyze)
+
+    processor.run_photo("PH_" + "cd" * 12)
+
+    # Оба кропов прочитаны дважды: первый проход и повтор.
+    assert calls == {"main.jpg": 2, "second.jpg": 2}
+    assert harness.saved["fields"]["description"] == "Баннер «Покров»"
+
+
+def test_available_flag_shows_failed_model_load(monkeypatch):
+    monkeypatch.setattr(crop_quality, "_failed", False)
+    monkeypatch.setattr(crop_quality, "_CENTROIDS", (object(), object()))
+    assert crop_quality.available() is True
+
+    monkeypatch.setattr(crop_quality, "_failed", True)
+    assert crop_quality.available() is False

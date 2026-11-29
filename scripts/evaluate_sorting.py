@@ -62,7 +62,12 @@ _FILENAME_ADDRESS_ALIASES = (
     # «Комарова 13»; «левый/правый» при Вагулевского — стороны Стачки /
     # Вагулевского.
     (("таганрогская", "1572"), "Таганрогская 157"),
-    (("космонавтов", "сжм"), "Космонавтов 14-16 А на квадро"),
+    # 28.11.2026: «на СЖМ» у Космонавтов 42 — это отдельный экран «на
+    # Северный», а не 14-16 А на квадро. Раньше широкий алиас забирал
+    # подписи 42/СЖМ у экрана 180 и оставлял его без подписанных кадров.
+    (("космонавтов", "42", "сжм"), "Космонавтов 42 А на Северный"),
+    (("космонавтов", "14", "16", "сжм"), "Космонавтов 14-16 А на квадро"),
+    (("космонавтов", "14а", "16а", "сжм"), "Космонавтов 14-16 А на квадро"),
     (("ленина", "жд"), "Ленина 217 / ЖД"),
     (("комарвоа",), "Комарова 13"),
     (("вагулевского", "левый"), "Вагулевского (левый)"),
@@ -72,9 +77,17 @@ _FILENAME_ADDRESS_ALIASES = (
     # словами, поэтому их алиасы стоят раньше общего «14-16». Порядок
     # важен: проверяются до обычного префиксного поиска.
     (("космонавтов", "квадро"), "Космонавтов 14-16 А на квадро"),
+    # «14А-16А … в сторону центра» и «14-16 в центр» — это экран 175,
+    # а не 14а (173). Без этих алиасов у экрана 175 не оставалось ни одной
+    # подписи, хотя слепок и подписанные кадры есть.
+    (("космонавтов", "14а", "16а", "центра"), "Космонавтов 14-16 Б в центр"),
+    (("космонавтов", "14", "16", "центр"), "Космонавтов 14-16 Б в центр"),
     (("космонавтов", "14", "16"), "Космонавтов 14а"),
     (("космонавтов", "14", "центр"), "Космонавтов 14а"),
     (("космонавтов", "42", "центр"), "Космонавтов 42 Б в центр"),
+    # 28.11.2026: «Комарова Добровольского А» — это «Ком./Добр. Поз. 3»;
+    # сторона в имени файла обязательна, иначе сюда попала бы и Б-сторона.
+    (("комарова", "добровольского"), "Ком./Добр. Поз. 3", "a"),
 )
 ALIAS_ADDRESS_IDS: dict[tuple[str, ...], int] = {}
 
@@ -102,9 +115,16 @@ def _alias_match(
     known = {address_id for address_id, _normalized in addresses}
     file_tokens = set(_address_tokens(filename))
 
-    for tokens, _name in _FILENAME_ADDRESS_ALIASES:
+    for entry in _FILENAME_ADDRESS_ALIASES:
+        tokens, _name = entry[0], entry[1]
+        # Третий элемент — ожидаемая сторона A/B: позволяет развести
+        # «Комарова Добровольского А» и «… Б» при одном наборе слов.
+        expected_side = entry[2] if len(entry) > 2 else None
+
         address_id = ALIAS_ADDRESS_IDS.get(tokens)
         if address_id is None or address_id not in known:
+            continue
+        if expected_side and _side(filename) != expected_side:
             continue
         if all(token in file_tokens for token in tokens):
             return address_id
@@ -261,7 +281,8 @@ def load_addresses() -> list[tuple[int, str]]:
         display.strip().lower(): address_id
         for address_id, display in ADDRESS_NAMES.items()
     }
-    for tokens, name in _FILENAME_ADDRESS_ALIASES:
+    for entry in _FILENAME_ADDRESS_ALIASES:
+        tokens, name = entry[0], entry[1]
         address_id = by_name.get(name.strip().lower())
         if address_id is not None:
             ALIAS_ADDRESS_IDS[tokens] = address_id

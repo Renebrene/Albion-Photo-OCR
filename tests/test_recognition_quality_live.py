@@ -6,7 +6,13 @@
 
 from __future__ import annotations
 
-from app.api.recognition_quality_live import build_snapshot, classify_influence
+from scripts import evaluate_sorting
+
+from app.api.recognition_quality_live import (
+    AddressMatcher,
+    build_snapshot,
+    classify_influence,
+)
 
 
 def _row(expected, predicted, *, original=None, changed=False):
@@ -18,6 +24,41 @@ def _row(expected, predicted, *, original=None, changed=False):
         "original": original,
         "changed": changed,
     }
+
+
+def test_address_matcher_uses_display_name_tokens(monkeypatch):
+    """Скелетон без пробелов не должен ломать поиск по имени файла."""
+
+    addresses = [
+        (142, "александровскаясмирновский", "Александровская / Смирновский"),
+        (168, "королевавозлемоста", "Королева возле моста"),
+    ]
+    monkeypatch.setattr(
+        evaluate_sorting,
+        "ADDRESS_NAMES",
+        {142: "Александровская / Смирновский", 168: "Королева возле моста"},
+    )
+
+    matcher = AddressMatcher(addresses)
+
+    assert matcher.match("Александровская Смирновский А (1).JPG") == 142
+    assert matcher.match("Королева возле моста A (1).JPG") == 168
+
+
+def test_address_matcher_falls_back_to_aliases(monkeypatch):
+    """Токен алиаса может отсутствовать в справочнике — это не «нет подписи»."""
+
+    addresses = [(164, "комарова13", "Комарова 13")]
+    monkeypatch.setattr(evaluate_sorting, "ADDRESS_NAMES", {164: "Комарова 13"})
+    monkeypatch.setattr(
+        evaluate_sorting,
+        "ALIAS_ADDRESS_IDS",
+        {("комарвоа",): 164},
+    )
+
+    matcher = AddressMatcher(addresses)
+
+    assert matcher.match("Комарвоа 13 А (1).JPG") == 164
 
 
 def test_influence_kind_explains_who_decided():

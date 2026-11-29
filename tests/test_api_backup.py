@@ -85,14 +85,17 @@ def test_archive_endpoint_refuses_unknown_files(backup_dir):
 def test_archive_endpoint_never_serves_a_traversal(backup_dir):
     """Попытка выйти из каталога бэкапа не должна отдавать состав архива.
 
-    URL с %2F нормализуется до /api/v1/backup/etc/passwd — это не маршрут API,
-    и ответ приходит от SPA; важно, что содержимое архива наружу не уходит.
-    Отказ самого сервиса на «../» проверен в tests/test_backup_service.py.
+    URL с %2F нормализуется до /api/v1/backup/etc/passwd — это не маршрут API.
+    Неизвестные /api-пути теперь отвечают JSON-404, а не оболочкой SPA;
+    главное — содержимое архива наружу не уходит. Отказ самого сервиса на
+    «../» проверен в tests/test_backup_service.py.
     """
 
     response = client.get("/api/v1/backup/archive/..%2F..%2Fetc%2Fpasswd")
 
-    assert not response.headers.get("content-type", "").startswith("application/json")
+    assert response.status_code == 404
+    assert response.headers.get("content-type", "").startswith("application/json")
+    assert "root:" not in response.text
 
 
 def test_run_requires_a_chosen_part(backup_dir, enqueued):

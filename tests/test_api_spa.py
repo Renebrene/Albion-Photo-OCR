@@ -39,3 +39,11 @@ def test_api_health_is_not_shadowed():
     response = client.get("/api/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_unknown_api_path_is_json_404_not_spa_html():
+    response = client.get("/api/v1/definitely-missing-endpoint")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["detail"] == "not found"

@@ -294,6 +294,17 @@ def crop_filter_enabled() -> bool:
     return True if stored is None else bool(stored)
 
 
+def _crop_filter_available() -> bool:
+    """Фактическая доступность фильтра для честного флага в настройках."""
+
+    try:
+        from app.qwen import crop_quality
+
+        return crop_quality.available()
+    except Exception:  # noqa: BLE001 - настройки должны читаться без модели
+        return False
+
+
 def default_crop_prompt() -> str:
     """Built-in billboard prompt (empty when the detector is not installed)."""
 
@@ -392,6 +403,8 @@ def public_settings() -> dict:
         "forbidden_words": forbidden_words(),
         # Откладывать ли чтение «мусорных» кропов до конца фото.
         "crop_filter_enabled": crop_filter_enabled(),
+        # Доступен ли фильтр фактически (модель/веса центроидов).
+        "crop_filter_available": _crop_filter_available(),
     }
 
 
@@ -1268,13 +1281,20 @@ def run_photo(
             except Exception:  # noqa: BLE001 - фильтр не обязателен
                 immediate_crops, deferred_crops = list(crop_paths), []
 
+        # Один путь может встретиться несколько раз (дубли регионов). Индекс
+        # берём по первому вхождению, чтобы не перепутать регион при повторе.
+        region_by_path: dict[str, int] = {}
+
+        for index, path in enumerate(crop_paths):
+            region_by_path.setdefault(path, index)
+
         def read_crop(crop_path: str) -> tuple[dict, dict, float] | None:
             """Прочитать один кроп и сохранить разбор в регион."""
 
-            region_index = crop_paths.index(crop_path)
+            region_index = region_by_path.get(crop_path)
             region = (
                 per_crop_regions[region_index]
-                if region_index < len(per_crop_regions)
+                if region_index is not None and region_index < len(per_crop_regions)
                 else None
             )
 
@@ -1363,9 +1383,12 @@ def run_photo(
         ):
             retried: list[tuple[dict, dict, float]] = []
 
-            # Порядок чтения сохраняем тот же, что у первого прохода: повтор
-            # пустых кропов должен повторять рекламу, а не мусор.
-            for crop_path in immediate_crops:
+            # Порядок чтения сохраняем тот же, что у первого прохода: сначала
+            # нормальные кропы, потом отложенные. Если отложенный кроп дал
+            # описание с первого раза, повтор не запускается; если всё было
+            # пусто — повторяем ВСЕ прочитанные кропы, иначе реклама из
+            # отложенного кропа теряется (дефект исправлен 28.11.2026).
+            for crop_path in [*immediate_crops, *deferred_crops]:
                 result = read_crop(crop_path)
 
                 if result is not None:

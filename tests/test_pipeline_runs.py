@@ -209,7 +209,7 @@ def test_pipeline_read_endpoints_require_read_scope(monkeypatch):
     assert response.status_code == 403
 
 
-def test_pipeline_start_requires_jobs_write_scope(monkeypatch):
+def test_pipeline_start_requires_pipeline_write_scope(monkeypatch):
     monkeypatch.setenv("SCENE_API_TOKENS", "tok:read")
     response = client.post(
         "/api/v1/pipeline/start",
@@ -217,6 +217,41 @@ def test_pipeline_start_requires_jobs_write_scope(monkeypatch):
         headers={"Authorization": "Bearer tok"},
     )
     assert response.status_code == 403
+
+
+def test_pipeline_mutations_reject_manager_jobs_write_token(monkeypatch):
+    """Разрыв прав закрыт: `jobs:write` Менеджера больше не пускает к прогону."""
+
+    monkeypatch.setenv("SCENE_API_TOKENS", "manager:jobs:write")
+    headers = {"Authorization": "Bearer manager"}
+
+    for path in (
+        "/api/v1/pipeline/start",
+        "/api/v1/pipeline/1/stop",
+        "/api/v1/pipeline/1/resume",
+    ):
+        response = client.post(path, json={}, headers=headers)
+        assert response.status_code == 403
+
+
+def test_pipeline_mutations_accept_pipeline_write_token(monkeypatch):
+    """Админский scope проходит проверку доступа (дальше — 409 от заглушки)."""
+
+    monkeypatch.setenv("SCENE_API_TOKENS", "admin:pipeline:write")
+
+    def busy(**_kwargs):
+        raise pipeline_runs.PipelineBusy("pipeline run already active")
+
+    _noop_launch_gate(monkeypatch)
+    monkeypatch.setattr(pipeline_runs, "create_run", busy)
+    monkeypatch.setattr(api_routes.sources, "current_folder", lambda: "")
+
+    response = client.post(
+        "/api/v1/pipeline/start",
+        json={},
+        headers={"Authorization": "Bearer admin"},
+    )
+    assert response.status_code == 409
 
 
 # ---------------------------------------------------------------------------

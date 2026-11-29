@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -179,21 +180,39 @@ class AddressMatcher:
     значимому слову оставляет десятки кандидатов — правила те же.
     """
 
-    def __init__(self, addresses: list[tuple[int, str]]) -> None:
+    def __init__(self, addresses: list[tuple]) -> None:
         # Приватный токенизатор скрипта: он и задаёт правила сопоставления.
-        from scripts.evaluate_sorting import _address_tokens
+        from scripts.evaluate_sorting import ADDRESS_NAMES, _address_tokens
 
         self._tokens = _address_tokens
+        self.addresses = [(item[0], item[1]) for item in addresses]
         self.by_token: dict[str, list[tuple[int, str]]] = defaultdict(list)
 
-        for address_id, normalized in addresses:
-            for token in set(_address_tokens(normalized)):
+        for item in addresses:
+            address_id, normalized = item[0], item[1]
+
+            # Важно: `normalized` — skeleton без пробелов, поэтому токены из
+            # него не совпадают с реальными словами имени файла. Берём
+            # отображаемое название (simple/legal), где пробелы есть.
+            display = (
+                item[2]
+                if len(item) > 2
+                else ADDRESS_NAMES.get(address_id, normalized)
+            )
+            tokens = set(_address_tokens(display)) | set(_address_tokens(normalized))
+
+            for token in tokens:
                 self.by_token[token].append((address_id, normalized))
 
-    def match(self, filename: str) -> int | None:
-        from scripts.evaluate_sorting import expected_address
+    def _resolve(
+        self, filename: str, tokens: set[str]
+    ) -> int | None:
+        from scripts.evaluate_sorting import (
+            _alias_match,
+            _intersection_match,
+            expected_address,
+        )
 
-        tokens = set(self._tokens(filename))
         candidates: list[tuple[int, str]] = []
         seen: set[int] = set()
 
@@ -206,9 +225,49 @@ class AddressMatcher:
                 candidates.append(item)
 
         if not candidates:
-            return None
+            # Алиас может состоять из слов, которых нет ни в одном названии
+            # справочника («Комарвоа» → Комарова 13). Быстрый индекс здесь
+            # пуст, но полный сопоставитель всё равно найти адрес может.
+            return _alias_match(filename, self.addresses) or _intersection_match(
+                filename, self.addresses
+            )
 
         return expected_address(filename, candidates)
+
+    @staticmethod
+    def _split_glued_tokens(filename: str) -> str:
+        """
+        Разделить слитные подписи «нагибина19_Б_001» на слова.
+
+        В части имён файлов улица и номер склеены, а сторона отделена
+        подчёркиванием: токенизатор справочника видит «нагибина19», а в
+        адресах — отдельные «нагибина» и «19». Из-за этого кандидатов не
+        находилось и кадры уходили в «нет подписанных».
+        """
+
+        text = filename.replace("_", " ").replace("-", " ")
+
+        return re.sub(
+            r"(?<=[a-zа-я])(?=\d)|(?<=\d)(?=[a-zа-я])", " ", text, flags=re.IGNORECASE
+        )
+
+    def match(self, filename: str) -> int | None:
+        # Сначала обычные токены: если они дают однозначный адрес, поведение
+        # совпадает с полным `expected_address` (в том числе для алиасов).
+        result = self._resolve(filename, set(self._tokens(filename)))
+
+        if result is not None:
+            return result
+
+        # Fallback только для слитных имён: расширяем токены, но сам запрос
+        # к `expected_address` оставляем исходным — правила сопоставления не
+        # меняются, меняется лишь набор кандидатов из индекса.
+        split = self._split_glued_tokens(filename)
+
+        if split != filename:
+            return self._resolve(filename, set(self._tokens(split)))
+
+        return None
 
 
 def _load_rows(hybrid_run_id: int) -> tuple[list[dict[str, Any]], dict[int, str], dict[int, int]]:

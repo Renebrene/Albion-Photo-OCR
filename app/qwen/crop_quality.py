@@ -77,6 +77,22 @@ def _load() -> bool:
             return False
 
 
+def available() -> bool:
+    """
+    Доступен ли фильтр на процессе: веса центроидов есть, загрузка не провалена.
+
+    Модель EfficientNet грузится лениво, поэтому эта проверка не дёргает
+    тяжёлый инференс — она нужна только для честного флага в `/v1/qwen/settings`.
+    """
+
+    if _failed:
+        return False
+
+    good, _empty = _centroids()
+
+    return good is not None
+
+
 def score(paths: list[str]) -> list[float] | None:
     """
     Оценки кропов для фильтра: «похоже на рекламный щит» минус «похоже на
