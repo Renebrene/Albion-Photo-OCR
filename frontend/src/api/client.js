@@ -222,6 +222,32 @@ function networkError(err) {
   return err
 }
 
+/**
+ * JSON-ответ с внятной ошибкой, если пришёл HTML (устарый backend, SPA-fallback
+ * или прокси). Раньше это выглядело как «Unexpected token '<'» без адреса.
+ */
+async function parseJsonResponse(response, url) {
+  const type = response.headers?.get?.('content-type') || ''
+
+  if (type && !/(application|text)\/([\w.+-]*\+)?json/.test(type)) {
+    const preview = (await response.text?.() || '')
+      .replace(/\s+/g, ' ')
+      .slice(0, 100)
+
+    throw new Error(
+      `Сервер вернул ${type} вместо JSON на ${url}. ` +
+      'Проверьте, что backend перезапущен после обновления. ' +
+      `Ответ: ${preview}`,
+    )
+  }
+
+  try {
+    return await response.json()
+  } catch (error) {
+    throw new Error(`Некорректный JSON от ${url}: ${error.message}`)
+  }
+}
+
 /** Один путь для всех JSON-запросов: единый разбор ошибок. */
 async function requestJson(url, { method = 'GET', body, keepalive = false, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const options = {
@@ -246,7 +272,7 @@ async function requestJson(url, { method = 'GET', body, keepalive = false, timeo
 
   if (!response.ok) throw await apiError(response)
 
-  return response.json()
+  return parseJsonResponse(response, url)
 }
 
 export async function downloadAuthenticated(url, filename) {
@@ -299,8 +325,8 @@ export async function downloadArchive(items, filename = 'photobase.zip') {
   URL.revokeObjectURL(objectUrl)
 }
 
-async function getJson(url) {
-  return requestJson(url)
+async function getJson(url, timeoutMs) {
+  return requestJson(url, timeoutMs === undefined ? {} : { timeoutMs })
 }
 
 export function login(name, password) {
@@ -646,6 +672,13 @@ export function fetchRecognitionQualityLive(hybridRunId = null) {
 
 export function fetchRecognitionQualityRuns() {
   return getJson(`${BASE}/v1/recognition-quality/runs`)
+}
+
+// Сводка качества за все периоды (вкладка «Качество» технического раздела).
+export function fetchRecognitionQualityAll() {
+  // Сводка считает по всему корпусу: запас на медленную базу больше обычных
+  // 30 с, иначе вкладка показывает «—» и оборванный запрос в консоли.
+  return getJson(`${BASE}/v1/recognition-quality/all`, 120_000)
 }
 
 // Albion cloud links (schema/039): upload selected media and list ready links.

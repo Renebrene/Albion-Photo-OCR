@@ -43,6 +43,12 @@
         <button class="header-action" id="headerSelectBtn" aria-label="Выбрать фото" title="Выбрать фото" style="display:none;">☑</button>
       </header>
 
+      <!-- Network state / queued changes -->
+      <div class="offline-banner" id="offlineBanner" hidden>
+        <span class="offline-banner-text" id="offlineBannerText"></span>
+        <button class="offline-banner-btn" id="offlineRetryBtn" hidden>Отправить</button>
+      </div>
+
       <!-- Search bar -->
       <div class="search-bar-container">
         <input class="search-bar" id="searchInput" placeholder="Поиск по адресам, клиентам, брендам..." autocomplete="off">

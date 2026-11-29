@@ -10,6 +10,7 @@
 import { api } from './api.js';
 import { auth } from './auth.js';
 import { registerPwa, forceUpdatePwa } from './pwa.js';
+import { QUEUE_EVENT, pendingCount, replayQueue } from './offline.js';
 
 // ===== Constants =====
 
@@ -151,8 +152,48 @@ const DOM = {
   previewCloseBottomBtn: document.getElementById('previewCloseBottomBtn'),
   toast: document.getElementById('toast'),
   buildVersion: document.getElementById('buildVersion'),
+  offlineBanner: document.getElementById('offlineBanner'),
+  offlineBannerText: document.getElementById('offlineBannerText'),
+  offlineRetryBtn: document.getElementById('offlineRetryBtn'),
   groupButtons: Array.from(document.querySelectorAll('[data-group]')),
 };
+
+// ===== Offline state =====
+
+/** Баннер сети: «нет связи» или «N изменений ждут отправки». */
+function updateOfflineBanner() {
+  const count = pendingCount();
+  const offline = navigator.onLine === false;
+  const visible = DOM.mainApp.style.display !== 'none' && (offline || count > 0);
+
+  DOM.offlineBanner.hidden = !visible;
+
+  if (!visible) return;
+
+  DOM.offlineBannerText.textContent = count
+    ? `Нет связи: ${count} изм. сохранено на устройстве — отправятся при восстановлении сети`
+    : 'Нет связи — данные доступны из кэша';
+  // Кнопка нужна только когда сеть есть: офлайн повтор всё равно не пройдёт.
+  DOM.offlineRetryBtn.hidden = !count || offline;
+}
+
+/** Отправить очередь целиком. Вызывается на `online` и по кнопке баннера. */
+async function flushOfflineQueue() {
+  if (navigator.onLine === false) {
+    updateOfflineBanner();
+    return;
+  }
+
+  try {
+    const result = await replayQueue(api);
+    updateOfflineBanner();
+
+    if (result.sent) showToast(`Отправлено изменений: ${result.sent}`);
+  } catch (error) {
+    console.warn('offline queue replay failed:', error);
+    updateOfflineBanner();
+  }
+}
 
 // ===== Helpers =====
 
@@ -2120,6 +2161,7 @@ async function doLogin() {
 function showMainApp(user) {
   DOM.loginScreen.classList.add('hidden');
   DOM.mainApp.style.display = 'flex';
+  updateOfflineBanner();
 
   DOM.drawerAvatar.textContent = (user.name || '?').slice(0, 1).toUpperCase();
   DOM.drawerUserName.textContent = user.name || '—';
@@ -2136,6 +2178,7 @@ async function doLogout() {
 
   DOM.loginScreen.classList.remove('hidden');
   DOM.mainApp.style.display = 'none';
+  updateOfflineBanner();
 
   // Полный сброс пользовательского состояния: следующий вход может быть
   // под другой учётной записью, и чужие сердечки/подборки не должны
@@ -2197,6 +2240,12 @@ let suggestionsTimer = null;
 let suggestionsSeq = 0;
 
 function initEvents() {
+  // Состояние сети и очередь изменений (POST/PUT/DELETE офлайн).
+  window.addEventListener('online', flushOfflineQueue);
+  window.addEventListener('offline', updateOfflineBanner);
+  window.addEventListener(QUEUE_EVENT, updateOfflineBanner);
+  DOM.offlineRetryBtn.addEventListener('click', flushOfflineQueue);
+
   DOM.loginBtn.addEventListener('click', doLogin);
   DOM.loginPass.addEventListener('keyup', (event) => {
     if (event.key === 'Enter') doLogin();

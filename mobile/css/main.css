@@ -1641,3 +1641,43 @@ body.dark-mode .folder-tile-delete {
   transform: translateX(-50%) translateY(0);
   opacity: 1;
 }
+
+/* ===== Network state / offline queue ===== */
+.offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  padding: 8px 14px;
+  background: #fff3cd;
+  color: #6b4e00;
+  border-bottom: 1px solid #ffe08a;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.offline-banner[hidden],
+.offline-banner-btn[hidden] {
+  display: none;
+}
+
+.offline-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.offline-banner-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid #c9a227;
+  border-radius: 12px;
+  background: #fff;
+  color: #6b4e00;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.offline-banner-btn:active {
+  background: #ffe08a;
+}

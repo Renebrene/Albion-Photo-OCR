@@ -1,42 +1,53 @@
 <script setup>
-// «Качество» — сводка распознавания по прогону HYBRID (владелец, 21.11.2026):
-// по каждому адресу видно, сколько фото, сколько из них в слепках, процент
-// совпадений с подписью файла, что решило адрес (DINO или соседи) и с каким
-// адресом чаще путается. Эталон — название фото, если в нём есть адрес.
+// «Качество» — сводка сортировки DINO/HYBRID за все периоды (владелец, 28.11.2026).
+// Вверху: сколько фото всего, сколько подписанных и общий процент совпадений.
+// В таблице по адресам: фото в слепке, распознанные фото, совпадение с учётом
+// нормализации названий и ручных корректировок, путаница и рекомендации.
 import { computed, onMounted, ref } from 'vue'
 
-import {
-  fetchRecognitionQualityLive,
-  fetchRecognitionQualityRuns,
-} from '../api/client'
+import { fetchRecognitionQualityAll } from '../api/client'
 
 const data = ref(null)
-const runs = ref([])
-const runId = ref(null)
 const loading = ref(false)
 const error = ref('')
 const addressFilter = ref('')
 
-const INFLUENCE_LABELS = {
-  dino: 'DINO (лучший)',
-  neighbors: 'соседи',
-  no_dino: 'без DINO',
-}
-
 const columns = [
+  { name: 'index', label: '№', field: 'address_id', align: 'right' },
   { name: 'name', label: 'Адрес', field: 'name', align: 'left', sortable: true },
-  { name: 'photos', label: 'Всего фото', field: 'photos', align: 'right', sortable: true },
   {
     name: 'fingerprint',
-    label: 'В слепке',
+    label: 'Фото в слепке',
     field: 'fingerprint_photos',
     align: 'right',
     sortable: true,
   },
+  {
+    name: 'photos',
+    label: 'Распознанных фото',
+    field: 'photos',
+    align: 'right',
+    sortable: true,
+  },
   { name: 'accuracy', label: 'Совпадение', field: 'accuracy', align: 'right', sortable: true },
-  { name: 'influence', label: 'Решило', field: 'influence', align: 'left' },
-  { name: 'confusion', label: 'Чаще путается', field: 'confused_with', align: 'left' },
+  { name: 'confusion', label: 'Путаница', field: 'confusion', align: 'left' },
+  { name: 'recommendation', label: 'Рекомендация', field: 'recommendation', align: 'left' },
 ]
+
+const RECOMMENDATION_LABELS = {
+  no_labels: 'Нет подписей',
+  unstable_sample: 'Мало подписей',
+  no_fingerprint: 'Нет слепка',
+  small_fingerprint: 'Малый слепок',
+  low_accuracy: 'Низкое совпадение',
+  variant_mismatch: 'Варианты названий',
+  dominant_confusion: 'Путаница с адресом',
+  neighbor_dominance: 'Решили соседи',
+  no_dino: 'DINO не отвечает',
+  review_share: 'Много на проверке',
+  label_conflict: 'Ручные правки',
+  duplicate_directory: 'Дубль справочника',
+}
 
 const rows = computed(() => {
   const query = addressFilter.value.trim().toLocaleLowerCase('ru')
@@ -47,41 +58,7 @@ const rows = computed(() => {
 })
 
 const totals = computed(() => data.value?.totals || null)
-const run = computed(() => data.value?.run || null)
-
-// «Обновление базы» сортирует только новые файлы: в таком прогоне подписанных
-// кадров может быть единицы. Тогда предлагаем ближайший полный прогон, чтобы
-// проценты по адресам были осмысленными.
-const fullRunSuggestion = computed(() => {
-  if (!totals.value || Number(totals.value.labelled || 0) >= 50) return null
-
-  const currentId = run.value?.hybrid_run_id
-  const candidates = runs.value.filter(
-    (item) => item.hybrid_run_id !== currentId && Number(item.photos || 0) > (run.value?.photos || 0),
-  )
-
-  if (!candidates.length) return null
-
-  return candidates.reduce((best, item) =>
-    Number(item.photos || 0) > Number(best.photos || 0) ? item : best,
-  )
-})
-
-function useFullRun() {
-  if (!fullRunSuggestion.value) return
-  runId.value = fullRunSuggestion.value.hybrid_run_id
-  load()
-}
-
-// Выбор прогона: последний по умолчанию, но маленькая сортировка новых фото
-// («Обновление базы») даёт мало подписанных кадров — можно взять предыдущую
-// полную.
-const runOptions = computed(() =>
-  runs.value.map((item) => ({
-    label: `${formatDate(item.finished_at)} · ${formatCount(item.photos)} фото`,
-    value: item.hybrid_run_id,
-  })),
-)
+const settings = computed(() => data.value?.settings || null)
 
 function formatPercent(value) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—'
@@ -93,32 +70,23 @@ function formatCount(value) {
   return Number(value).toLocaleString('ru-RU')
 }
 
-function formatDate(value) {
-  if (!value) return '—'
-  const [date, time = ''] = String(value).replace('T', ' ').split(' ')
-  const [year, month, day] = date.split('-')
-
-  if (!year || !month || !day) return String(value).slice(0, 16)
-
-  return `${day}.${month}.${year} ${time.slice(0, 5)}`.trim()
-}
-
-function influenceLabel(item) {
-  if (!item) return '—'
-
-  const name = INFLUENCE_LABELS[item.kind] || item.kind
-  const share = item.share === null || item.share === undefined
-    ? ''
-    : ` · ${Math.round(Number(item.share) * 100)}%`
-
-  return `${name}${share}`
-}
-
 function accuracyColor(value) {
   if (value === null || value === undefined) return 'grey-7'
   if (value >= 0.9) return 'positive'
-  if (value >= 0.75) return 'orange-9'
+  if (value >= 0.5) return 'orange-9'
   return 'negative'
+}
+
+function severityColor(severity) {
+  if (severity === 'critical') return 'negative'
+  if (severity === 'warning') return 'warning'
+  return 'grey-7'
+}
+
+function influenceLabel(item) {
+  if (!item?.kind) return '—'
+  const names = { dino: 'DINO', neighbors: 'соседи', no_dino: 'без DINO' }
+  return `${names[item.kind] || item.kind} · ${Math.round(Number(item.share || 0) * 100)}%`
 }
 
 async function load() {
@@ -126,13 +94,7 @@ async function load() {
   error.value = ''
 
   try {
-    // Список прогонов нужен один раз; данные — по выбранному (null = последний).
-    if (!runs.value.length) {
-      const response = await fetchRecognitionQualityRuns()
-      runs.value = response.items || []
-    }
-
-    data.value = await fetchRecognitionQualityLive(runId.value)
+    data.value = await fetchRecognitionQualityAll()
   } catch (err) {
     error.value = err.message || 'Не удалось загрузить сводку'
   } finally {
@@ -146,7 +108,7 @@ onMounted(load)
 <template>
   <div class="recognition-quality">
     <div class="row items-center q-mb-sm">
-      <div class="text-subtitle1 col">Качество распознавания</div>
+      <div class="text-subtitle1 col">Качество распознавания адресов</div>
       <q-btn flat dense round icon="refresh" :loading="loading" @click="load">
         <q-tooltip>Обновить сводку</q-tooltip>
       </q-btn>
@@ -157,45 +119,27 @@ onMounted(load)
     </div>
 
     <div class="row q-col-gutter-md q-mb-md">
-      <!-- Прогон: последний завершённый HYBRID и даты сортировки. -->
+      <!-- Общее число фото за все периоды и доля подписанных. -->
       <div class="col-12 col-md-5">
         <q-card flat bordered class="fit">
           <q-card-section>
-            <div class="text-caption text-grey">Прогон для оценки</div>
-            <q-select
-              v-model="runId"
-              :options="runOptions"
-              dense
-              outlined
-              emit-value
-              map-options
-              :display-value="runOptions.find((item) => item.value === runId)?.label || 'Последний прогон'"
-              label="Сортировка и гибрид"
-              class="q-mt-xs"
-              @update:model-value="load"
-            >
-              <template #option="scope">
-                <q-item v-bind="scope.itemProps">
-                  <q-item-section>{{ scope.opt.label }}</q-item-section>
-                </q-item>
-              </template>
-            </q-select>
-
-            <div class="text-caption text-grey-8 q-mt-sm">
-              Последняя сортировка: <b>{{ formatDate(run?.last_sort_at) }}</b><br />
-              Последний гибрид: <b>{{ formatDate(run?.last_hybrid_at) }}</b>
+            <div class="text-caption text-grey">Фото за все периоды</div>
+            <div class="text-h4">{{ formatCount(totals?.photos) }}</div>
+            <div class="text-caption text-grey-8">
+              из них подписанных: <b>{{ formatCount(totals?.labelled) }}</b><br />
+              без адреса в имени: {{ formatCount(totals?.no_label) }}
             </div>
           </q-card-section>
         </q-card>
       </div>
 
-      <!-- Общий результат точности. -->
+      <!-- Общий процент совпадений с подписанными файлами. -->
       <div class="col-12 col-md-7">
         <q-card flat bordered class="fit">
           <q-card-section>
+            <div class="text-caption text-grey">Совпадение с подписанными файлами</div>
             <div class="row items-end no-wrap">
               <div class="col">
-                <div class="text-caption text-grey">Точность по подписанным фото</div>
                 <div
                   class="text-h4"
                   :class="`text-${accuracyColor(totals?.accuracy)}`"
@@ -203,54 +147,36 @@ onMounted(load)
                   {{ formatPercent(totals?.accuracy) }}
                 </div>
                 <div class="text-caption text-grey-8">
-                  Верно {{ formatCount(totals?.correct) }}
-                  из {{ formatCount(totals?.labelled) }} подписанных
+                  Верно {{ formatCount(totals?.correct) }} из
+                  {{ formatCount(totals?.labelled) }} подписанных
                   <template v-if="totals?.wrong">
                     · ошибок {{ formatCount(totals.wrong) }}
                   </template>
+                  <template v-if="totals?.review">
+                    · на проверке {{ formatCount(totals.review) }}
+                  </template>
                 </div>
               </div>
-              <div class="col-auto q-ml-md text-right">
-                <div class="text-caption text-grey">Фото в прогоне</div>
-                <div class="text-subtitle1">{{ formatCount(totals?.photos) }}</div>
-                <div class="text-caption text-grey">
-                  без адреса в имени: {{ formatCount(totals?.no_label) }}
-                </div>
-              </div>
+            </div>
+            <div class="text-caption text-grey-7 q-mt-sm">
+              С учётом нормализации названий, вариантов адреса и ручных
+              корректировок. Пороги: сходство ≥
+              {{ formatPercent(settings?.low_score) }}, отрыв ≥
+              {{ formatPercent(settings?.min_margin) }}.
             </div>
           </q-card-section>
         </q-card>
       </div>
     </div>
 
-    <q-banner
-      v-if="fullRunSuggestion"
-      dense
-      rounded
-      class="bg-blue-1 text-dark q-mb-md"
-    >
-      В этом прогоне мало подписанных кадров ({{ formatCount(totals?.labelled) }}) —
-      проценты по адресам почти не на чем считать.
-      <template v-if="fullRunSuggestion">
-        <q-btn
-          dense
-          flat
-          no-caps
-          color="primary"
-          :label="`Взять полный прогон (${formatCount(fullRunSuggestion.photos)} фото)`"
-          @click="useFullRun"
-        />
-      </template>
-    </q-banner>
-
     <q-card flat bordered>
       <q-card-section>
         <div class="row items-center q-mb-sm">
           <div class="text-subtitle2 col">
-            Совпадение по адресам
+            По адресам
             <span class="text-caption text-grey-7">
-              — эталон берётся из названия фото, поэтому в расчёт входят только
-              подписанные кадры
+              — совпадение считается по подписанным фото с учётом
+              нормализации и корректировок
             </span>
           </div>
           <q-input
@@ -274,17 +200,30 @@ onMounted(load)
             hide-bottom
             flat
             dense
-            no-data-label="Нет данных за выбранный прогон"
+            no-data-label="Нет данных по адресам"
           >
+            <template #body-cell-index="props">
+              <q-td :props="props" class="text-grey-7">{{ props.rowIndex + 1 }}</q-td>
+            </template>
+
             <template #body-cell-name="props">
               <q-td :props="props">
-                <span class="ellipsis">{{ props.row.name }}</span>
+                <span class="address-name">{{ props.row.name }}</span>
+                <q-tooltip>{{ props.row.name }}</q-tooltip>
               </q-td>
             </template>
 
             <template #body-cell-fingerprint="props">
               <q-td :props="props">
                 {{ formatCount(props.row.fingerprint_photos) }}
+                <q-tooltip>Эталонных фото в активных слепках адреса</q-tooltip>
+              </q-td>
+            </template>
+
+            <template #body-cell-photos="props">
+              <q-td :props="props">
+                {{ formatCount(props.row.photos) }}
+                <q-tooltip>Фото, отнесённых к адресу после распознавания</q-tooltip>
               </q-td>
             </template>
 
@@ -293,39 +232,85 @@ onMounted(load)
                 <span :class="`text-${accuracyColor(props.row.accuracy)}`">
                   {{ formatPercent(props.row.accuracy) }}
                 </span>
+                <q-chip
+                  v-if="props.row.labelled && props.row.accuracy === 1"
+                  dense
+                  size="sm"
+                  color="positive"
+                  text-color="white"
+                  class="q-ml-xs"
+                >
+                  100%
+                </q-chip>
+                <q-chip
+                  v-else-if="
+                    props.row.labelled &&
+                    props.row.accuracy !== null &&
+                    props.row.accuracy !== undefined &&
+                    props.row.accuracy < 0.5
+                  "
+                  dense
+                  size="sm"
+                  color="negative"
+                  text-color="white"
+                  class="q-ml-xs"
+                >
+                  ниже 50%
+                </q-chip>
                 <q-tooltip v-if="props.row.labelled">
                   Верно {{ props.row.correct }} из {{ props.row.labelled }}
-                  подписанных; ошибок {{ props.row.wrong }}
-                </q-tooltip>
-              </q-td>
-            </template>
-
-            <template #body-cell-influence="props">
-              <q-td :props="props">
-                {{ influenceLabel(props.row.influence) }}
-                <q-tooltip v-if="props.row.influence">
-                  <template
-                    v-for="(count, kind) in props.row.influence.counts"
-                    :key="kind"
-                  >
-                    {{ INFLUENCE_LABELS[kind] || kind }}: {{ count }}<br />
+                  подписанных · ошибок {{ props.row.wrong }} · на проверке
+                  {{ props.row.review }}
+                  <template v-if="props.row.strict_accuracy !== null">
+                    <br />Без нормализации: {{ formatPercent(props.row.strict_accuracy) }}
                   </template>
+                  <br />Решил адрес: {{ influenceLabel(props.row.influence) }}
                 </q-tooltip>
               </q-td>
             </template>
 
             <template #body-cell-confusion="props">
               <q-td :props="props">
-                <template v-if="props.row.confused_with">
-                  {{ props.row.confused_with.name }}
-                  <span class="text-grey-7">· {{ props.row.confused_with.count }}</span>
+                <template v-if="props.row.confused_with?.length">
+                  <div v-for="item in props.row.confused_with" :key="item.address_id">
+                    {{ item.name }} · {{ formatPercent(item.pct_of_labelled) }}
+                  </div>
                 </template>
                 <span v-else class="text-grey-6">—</span>
-                <q-tooltip v-if="props.row.confused_with">
-                  {{ props.row.confused_with.count }}
-                  {{ props.row.confused_with.count === 1 ? 'кадр' : 'кадров' }}
-                  подписаны этим адресом, но отнесены к другому
+                <q-tooltip v-if="props.row.confused_with?.length">
+                  <template v-for="item in props.row.confused_with" :key="item.address_id">
+                    {{ item.name }}: {{ item.count }} кадров —
+                    {{ formatPercent(item.pct_of_labelled) }} подписанных,
+                    {{ formatPercent(item.pct_of_errors) }} ошибок адреса<br />
+                  </template>
                 </q-tooltip>
+              </q-td>
+            </template>
+
+            <template #body-cell-recommendation="props">
+              <q-td :props="props">
+                <div
+                  v-for="item in props.row.recommendations || []"
+                  :key="item.code"
+                  class="recommendation-line"
+                >
+                  <q-chip
+                    dense
+                    size="sm"
+                    :color="severityColor(item.severity)"
+                    text-color="white"
+                  >
+                    {{ RECOMMENDATION_LABELS[item.code] || item.code }}
+                  </q-chip>
+                  <span class="text-caption">{{ item.text }}</span>
+                  <q-tooltip>{{ item.text }}</q-tooltip>
+                </div>
+                <span
+                  v-if="!(props.row.recommendations || []).length"
+                  class="text-positive"
+                >
+                  Замечаний нет
+                </span>
               </q-td>
             </template>
           </q-table>
@@ -340,5 +325,27 @@ onMounted(load)
   max-height: min(70vh, 640px);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.recommendation-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 2px;
+  max-width: 420px;
+}
+
+.recommendation-line .text-caption {
+  line-height: 1.3;
+}
+
+/* Сокращённое и полное название (и варианты A/B) — одна строка, целиком
+   видно в подсказке. */
+.address-name {
+  display: block;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

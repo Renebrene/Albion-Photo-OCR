@@ -56,6 +56,20 @@ describe('api client', () => {
     delete global.fetch
   })
 
+  it('explains an HTML response instead of a cryptic JSON parse error', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/html; charset=utf-8' },
+      text: async () => '<!DOCTYPE html><html><body>PhotoBAse</body></html>',
+      json: async () => {
+        throw new Error("Unexpected token '<'")
+      },
+    })
+
+    await expect(fetchPhotos()).rejects.toThrow(/вместо JSON/)
+  })
+
   it('stores and clears the bearer token', () => {
     expect(getToken()).toBeNull()
     setToken('abc')

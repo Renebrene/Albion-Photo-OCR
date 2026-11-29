@@ -1,5 +1,5 @@
-// «Качество»: сводка по прогону HYBRID — точность по подписанным фото,
-// таблица адресов, влияние на решение и частый перепутанный адрес.
+// «Качество»: сводка сортировки DINO/HYBRID за все периоды — общее число фото,
+// подписанные, процент совпадений и таблица с путаницей и рекомендациями.
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,71 +15,96 @@ function json(body, status = 200) {
 }
 
 const snapshot = {
-  run: {
-    hybrid_run_id: 15,
-    dino_batch_id: 14,
-    photos: 973,
-    hybrid_finished_at: '2026-11-21T02:05:39',
-    last_sort_at: '2026-11-21T02:05:33',
-    last_hybrid_at: '2026-11-21T02:05:39',
-  },
   totals: {
-    photos: 973,
-    labelled: 1114,
-    correct: 947,
-    wrong: 167,
-    no_label: 0,
-    no_prediction: 0,
-    accuracy: 0.8501,
+    photos: 42923,
+    labelled: 37269,
+    correct: 36539,
+    wrong: 730,
+    review: 12,
+    no_label: 5654,
+    accuracy: 0.98,
   },
+  settings: { low_score: 0.8, min_margin: 0.015 },
   addresses: [
     {
       address_id: 196,
       name: 'Нагибина 19 А',
-      photos: 66,
       fingerprint_photos: 146,
-      labelled: 10,
-      correct: 9,
-      wrong: 1,
-      accuracy: 0.9,
+      photos: 66,
+      labelled: 100,
+      correct: 100,
+      wrong: 0,
+      review: 0,
+      accuracy: 1,
+      strict_accuracy: 0.97,
       influence: { kind: 'dino', share: 0.97, counts: { dino: 64, neighbors: 2 } },
-      confused_with: { address_id: 197, name: 'Нагибина 21', count: 1 },
+      confused_with: [],
+      recommendations: [],
     },
     {
       address_id: 227,
       name: 'Шеболдаева 95',
-      photos: 43,
       fingerprint_photos: 111,
+      photos: 43,
+      labelled: 40,
+      correct: 14,
+      wrong: 26,
+      review: 0,
+      accuracy: 0.35,
+      strict_accuracy: 0.3,
+      influence: { kind: 'neighbors', share: 0.6, counts: { neighbors: 3, dino: 2 } },
+      confused_with: [
+        {
+          address_id: 197,
+          name: 'Нагибина 21',
+          count: 10,
+          pct_of_labelled: 0.25,
+          pct_of_errors: 0.3846,
+        },
+      ],
+      recommendations: [
+        {
+          code: 'low_accuracy',
+          severity: 'critical',
+          text: 'Совпадение 35% при 40 подписанных: проверьте слепок',
+        },
+      ],
+    },
+    {
+      address_id: 230,
+      name: 'Адрес без подписей',
+      fingerprint_photos: 0,
+      photos: 12,
       labelled: 0,
       correct: 0,
       wrong: 0,
+      review: 0,
       accuracy: null,
-      influence: { kind: 'neighbors', share: 0.6, counts: { neighbors: 3, dino: 2 } },
-      confused_with: null,
+      strict_accuracy: null,
+      influence: null,
+      confused_with: [],
+      recommendations: [
+        {
+          code: 'no_labels',
+          severity: 'info',
+          text: 'Нет подписанных кадров: процент совпадения вычислить нечем',
+        },
+      ],
     },
   ],
 }
 
 let calls
 
-function installFetch(live = snapshot) {
+function installFetch(payload = snapshot) {
   calls = []
 
   global.fetch = vi.fn(async (url) => {
     const path = String(url).split('?')[0]
     calls.push({ path, url: String(url) })
 
-    if (path.endsWith('/v1/recognition-quality/runs')) {
-      return json({
-        items: [
-          { hybrid_run_id: 15, photos: 973, finished_at: '2026-11-21T02:05:39' },
-          { hybrid_run_id: 13, photos: 42923, finished_at: '2026-11-17T21:47:41' },
-        ],
-      })
-    }
-
-    if (path.endsWith('/v1/recognition-quality/live')) {
-      return json(live)
+    if (path.endsWith('/v1/recognition-quality/all')) {
+      return json(payload)
     }
 
     return json({}, 404)
@@ -88,6 +113,10 @@ function installFetch(live = snapshot) {
 
 function mountPanel() {
   return mount(RecognitionQuality, { global: { plugins: [Quasar] } })
+}
+
+function compact(text) {
+  return text.replace(/\u00a0|\s/g, '')
 }
 
 beforeEach(() => {
@@ -100,57 +129,64 @@ afterEach(() => {
 })
 
 describe('качество распознавания', () => {
-  it('показывает даты сортировки и общую точность', async () => {
+  it('показывает фото за все периоды, подписанные и общий процент', async () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    const text = wrapper.text()
-    expect(text).toContain('Последняя сортировка')
-    expect(text).toContain('21.11.2026 02:05')
-    expect(text).toContain('85')
-    expect(text).toContain('Верно')
-    expect(text).toContain('947')
+    const text = compact(wrapper.text())
+    expect(text).toContain('42923')
+    expect(text).toContain('37269')
+    expect(text).toContain('98%')
+    expect(text).toContain('Верно36539из37269')
+    expect(text).toContain('напроверке12')
 
     wrapper.unmount()
   })
 
-  it('строит таблицу адресов с процентом, влиянием и путаницей', async () => {
+  it('строит таблицу с слепком, распознанными фото, совпадением и путаницей', async () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    const text = wrapper.text()
-    expect(text).toContain('Нагибина 19 А')
-    expect(text).toContain('90')
-    expect(text).toContain('DINO (лучший)')
-    expect(text).toContain('Нагибина 21')
+    const firstRow = wrapper.findAll('tbody tr')[0]
+    expect(firstRow.findAll('td')[0].text()).toBe('1')
+
+    const text = compact(wrapper.text())
+    expect(text).toContain('Нагибина19А')
+    expect(text).toContain('146')
+    expect(text).toContain('66')
+    expect(text).toContain('100%')
+    expect(text).toContain('Шеболдаева95')
+    expect(text).toContain('ниже50%')
+    expect(text).toContain('Нагибина21')
+    expect(text).toContain('25%')
 
     // У адреса без подписанных фото процент не выдумывается.
-    expect(text).toContain('Шеболдаева 95')
-    expect(text).toContain('соседи')
+    expect(text).toContain('Адресбезподписей')
+    expect(text).toContain('—')
 
     wrapper.unmount()
   })
 
-  it('предлагает полный прогон, когда в последнем мало подписанных кадров', async () => {
-    installFetch({
-      ...snapshot,
-      totals: { ...snapshot.totals, labelled: 3, correct: 3, wrong: 0, accuracy: 1 },
-    })
-
+  it('показывает рекомендации по улучшению адреса', async () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Взять полный прогон')
+    const text = wrapper.text()
+    expect(text).toContain('Совпадение 35% при 40 подписанных')
+    expect(text).toContain('Замечаний нет')
 
     wrapper.unmount()
   })
 
-  it('запрашивает сводку последнего прогона по умолчанию', async () => {
+  it('запрашивает сводку за все периоды и не дёргает старые прогоны', async () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    const live = calls.find((call) => call.path.endsWith('/recognition-quality/live'))
-    expect(live.url).not.toContain('hybrid_run_id')
+    const all = calls.filter((call) => call.path.endsWith('/recognition-quality/all'))
+    expect(all).toHaveLength(1)
+    expect(all[0].url).not.toContain('hybrid_run_id')
+    expect(calls.some((call) => call.path.endsWith('/recognition-quality/live'))).toBe(false)
+    expect(calls.some((call) => call.path.endsWith('/recognition-quality/runs'))).toBe(false)
 
     wrapper.unmount()
   })

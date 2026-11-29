@@ -20,7 +20,8 @@ import {
 } from '../api/client'
 
 const props = defineProps({
-  // Whether the signed-in user may change the run (needs jobs:write).
+  // Whether the signed-in user may change the run (нужен pipeline:write;
+  // по умолчанию есть только у Администратора).
   canRun: { type: Boolean, default: false },
   // Идёт другой процесс (очередь описаний или уточнение): «База обновлена»
   // показывать рано, хотя прогон и завершён.

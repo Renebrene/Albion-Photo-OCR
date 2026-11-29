@@ -13,6 +13,8 @@
  *   - window.SCENE_API_BASE → явное переопределение
  */
 
+import { clearQueue, enqueueMutation, isNetworkError } from './offline.js';
+
 const DEFAULT_API_PORT = '8010';
 const DEV_STATIC_PORTS = new Set(['3000', '5173', '8080']);
 
@@ -86,7 +88,44 @@ class ApiClient {
     return !!this.getToken();
   }
 
+  /** HTML вместо JSON (старый backend / SPA-fallback) — внятная ошибка. */
+  async parseJson(response) {
+    const type = response.headers?.get?.('content-type') || '';
+
+    if (type && !/(application|text)\/([\w.+-]*\+)?json/.test(type)) {
+      const preview = (await response.text?.() || '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 100);
+
+      throw new Error(
+        `Сервер вернул ${type} вместо JSON. Обновите backend. Ответ: ${preview}`,
+      );
+    }
+
+    try {
+      return await response.json();
+    } catch (error) {
+      throw new Error(`Некорректный JSON: ${error.message}`);
+    }
+  }
+
+  /** Ошибка для отложенного изменения: caller видит понятный текст. */
+  offlineError(cause = null) {
+    const error = new Error('Нет сети — изменение сохранено на устройстве');
+
+    error.offlineQueued = true;
+    error.cause = cause;
+
+    return error;
+  }
+
   async request(url, options = {}) {
+    const method = String(options.method || 'GET').toUpperCase();
+    const replaying = options._offlineReplay === true;
+    const fetchOptions = { ...options };
+
+    delete fetchOptions._offlineReplay;
+
     const headers = { ...options.headers };
     const token = this.getToken();
 
@@ -98,11 +137,34 @@ class ApiClient {
       headers['Content-Type'] = 'application/json';
     }
 
-    const response = await fetch(`${this.baseUrl}${url}`, {
-      ...options,
-      headers,
-      credentials: 'include',
+    const queueChange = () => enqueueMutation({
+      url,
+      method,
+      body: options.body,
     });
+
+    // Офлайн сразу сохраняем изменение, не дожидаясь таймаута fetch.
+    if (!replaying && method !== 'GET' && navigator.onLine === false && queueChange()) {
+      throw this.offlineError();
+    }
+
+    let response;
+
+    try {
+      response = await fetch(`${this.baseUrl}${url}`, {
+        ...fetchOptions,
+        headers,
+        credentials: 'include',
+      });
+    } catch (error) {
+      // Сетевой сбой (не HTTP-ошибка) — изменение остаётся на устройстве и
+      // уйдёт на сервер при восстановлении связи.
+      if (!replaying && isNetworkError(error) && queueChange()) {
+        throw this.offlineError(error);
+      }
+
+      throw error;
+    }
 
     if (!response.ok) {
       const body = await response.json().catch(() => null);
@@ -119,7 +181,7 @@ class ApiClient {
 
     if (response.status === 204) return null;
 
-    return response.json();
+    return this.parseJson(response);
   }
 
   // ===== Auth =====
@@ -151,6 +213,10 @@ class ApiClient {
     } catch (error) {
       // Выход не должен падать из-за недоступного сервера.
     } finally {
+      // Явный выход: чужие изменения не должны ждать в очереди общего
+      // устройства. Офлайн-перезапуск очередь НЕ трогает — иначе отложенные
+      // правки терялись бы при первом же запуске без сети.
+      clearQueue();
       this.setToken(null);
     }
   }

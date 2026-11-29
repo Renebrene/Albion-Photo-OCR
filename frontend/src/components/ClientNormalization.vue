@@ -46,6 +46,7 @@ const lowPriorityError = ref('')
 // Фильтр качества кропа (по умолчанию включён на сервере).
 const cropFilterEnabled = ref(true)
 const cropFilterSaving = ref(false)
+const cropFilterAvailable = ref(true)
 const cropFilterError = ref('')
 
 // «Запрещённые к выдаче слова»: мат и случайные обрывки распознавания не
@@ -92,6 +93,7 @@ async function loadDeliveryLists() {
     lowPriorityDefault.value = data.low_priority_default || []
     forbiddenWords.value = data.forbidden_words || []
     cropFilterEnabled.value = data.crop_filter_enabled !== false
+    cropFilterAvailable.value = data.crop_filter_available !== false
     lowPriorityError.value = ''
     forbiddenError.value = ''
     cropFilterError.value = ''
@@ -109,6 +111,7 @@ async function setCropFilter(value) {
   try {
     const data = await updateQwenSettings({ crop_filter_enabled: Boolean(value) })
     cropFilterEnabled.value = data?.crop_filter_enabled !== false
+    cropFilterAvailable.value = data?.crop_filter_available !== false
     cropFilterError.value = ''
   } catch (err) {
     cropFilterEnabled.value = previous
@@ -429,6 +432,10 @@ onMounted(() => {
       </div>
       <div v-if="cropFilterError" class="text-caption text-negative q-mt-xs">
         {{ cropFilterError }}
+      </div>
+      <div v-if="!cropFilterAvailable" class="text-caption text-warning q-mt-xs">
+        Фильтр недоступен: не загрузились веса или модель. Кропы читаются
+        в исходном порядке — реклама не теряется.
       </div>
     </div>
 

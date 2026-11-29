@@ -1,8 +1,8 @@
 # Структура базы данных Scene Fingerprint / PhotoBAse
 
-**Источник:** выведено из SQL-схем `schema/001_ingest.sql` … `schema/005_hybrid.sql` и из фактических чтений/записей в `app/ingest/database.py`, `app/preview/database.py`, `app/dino/database.py`, `app/hybrid/database.py`, а также из локальной SQLite-очереди `app/pipeline/queue.py`.
+**Источник:** выведено из SQL-схем `schema/001_ingest.sql` … `schema/061_dino_candidates_rank15.sql` и из фактических чтений/записей в `app/ingest/database.py`, `app/preview/database.py`, `app/dino/database.py`, `app/hybrid/database.py`, а также из локальной SQLite-очереди `app/pipeline/queue.py`.
 
-**Статус:** описание текущего контракта репозитория. На `photobase_ingest_test` подтверждены миграции 001–033 (030–033 применены в rollout 2026-10-16 после backup; повторный запуск — no-op).
+**Статус:** описание текущего контракта репозитория. В репозитории 63 SQL-файла (001–061); разделы ниже детально описывают стабильное ядро 001–033 (030–033 применены в rollout 2026-10-16 после backup; повторный запуск — no-op), более поздние таблицы — `photo_address_overrides` (041), `address_fingerprints` (022/054–056), `photo_regions` (057), `hybrid_results.status='SUPERSEDED'` (059), `dino_candidates.rank` до 15 (061) — описаны по соответствующим файлам `schema/` и в `docs/address_override.md`, `docs/billboard_detection.md`.
 
 **Важно про `111/chatgpt_md`:** архив описывает **другую, legacy-схему** (`dbname=photobase`, `user=lora`, широкая таблица `photos` с колонками `address/client/brand/category/qwen_status/...`). Она **не совпадает** с текущим контрактом и нормой не является. Ниже — только то, что реально читает/пишет текущий код.
 

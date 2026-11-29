@@ -5,7 +5,7 @@
  * Auto-cleanup: removes old cache entries older than 7 days.
  */
 
-const CACHE_NAME = 'albion-mobile-v9';
+const CACHE_NAME = 'albion-mobile-v10';
 // Относительные пути: service worker живёт и в корне dev-сервера, и
 // под /mobile/ на бэкенде — список должен резолвиться от его каталога.
 const STATIC_ASSETS = [
@@ -14,6 +14,7 @@ const STATIC_ASSETS = [
   './css/main.css',
   './js/api.js',
   './js/auth.js',
+  './js/offline.js',
   './js/main.js',
   './js/pwa.js',
   './manifest.json',

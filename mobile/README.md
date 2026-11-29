@@ -30,7 +30,7 @@ mobile/
 | 3. Footer (address picker, period selector) | ✅ Завершён |
 | 4. Избранное (sync with desktop) | ✅ Завершён |
 | 5. Меню (groups, settings) | ✅ Завершён |
-| 6. PWA (offline, optimization) | ⚠️ Частично: SW, кэш превью, автообновление и Lighthouse (PWA/Perf/A11y/BP — 100) есть; офлайн-очереди изменений нет |
+| 6. PWA (offline, optimization) | ✅ Завершён: SW, кэш превью, автообновление, офлайн-очередь изменений и индикатор сети; Lighthouse (PWA/Perf/A11y/BP — 100). Проверка на устройствах — за владельцем |
 
 Реальные превью (`/api/v1/photos/{id}/previews/{size}`) подключены для плиток
 фото, карточки и плиток дат; адресные плитки намеренно текстовые. Подробности
