@@ -130,7 +130,7 @@ def _backend_list(
         if provider_name == "openai":
             # OpenAI-compatible (cloud/local /v1): base_url + api_key из
             # настроек QWEN; модель — из настроек Нумерации (ocr_number_model).
-            from app import qwen as app_qwen
+            from app.qwen import processor as app_qwen
 
             qwen_settings = app_qwen.resolve_settings()
             base_url = str(qwen_settings.get("base_url") or "").strip().rstrip("/")

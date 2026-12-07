@@ -3862,7 +3862,7 @@ def ocr_number_models(provider: str | None = None):
 
     from app.billboard import ocr_config
 
-    from app import qwen as app_qwen
+    from app.qwen import processor as app_qwen
 
     provider_name = (
         str(provider or "").strip().lower()
