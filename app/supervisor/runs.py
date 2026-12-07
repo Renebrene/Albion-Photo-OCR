@@ -899,6 +899,12 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
             numbering_ids=numbering_ids if numbering_enabled else [],
         )
 
+        # `scan_only_new` (чекбокс «Сканировать только новые»): повторные
+        # обновления базы не трогают уже прочитанные номера, а сканируют только
+        # фото без успешного результата OCR.
+        if bool(settings.get("scan_only_new", ocr_config_module.DEFAULT_SCAN_ONLY_NEW)):
+            photo_ids = ocr_module.select_new_photos(photo_ids)
+
         if not photo_ids:
             return {
                 "outcome": "SKIPPED",
