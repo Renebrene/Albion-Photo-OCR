@@ -373,3 +373,35 @@ def test_small_margin_no_plate_checks_only_three_neighbors_per_side():
     # absent => our targeted rule didn't fire. 
     neighbors_dump = result.get("hybrid_neighbors") or ""
     assert "margin_small_candidate2" not in neighbors_dump
+
+def test_very_small_margin_in_thousandths_with_plate_and_matching_candidate():
+    """margin < 0.001: number + candidates verify; plate-owner wins."""
+    target = _item(
+        best="c1",
+        photo_id="PH_target",
+        candidates=[
+            _candidate("c1", 0.9076, 0.9),
+            _candidate("c2", 0.9072, 0.9),
+            _candidate("c3", 0.9023, 0.9),
+            _candidate("c4", 0.8995, 0.9),
+            _candidate("c5", 0.8985, 0.9),
+            _candidate("34_v33", 0.8983, 0.9),
+        ],
+        margin=0.0004,
+        plate="6440",
+        plate_addresses=(225,),
+        plate_fingerprints=("34_v33",),
+    )
+    result = hybrid_one([target], 0)
+    assert result["hybrid_final_id"] == "34_v33"
+
+
+def test_very_small_margin_in_thousandths_no_plate_matching_candidate2():
+    """margin < 0.001 + no number: check k=3 neighbours on both sides for candidate2."""
+    items, index = _cluster(
+        margin=0.0004,
+        right=[_item(best="c2", photo_id=f"PH_r{i}") for i in range(3)],
+    )
+    result = hybrid_one(items, index)
+    assert result["hybrid_final_id"] == "c2"
+    assert "margin_small_candidate2" in (result.get("hybrid_neighbors") or "")
