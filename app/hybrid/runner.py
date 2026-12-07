@@ -38,6 +38,12 @@ SWITCH_GAIN = 1.5
 # (+39 photos).
 BEST_IMAGE_MARGIN = 0.005
 
+# Правило почти-равного отрыва: при ОЧЕНЬ малом разрыве candidate1/candidate2
+# и отсутствии номера таблички проверяем 2–3 соседей с каждой стороны; если
+# они похожи на кandidate2, берём candidate2. 
+SMALL_MARGIN_THRESHOLD = 0.01
+SIDE_NEIGHBOR_CHECK = 3
+
 
 def default_workers() -> int:
     return max(1, (os.cpu_count() or 1) // 2)
@@ -186,6 +192,55 @@ def hybrid_one(
     ):
         best = item.series_fp
         used_custom_rule = True
+
+    # Правило почти-равного отрыва (запрос владельца): если НЕТ номера
+    # таблички и отрыв candidate1/candidate2 очень мал — посмотреть
+    # 2–3 соседей с каждой стороны; если они похожи на candidate2, брать
+    # candidate2. Не применяется при номере и при прочитанном/общем номере.
+    if (
+        not used_custom_rule
+        and not plate_ambiguous
+        and not item.plate_number
+        and item.dino_margin is not None
+        and item.dino_margin < SMALL_MARGIN_THRESHOLD
+    ):
+        ordered_candidates = sorted(
+            (
+                candidate
+                for candidate in item.candidates
+                if candidate.get("id") is not None
+            ),
+            key=lambda candidate: float(candidate.get("score") or 0.0),
+            reverse=True,
+        )
+
+        if len(ordered_candidates) >= 2:
+            candidate1 = str(ordered_candidates[0]["id"])
+            candidate2 = str(ordered_candidates[1]["id"])
+
+            if candidate2 != candidate1:
+                k = SIDE_NEIGHBOR_CHECK
+                left_neighbors = items[max(0, index - k) : index]
+                right_neighbors = items[index + 1 : index + 1 + k]
+
+                def _matches_candidate2(neighbor: HybridWorkItem) -> bool:
+                    neighbor_id = getattr(neighbor, "dino_best_id", None)
+                    return str(neighbor_id) == candidate2 if neighbor_id else False
+
+                left_match = any(_matches_candidate2(n) for n in left_neighbors)
+                right_match = any(_matches_candidate2(n) for n in right_neighbors)
+
+                if (left_match or right_match) and candidate2 in candidate_ids:
+                    best = candidate2
+                    used_custom_rule = True
+                    neighbors["margin_small_candidate2"] = {
+                        "candidate1": candidate1,
+                        "candidate2": candidate2,
+                        "left_match": left_match,
+                        "right_match": right_match,
+                        "k": k,
+                        "margin": item.dino_margin,
+                    }
 
     # Согласие соседей в окне (>=2 голоса за один слепок) перевешивает
     # почти равный центроид — серии однотипных кадров обычно надёжнее

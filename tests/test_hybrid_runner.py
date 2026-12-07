@@ -296,3 +296,80 @@ def test_unique_plate_address_wins_even_without_its_candidate():
 
     assert result["hybrid_final_id"] == "17_v33"
     assert result["hybrid_changed"] is True
+
+
+# ---------------------------------------------------------------------------
+# Правило почти-равного отрыва: no plate + tiny margin → check ±3 neighbours
+# for candidate2.
+# ---------------------------------------------------------------------------
+
+def _filler(photo_id, best="x", offset=None):
+    return _item(best=best, photo_id=photo_id)
+
+
+def _cluster(candidate1_score=0.90, candidate2_score=0.895, margin=0.005, plate=None, left=None, right=None):
+    target = _item(
+        best="c1",
+        photo_id="PH_target",
+        candidates=[
+            _candidate("c1", candidate1_score, 0.9),
+            _candidate("c2", candidate2_score, 0.9),
+        ],
+        margin=margin,
+        plate=plate,
+    )
+    k = 3
+    left_items = left if left is not None else [_filler(f"PH_left_{i}") for i in range(k)]
+    right_items = right if right is not None else [_filler(f"PH_right_{i}") for i in range(k)]
+    return [*left_items, target, *right_items], len(left_items)
+
+
+def test_small_margin_no_plate_checks_neighbors_for_candidate2_right():
+    items, index = _cluster(right=[_item(best="c2", photo_id=f"PH_r{i}") for i in range(3)])
+    result = hybrid_one(items, index)
+    assert result["hybrid_final_id"] == "c2"
+    assert "margin_small_candidate2" in (result.get("hybrid_neighbors") or "")
+
+
+def test_small_margin_no_plate_checks_neighbors_for_candidate2_left():
+    items, index = _cluster(left=[_item(best="c2", photo_id=f"PH_l{i}") for i in range(3)])
+    result = hybrid_one(items, index)
+    assert result["hybrid_final_id"] == "c2"
+    assert "margin_small_candidate2" in (result.get("hybrid_neighbors") or "")
+
+
+def test_small_margin_no_plate_neighbor_check_not_applied_without_candidate2_match():
+    items, index = _cluster()
+    result = hybrid_one(items, index)
+    assert "margin_small_candidate2" not in (result.get("hybrid_neighbors") or "")
+
+
+def test_small_margin_no_plate_neighbor_check_not_applied_when_plate_number():
+    items, index = _cluster(
+        plate="6440",
+        right=[_item(best="c2", photo_id=f"PH_r{i}") for i in range(3)],
+    )
+    result = hybrid_one(items, index)
+    assert "margin_small_candidate2" not in (result.get("hybrid_neighbors") or "")
+
+
+def test_small_margin_no_plate_neighbor_check_not_applied_when_margin_not_tiny():
+    items, index = _cluster(
+        margin=0.05,
+        right=[_item(best="c2", photo_id=f"PH_r{i}") for i in range(3)],
+    )
+    result = hybrid_one(items, index)
+    assert "margin_small_candidate2" not in (result.get("hybrid_neighbors") or "")
+
+
+def test_small_margin_no_plate_checks_only_three_neighbors_per_side():
+    # 4th matching neighbour on the right is outside k=3; but inside series
+    # voting window ±10 it may still matter; assert our rule doesn't *require*
+    # it, not that it can't fire. We only verify k boundary by removing series
+    # confusion with all-other fillers. 
+    items, index = _cluster(right=[_item(best="x", photo_id=f"PH_r{i}") for i in range(3)] + [_item(best="c2", photo_id="PH_r4")])
+    result = hybrid_one(items, index)
+    # series/consensus may still decide; just check rule's recorded side info
+    # absent => our targeted rule didn't fire. 
+    neighbors_dump = result.get("hybrid_neighbors") or ""
+    assert "margin_small_candidate2" not in neighbors_dump
