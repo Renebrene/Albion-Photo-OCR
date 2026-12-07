@@ -1194,6 +1194,11 @@ export function runOcrNumber(payload) {
   return postJson(`${BASE}/v1/ocr-number/run`, payload)
 }
 
+export function fetchOcrNumberModels(provider = null) {
+  const query = provider ? `?provider=${encodeURIComponent(provider)}` : ''
+  return getJson(`${BASE}/v1/ocr-number/models${query}`)
+}
+
 // `scope` — закладка справочника: «Экраны» (screens) или «Остальное» (other).
 export function fetchAddressDirectory(scope = null) {
   const query = scope ? `?scope=${encodeURIComponent(scope)}` : ''

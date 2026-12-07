@@ -223,7 +223,7 @@ def test_run_device_both_normalizes_to_pure_gpu(monkeypatch):
 
     captured = {}
 
-    def fake_backends(backend, *, gpu, workers, model=None):
+    def fake_backends(backend, *, gpu, workers, model=None, provider=None):
         captured["gpu"] = gpu
         return ["gpu-backend"]
 
@@ -259,7 +259,7 @@ def test_run_device_both_ratio_is_ignored_always_gpu(monkeypatch):
     )
 
     calls = []
-    monkeypatch.setattr(ocr, "_backend_list", lambda backend, *, gpu, workers, model=None: [gpu])
+    monkeypatch.setattr(ocr, "_backend_list", lambda backend, *, gpu, workers, model=None, provider=None: [gpu])
     monkeypatch.setattr(
         ocr,
         "_process_photo_single",

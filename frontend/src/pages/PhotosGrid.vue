@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { Notify } from 'quasar'
+import { Notify, copyToClipboard } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
@@ -122,7 +122,7 @@ function readFiltersFromQuery(query) {
       : null,
     // Ключ сортировки проверяем по списку полей: неизвестный сервер отклонит
     // (422), и страница открылась бы пустой.
-    sort: sortOptions.some((item) => item.value === sortValue) ? sortValue : null,
+    sort: sortOptions.value.some((item) => item.value === sortValue) ? sortValue : null,
     order: ['asc', 'desc'].includes(orderValue) ? orderValue : null,
   }
 }
@@ -232,6 +232,10 @@ const similarOpen = ref(false)
 const similarLoading = ref(false)
 const similarItems = ref([])
 const similarPhotoId = ref('')
+// Ленивая подгрузка: сначала страница, остальное — по скроллу в сетке.
+const SIMILAR_PAGE = 60
+const similarHasMore = ref(true)
+const similarLoadingMore = ref(false)
 // Диапазон дат съёмки для «Похожих»: цикл переключателем в шапке диалога
 // (владелец, 18.11.2026). days=0 — всё время.
 const SIMILAR_RANGES = [
@@ -412,13 +416,17 @@ function onPeriodChange() {
   apply()
 }
 
-const sortOptions = [
+// «По схожести со слепком» — тестовый режим администратора, остальным
+// вариант в списке сортировки не показывается.
+const sortOptions = computed(() => [
   { label: 'По имени файла', value: 'filename' },
   { label: 'По адресу', value: 'address' },
   { label: 'По клиенту', value: 'client' },
   { label: 'По дате съёмки', value: 'date' },
-  { label: 'По схожести со слепком (тест)', value: 'similarity' },
-]
+  ...(isAdmin.value
+    ? [{ label: 'По схожести со слепком (тест)', value: 'similarity' }]
+    : []),
+])
 
 // Временный тестовый режим в панели адресов: выбран ровно один настоящий
 // адрес, и грид можно упорядочить по DINO-сходству с его слепком.
@@ -429,6 +437,15 @@ const similarityAddress = computed(() => {
   const match = /^addr:(\d+)$/.exec(value)
 
   return match ? value : null
+})
+
+// Тестовый режим администратора: строка «Нераспознанные» в панели адресов.
+const unresolvedToggle = computed({
+  get: () => Boolean(store.includeUnresolved),
+  set: (value) => {
+    store.includeUnresolved = Boolean(value)
+    store.loadFacets()
+  },
 })
 
 const previousSimilaritySort = ref('date')
@@ -476,6 +493,20 @@ watch(similarityAddress, (value) => {
 // Порядок строк уже серверный: этот computed оставлен, чтобы не менять
 // шаблон и навигацию по просмотрщику.
 const sortedItems = computed(() => items.value)
+
+// Копирование цифрового photo_id из карточки просмотра.
+async function copyPhotoId(photoId) {
+  const value = String(photoId || '').trim()
+
+  if (!value) return
+
+  try {
+    await copyToClipboard(value)
+    Notify.create({ type: 'positive', message: 'ID скопирован' })
+  } catch {
+    Notify.create({ type: 'negative', message: 'Не удалось скопировать ID' })
+  }
+}
 
 /** Уверенность распознавания строкой: 0.87. Пусто, если вердикта нет. */
 function confidenceText(value) {
@@ -1482,7 +1513,7 @@ onMounted(async () => {
     customFrom.value = saved.from || null
     customTo.value = saved.to || null
 
-    if (sortOptions.some((option) => option.value === saved.sortKey)) {
+    if (sortOptions.value.some((option) => option.value === saved.sortKey)) {
       store.sortKey = saved.sortKey
     }
 
@@ -2704,6 +2735,15 @@ function qwenColor(photo) {
   return photo.qwen_source === 'crop' ? 'positive' : 'light-blue'
 }
 
+function plateHint(photo) {
+  const number = photo?.plate_number || '—'
+  if (!number || number === '—') return 'Номер таблички не прочитан'
+  const address = photo?.plate_address_name
+  return address
+    ? `Номер таблички ${number} → ${address}`
+    : `Номер таблички ${number} — адрес не найден`
+}
+
 function qwenHint(photo) {
   if (photo?.qwen_status === 'FAILED') return 'QWEN: ошибка'
   if (photo?.qwen_status === 'PENDING') return 'QWEN: в очереди'
@@ -3170,25 +3210,77 @@ async function openSimilar(photo) {
   similarZoom.value = null
   similarFavNaming.value = false
   similarFavName.value = ''
+  similarHasMore.value = true
+  similarLoadingMore.value = false
   similarOpen.value = true
   await loadSimilar()
 }
 
 async function loadSimilar() {
   similarLoading.value = true
+  similarHasMore.value = true
+  similarItems.value = []
 
   try {
+    // Первая страница; остальные догружаются по скроллу. Предел выдачи
+    // настраивается сервером (SCENE_VISUAL_TOP_K / SCENE_VISUAL_MAX_TOP_K).
     const result = await searchVisualByPhoto(
       similarPhotoId.value,
-      24,
+      null,
       similarRange.value.days,
+      0,
+      SIMILAR_PAGE,
     )
     similarItems.value = result.matches || []
+    similarHasMore.value = Boolean(result.has_more)
   } catch (err) {
     Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
     similarOpen.value = false
   } finally {
     similarLoading.value = false
+  }
+}
+
+async function loadMoreSimilar() {
+  if (
+    similarLoading.value ||
+    similarLoadingMore.value ||
+    !similarHasMore.value ||
+    !similarPhotoId.value
+  ) {
+    return
+  }
+
+  similarLoadingMore.value = true
+
+  try {
+    const result = await searchVisualByPhoto(
+      similarPhotoId.value,
+      null,
+      similarRange.value.days,
+      similarItems.value.length,
+      SIMILAR_PAGE,
+    )
+    const seen = new Set(similarItems.value.map((item) => item.region_id))
+    for (const item of result.matches || []) {
+      if (seen.has(item.region_id)) continue
+      similarItems.value.push(item)
+      seen.add(item.region_id)
+    }
+    similarHasMore.value =
+      Boolean(result.has_more) && Boolean((result.matches || []).length)
+  } catch (err) {
+    Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
+    similarHasMore.value = false
+  } finally {
+    similarLoadingMore.value = false
+  }
+}
+
+function onSimilarScroll(event) {
+  const el = event.target
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+    loadMoreSimilar()
   }
 }
 
@@ -3220,6 +3312,8 @@ function closeSimilar() {
   similarZoom.value = null
   similarFavNaming.value = false
   similarFavName.value = ''
+  similarHasMore.value = true
+  similarLoadingMore.value = false
   similarOpen.value = false
 }
 
@@ -3632,7 +3726,9 @@ function tagList(meta) {
             <!-- Временный тестовый режим: порядок по DINO-сходству с одним
                  выбранным адресом. Виден только когда выбран ровно один
                  настоящий адрес. -->
-            <div v-if="similarityAddress" class="q-mt-sm">
+            <!-- Тестовый порядок по сходству со слепком — только
+                 администратору (владелец, 07.12.2026). -->
+            <div v-if="similarityAddress && isAdmin" class="q-mt-sm">
               <q-toggle
                 v-model="similaritySort"
                 dense
@@ -3646,6 +3742,22 @@ function tagList(meta) {
                 </q-tooltip>
               </q-toggle>
             </div>
+            <!-- Тестовый режим администратора: корзина «Нераспознанные» в
+                 списке адресов. Рядом с «По схожести со слепком». -->
+            <div v-if="isAdmin" class="q-mt-sm">
+              <q-toggle
+                v-model="unresolvedToggle"
+                dense
+                color="primary"
+                label="Нераспознанные (тест)"
+              >
+                <q-tooltip>
+                  Фото с низкой уверенностью, где номер таблички не помог:
+                  номера нет, номера нет в пуле, номер не сходится с
+                  вердиктом или номер есть, а адрес не назначен.
+                </q-tooltip>
+              </q-toggle>
+            </div>
           </q-card-section>
           <q-separator />
           <q-scroll-area class="col">
@@ -3655,7 +3767,10 @@ function tagList(meta) {
                 :key="item.address"
                 clickable
                 :active="isAddressItemActive(item)"
-                :class="{ 'panel-match': isAddressMatched(item) }"
+                :class="{
+                  'panel-match': isAddressMatched(item),
+                  'unresolved-sub': item.unresolved_reason,
+                }"
                 active-class="bg-primary text-white"
                 @click="toggleAddressItem(item)"
               >
@@ -3668,9 +3783,27 @@ function tagList(meta) {
                     </q-tooltip>
                   </q-icon>
                 </q-item-section>
+                <q-item-section v-else-if="item.unresolved" avatar>
+                  <q-icon
+                    :name="item.unresolved_reason ? 'subdirectory_arrow_right' : 'report_gmailerrorred'"
+                    color="deep-orange-9"
+                    :size="item.unresolved_reason ? '16px' : '18px'"
+                  >
+                    <q-tooltip v-if="!item.unresolved_reason">
+                      Фото с низкой уверенностью, где номер таблички не помог.
+                      Ниже — подкорзины по причинам.
+                    </q-tooltip>
+                  </q-icon>
+                </q-item-section>
                 <q-item-section>
                   <div class="address-line">
-                    <span class="address-name" :class="{ 'text-orange-9': item.review }">
+                    <span
+                      class="address-name"
+                      :class="{
+                        'text-orange-9': item.review,
+                        'text-deep-orange-9': item.unresolved,
+                      }"
+                    >
                       {{ item.name }}
                       <q-tooltip v-if="item.name !== item.address">
                         {{ item.address }}
@@ -4304,6 +4437,21 @@ function tagList(meta) {
                     <q-tooltip v-if="clientBrandFromCategory(photo)">
                       Клиент или бренд не определены — показана категория.
                     </q-tooltip>
+                  </div>
+                  <!-- Номер таблички + какому адресу он принадлежит (короткое
+                       сохранённое имя). После QWEN, внизу карточки. -->
+                  <div
+                    v-if="photo.plate_number"
+                    class="ellipsis text-caption row items-center no-wrap q-mt-xs"
+                  >
+                    <q-icon name="numbers" size="14px" color="primary" class="q-mr-xs">
+                      <q-tooltip>{{ plateHint(photo) }}</q-tooltip>
+                    </q-icon>
+                    <span class="text-weight-medium">{{ photo.plate_number }}</span>
+                    <span v-if="photo.plate_address_name" class="ellipsis">
+                      ({{ photo.plate_address_name }})
+                    </span>
+                    <span v-else class="ellipsis text-grey-8">(адрес не найден)</span>
                   </div>
                 </q-card-section>
 
@@ -5108,6 +5256,19 @@ function tagList(meta) {
                   <template v-if="isAdmin">
                     <span class="text-grey q-mr-xs">ID:</span>
                     <span class="ellipsis">{{ current?.photo_id }}</span>
+                    <q-btn
+                      v-if="current?.photo_id"
+                      flat
+                      dense
+                      round
+                      size="xs"
+                      icon="content_copy"
+                      class="q-ml-xs"
+                      aria-label="Скопировать ID"
+                      @click="copyPhotoId(current.photo_id)"
+                    >
+                      <q-tooltip>Скопировать ID</q-tooltip>
+                    </q-btn>
                     <q-space />
                   </template>
                   <span v-if="viewerIndex >= 0" class="text-grey" :class="isAdmin ? 'q-ml-sm' : 'q-ml-auto'">№ {{ viewerIndex + 1 }}</span>
@@ -5430,7 +5591,10 @@ function tagList(meta) {
           </q-btn>
         </q-card-section>
         <q-separator />
-        <q-card-section style="max-height: 68vh; overflow: auto">
+        <q-card-section
+          style="max-height: 68vh; overflow: auto"
+          @scroll.passive="onSimilarScroll"
+        >
           <div v-if="similarLoading" class="row justify-center q-my-lg">
             <q-spinner-dots color="primary" size="36px" />
           </div>
@@ -5504,6 +5668,25 @@ function tagList(meta) {
                 </div>
               </q-card-section>
             </q-card>
+          </div>
+
+          <!-- Догрузка по скроллу: первая страница уже в сетке, дальше —
+               порциями по SIMILAR_PAGE, без тяжёлого ответа на все 42 тыс. -->
+          <div v-if="similarHasMore" class="row justify-center q-py-md">
+            <q-spinner-dots
+              v-if="similarLoadingMore"
+              color="primary"
+              size="26px"
+            />
+            <span v-else class="text-caption text-grey-7">
+              Прокрутите вниз, чтобы показать ещё
+            </span>
+          </div>
+          <div
+            v-else-if="similarItems.length"
+            class="text-caption text-grey-7 text-center q-py-md"
+          >
+            Показаны все совпадения ({{ similarItems.length }})
           </div>
         </q-card-section>
         <!-- Лупа: увеличенное превью видно, пока мышь зажата; отпустили — пропало.
@@ -5856,6 +6039,10 @@ body.body--dark .period-count {
   gap: 8px;
   width: 100%;
   min-width: 0;
+}
+
+.unresolved-sub {
+  padding-left: 40px;
 }
 
 .address-name {

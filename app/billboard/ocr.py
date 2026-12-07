@@ -32,6 +32,7 @@ from app.ingest.database import get_registered_photo
 from scripts.ocr_number_probe import (
     PaddleBackend,
     QwenBackend,
+    QwenOpenAIBackend,
     _variant_cv,
     _variant_edges,
     _variant_strip,
@@ -93,7 +94,12 @@ _BACKEND_CACHE: dict[tuple[str, bool, int, str | None], list] = {}
 
 
 def _backend_list(
-    backend: str, *, gpu: bool, workers: int = 1, model: str | None = None
+    backend: str,
+    *,
+    gpu: bool,
+    workers: int = 1,
+    model: str | None = None,
+    provider: str | None = None,
 ) -> list:
     """Поднимает бэкенды: qwen | paddle | both (лениво, как в стенде).
 
@@ -103,7 +109,11 @@ def _backend_list(
     поэтому смена настроек в том же процессе не отдаёт старый объект.
     """
 
-    key = (str(backend), bool(gpu), int(workers), model)
+    provider_name = (
+        str(provider or "").strip().lower()
+        or ocr_config.resolve_ocr_provider()
+    )
+    key = (str(backend), bool(gpu), int(workers or 1), model, provider_name)
     cached = _BACKEND_CACHE.get(key)
 
     if cached is not None:
@@ -115,19 +125,38 @@ def _backend_list(
         config = ocr_config.resolve_backend_config(
             backend, gpu=gpu, workers=workers, model=model
         )
-        backends.append(
-            QwenBackend(
-                model=str(config["qwen"]["model"]),
-                url=str(config["qwen"]["url"]),
-                timeout=float(os.getenv("OCR_NUMBER_QWEN_TIMEOUT") or "120"),
-                # `device=cpu` → Ollama CPU-инференс; `device=gpu` →
-                # весь граф на GPU (чисто GPU-процесс; CPU+GPU-разделение
-                # `both` исключено). Флаг пробрасываем в per-request
-                # `options.num_gpu`, чтобы CPU/GPU реально
-                # использовались, а не решались только сервером Ollama.
-                num_gpu=-1 if bool(config["qwen"].get("gpu")) else 0,
+        timeout = float(os.getenv("OCR_NUMBER_QWEN_TIMEOUT") or "120")
+
+        if provider_name == "openai":
+            # OpenAI-compatible (cloud/local /v1): base_url + api_key из
+            # настроек QWEN; модель — из настроек Нумерации (ocr_number_model).
+            from app import qwen as app_qwen
+
+            qwen_settings = app_qwen.resolve_settings()
+            base_url = str(qwen_settings.get("base_url") or "").strip().rstrip("/")
+            api_key = str(qwen_settings.get("api_key") or "")
+            backends.append(
+                QwenOpenAIBackend(
+                    model=str(config["qwen"]["model"]),
+                    base_url=base_url,
+                    api_key=api_key,
+                    timeout=timeout,
+                )
             )
-        )
+        else:
+            backends.append(
+                QwenBackend(
+                    model=str(config["qwen"]["model"]),
+                    url=str(config["qwen"]["url"]),
+                    timeout=timeout,
+                    # `device=cpu` → Ollama CPU-инференс; `device=gpu` →
+                    # весь граф на GPU (чисто GPU-процесс; CPU+GPU-разделение
+                    # `both` исключено). Флаг пробрасываем в per-request
+                    # `options.num_gpu`, чтобы CPU/GPU реально
+                    # использовались, а не решались только сервером Ollama.
+                    num_gpu=-1 if bool(config["qwen"].get("gpu")) else 0,
+                )
+            )
 
     if backend in {"paddle", "both"}:
         backends.append(PaddleBackend(use_gpu=gpu))
@@ -789,7 +818,16 @@ def run(
     backend_name = str(payload.get("backend") or settings.get("backend") or "qwen")
     if backend_name not in {"qwen", "paddle", "both"}:
         backend_name = "qwen"
-    model_name = str(payload.get("model") or "").strip() or None
+    provider_name = str(payload.get("provider") or "").strip().lower() or None
+    model_name = (
+        str(payload.get("model") or "").strip()
+        or (
+            ocr_config.resolve_ocr_model()
+            if hasattr(ocr_config, "resolve_ocr_model")
+            else ""
+        )
+        or None
+    )
     enhance = str(
         payload.get("enhance") or settings.get("enhance") or "auto"
     ).lower()
@@ -875,7 +913,7 @@ def run(
                 _control(control, done_now, total, "ocr_number")
 
         def _gpu_chunk() -> list[dict]:
-            backends = _backend_list(backend_name, gpu=True, workers=1, model=model_name)
+            backends = _backend_list(backend_name, gpu=True, workers=1, model=model_name, provider=provider_name)
             local: list[dict] = []
             for photo_id in gpu_ids:
                 local.append(
@@ -976,7 +1014,13 @@ def run(
         ordered = [by_photo.get(photo_id, {"photo_id": photo_id, "status": "FAILED", "regions": []})
                    for photo_id in photo_ids]
     else:
-        backends = _backend_list(backend_name, gpu=gpu, workers=workers, model=model_name)
+        backends = _backend_list(
+            backend_name,
+            gpu=gpu,
+            workers=workers,
+            model=model_name,
+            provider=provider_name,
+        )
         ordered = []
 
         for photo_id in photo_ids:

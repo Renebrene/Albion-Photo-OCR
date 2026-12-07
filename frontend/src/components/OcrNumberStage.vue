@@ -8,6 +8,7 @@ import { Notify } from 'quasar'
 
 import {
   fetchAddressPickerRows,
+  fetchOcrNumberModels,
   fetchOcrNumberSettings,
   pauseOcrNumberJobs,
   resumeOcrNumberJobs,
@@ -23,6 +24,8 @@ const settings = ref({
   enabled: false,
   mode: 'off',
   backend: 'qwen',
+  provider: 'ollama',
+  model: '',
   variants: ['strip', 'edges'],
   workers: 0,
   device: 'cpu',
@@ -42,6 +45,8 @@ const settings = ref({
 
 const addressGroups = ref([])
 const addressRows = ref([])
+const models = ref([])
+const providers = ref(['ollama', 'openai'])
 
 // Выбранные группы верхней панели справочника; отдельный список адресов —
 // поверх групп. Группа добавляет все свои адреса одним кликом.
@@ -69,6 +74,8 @@ async function load() {
 
     addressGroups.value = picker.groups || []
     addressRows.value = picker.items || []
+
+    loadModels(settings.value.provider)
 
     // Восстанавливаем группы по сохранённому пулу адресов.
     poolGroups.value = groupsForAddresses(settings.value.address_ids)
@@ -176,6 +183,8 @@ async function save() {
       enabled: settings.value.enabled,
       mode: settings.value.mode,
       backend: settings.value.backend,
+      provider: settings.value.provider,
+      model: settings.value.model,
       variants: settings.value.variants,
       workers: settings.value.workers,
       device: settings.value.device,
@@ -206,6 +215,8 @@ async function runNow() {
     runResult.value = await runOcrNumber({
       mode: settings.value.mode,
       backend: settings.value.backend,
+      provider: settings.value.provider,
+      model: settings.value.model,
       variants: settings.value.variants,
       workers: settings.value.workers,
       device: settings.value.device,
@@ -269,6 +280,53 @@ const modeOptions = computed(() => [
   { label: 'Только спорные кадры', value: 'disputed' },
   { label: 'По пулу адресов', value: 'addresses' },
 ])
+
+const providerOptions = computed(() => [
+  { label: 'Ollama (локально)', value: 'ollama' },
+  { label: 'OpenAI-compatible', value: 'openai' },
+])
+
+const modelOptions = computed(() => {
+  const options = (models.value || []).map((item) => ({
+    label: item.name || item.id || item,
+    value: item.name || item.id || item,
+  }))
+
+  // Текущая сохранённая модель не должна пропасть, даже если провайдер
+  // сейчас недоступен или не отдаёт её в списке.
+  if (
+    settings.value.model &&
+    !options.some((option) => option.value === settings.value.model)
+  ) {
+    options.unshift({
+      label: `${settings.value.model} (сохранено)`,
+      value: settings.value.model,
+    })
+  }
+
+  return options
+})
+
+async function loadModels(provider) {
+  try {
+    const data = await fetchOcrNumberModels(provider || settings.value.provider)
+    models.value = data.models || []
+    if (Array.isArray(data.providers) && data.providers.length) {
+      providers.value = data.providers
+    }
+    if (data.current_model && !settings.value.model) {
+      settings.value.model = data.current_model
+    }
+  } catch {
+    // Провайдер недоступен / список не отдался: модель можно ввести вручную.
+    models.value = []
+  }
+}
+
+watch(
+  () => settings.value.provider,
+  (provider) => loadModels(provider),
+)
 
 const backendOptions = computed(() => [
   { label: 'Qwen3-VL 4B (Ollama, CPU/GPU)', value: 'qwen' },
@@ -389,6 +447,40 @@ onMounted(load)
           label="Бэкенд"
           style="max-width: 260px"
         />
+        <template v-if="settings.backend === 'qwen' || settings.backend === 'both'">
+          <q-select
+            v-model="settings.provider"
+            :options="providerOptions"
+            dense
+            outlined
+            emit-value
+            map-options
+            label="Провайдер OCR"
+            style="max-width: 200px"
+          />
+          <q-select
+            v-model="settings.model"
+            :options="modelOptions"
+            dense
+            outlined
+            emit-value
+            map-options
+            use-input
+            fill-input
+            input-debounce="300"
+            label="Модель"
+            style="max-width: 320px"
+            hint="Список от провайдера; можно ввести вручную. Пусто — по умолчанию."
+            @filter="(val, update) => update(() => {})"
+            @new-value="(val) => { settings.model = val }"
+          >
+            <template v-if="!modelOptions.length" #no-option>
+              <q-item><q-item-section class="text-grey">
+                Список пуст — введите имя модели
+              </q-item-section></q-item>
+            </template>
+          </q-select>
+        </template>
         <q-select
           v-model="settings.variants"
           :options="[
@@ -407,10 +499,9 @@ onMounted(load)
       </div>
 
       <div class="text-caption text-grey-7 q-mb-xs">
-        CPU-параллелизм по умолчанию — половина логических ядер
-        ({{ settings.default_workers }} процессов). GPU опционален: без рабочей
-        CUDA выбирается CPU. В режиме «CPU + GPU» доля GPU задаётся процентом
-        (по умолчанию 50%; 75% отдаёт GPU больше фото, так как он быстрее).
+        <b>Нумерация — чисто GPU-процесс</b>; разделение CPU + GPU исключено.
+        Число CPU-процессов по умолчанию — половина ядер
+        ({{ settings.default_workers }}); на GPU-прогоне оно не ускоряет чтение.
       </div>
 
       <q-separator class="q-my-md" />

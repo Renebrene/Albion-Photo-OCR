@@ -465,6 +465,108 @@ class QwenBackend:
         ]
 
 
+class QwenOpenAIBackend:
+    """OpenAI-compatible (cloud/local /v1) vision backend for plate numbering.
+
+    Тот же промпт и JSON-формат, что у QwenBackend, но POST /v1/chat/completions.
+    """
+
+    name = "qwen-openai"
+
+    def __init__(self, model: str, base_url: str, api_key: str, timeout: float) -> None:
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def read(self, image: Image.Image, *, det: bool = True) -> list[dict]:
+        if image.height < 96:
+            factor = max(2, 96 // max(1, image.height))
+            image = image.resize(
+                (image.width * factor, image.height * factor), Image.LANCZOS
+            )
+
+        handle, name = tempfile.mkstemp(suffix=".jpg")
+        os.close(handle)
+        path = Path(name)
+
+        try:
+            image.convert("RGB").save(path, quality=95)
+            encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        finally:
+            path.unlink(missing_ok=True)
+
+        body = json.dumps(
+            {
+                "model": self.model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": QWEN_PROMPT},
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": f"data:image/jpeg;base64,{encoded}"
+                                },
+                            },
+                        ],
+                    }
+                ],
+                "temperature": 0,
+                "max_tokens": 60,
+                "response_format": {"type": "json_object"},
+            }
+        ).encode("utf-8")
+
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=body,
+            headers=headers,
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                payload = json.load(response)
+        except Exception as exc:  # noqa: BLE001 - backend may be down
+            return [{"text": f"ERROR: {exc}", "score": 0.0, "bbox": None}]
+
+        choices = payload.get("choices") or []
+        message = (choices[0].get("message") if choices else {}) or {}
+        content = str(message.get("content") or "")
+        data = _parse_json_object(content)
+
+        if not data:
+            return [{"text": content[:200], "score": 0.0, "bbox": None}]
+
+        number = str(data.get("number") or "").strip()
+        suffix = str(data.get("suffix") or "").strip()
+        text = str(data.get("text") or "").strip()
+
+        if not (
+            re.fullmatch(r"\d{2,6}", number)
+            or re.fullmatch(LONG_NUMBER, number)
+        ):
+            number = ""
+
+        if not re.fullmatch(r"[A-Za-zА-Яа-я]", suffix):
+            suffix = ""
+
+        return [
+            {
+                "text": text or f"Разр. № {number} {suffix}".strip(),
+                "score": 1.0 if number else 0.0,
+                "bbox": None,
+                "number": number or None,
+                "suffix": suffix or None,
+            }
+        ]
+
+
 def _parse_json_object(text: str) -> dict | None:
     text = text.strip()
 

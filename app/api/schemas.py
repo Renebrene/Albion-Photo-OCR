@@ -590,6 +590,10 @@ class OcrNumberSettingsUpdate(BaseModel):
     variants: list[str] | None = Field(
         default=None, min_length=1, max_length=3
     )
+    # Провайдер Qwen-бэкенда: ollama (локально) | openai (OpenAI-compatible).
+    provider: str | None = Field(default=None, pattern="^(ollama|openai)$")
+    # Модель OCR; пусто — по умолчанию (OCR_NUMBER_QWEN_MODEL / SCENE_QWEN_MODEL).
+    model: str | None = None
     workers: int | None = Field(default=None, ge=0, le=64)
     gpu: bool | None = None
     device: str | None = Field(default=None, pattern="^(cpu|gpu|both)$")
@@ -616,6 +620,8 @@ class OcrNumberRunRequest(BaseModel):
     address_ids: list[int] | None = Field(default=None, min_length=0, max_length=2000)
     backend: str | None = Field(default=None, pattern="^(qwen|paddle|both)$")
     variants: list[str] | None = Field(default=None, min_length=1, max_length=3)
+    provider: str | None = Field(default=None, pattern="^(ollama|openai)$")
+    model: str | None = None
     workers: int | None = Field(default=None, ge=0, le=64)
     gpu: bool | None = None
     device: str | None = Field(default=None, pattern="^(cpu|gpu|both)$")

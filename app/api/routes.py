@@ -3850,6 +3850,45 @@ def update_dino_settings(request: DinoSettingsUpdate):
     return dino_config.public_settings()
 
 
+@read_router.get("/v1/ocr-number/models", response_model=None)
+def ocr_number_models(provider: str | None = None):
+    """
+    Модели OCR по провайдеру: `ollama` (локально) | `openai` (OpenAI-compatible).
+
+    Без `provider` — провайдер из настроек Нумерации. Список моделей берётся у
+    провайдера (Ollama `/api/tags` или `/v1/models`); недоступность провайдера
+    — 503, а не пустой список.
+    """
+
+    from app.billboard import ocr_config
+
+    from app import qwen as app_qwen
+
+    provider_name = (
+        str(provider or "").strip().lower()
+        or ocr_config.resolve_ocr_provider()
+    )
+    if provider_name not in ocr_config.VALID_PROVIDERS:
+        raise HTTPException(status_code=422, detail="unknown provider")
+
+    try:
+        config = app_qwen.resolve_settings()
+        models = app_qwen.list_models({**config, "provider": provider_name})
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"provider '{provider_name}' unavailable: {exc}",
+        ) from exc
+
+    return {
+        "provider": provider_name,
+        "models": models,
+        "providers": list(ocr_config.VALID_PROVIDERS),
+        "current_model": ocr_config.resolve_ocr_model(),
+        "current_provider": ocr_config.resolve_ocr_provider(),
+    }
+
+
 @read_router.get("/v1/ocr-number/settings", response_model=None)
 def ocr_number_settings():
     """Настройки этапа OCR номеров (off — пайплайн работает без него)."""
@@ -3875,6 +3914,10 @@ def update_ocr_number_settings(request: OcrNumberSettingsUpdate):
             ocr_config.set_backend(request.backend)
         if request.variants is not None:
             ocr_config.set_variants(request.variants)
+        if request.provider is not None:
+            ocr_config.set_ocr_provider(request.provider)
+        if request.model is not None:
+            ocr_config.set_ocr_model(request.model)
         if request.workers is not None:
             ocr_config.set_workers(request.workers)
         if request.device is not None:
@@ -4004,6 +4047,8 @@ def run_ocr_number(request: OcrNumberRunRequest):
         "mode": mode,
         "backend": str(request.backend or settings.get("backend") or "qwen"),
         "variants": variants,
+        "model": str(request.model or "").strip() or ocr_config.resolve_ocr_model(),
+        "provider": (str(request.provider or "").strip().lower() or None),
         "workers": int(
             request.workers
             if request.workers is not None

@@ -38,6 +38,8 @@ OCR_NUMBER_RUN_AFTER_SORT_KEY = "ocr_number_run_after_sort"
 OCR_NUMBER_NUMBERING_ONLY_ENABLED_KEY = "ocr_number_numbering_only_enabled"
 OCR_NUMBER_NUMBERING_ONLY_ADDRESS_IDS_KEY = "ocr_number_numbering_only_address_ids"
 OCR_NUMBER_SCAN_ONLY_NEW_KEY = "ocr_number_scan_only_new"
+OCR_NUMBER_PROVIDER_KEY = "ocr_number_provider"
+OCR_NUMBER_MODEL_KEY = "ocr_number_model"
 
 DEFAULT_ENABLED = False
 DEFAULT_MODE = "off"
@@ -56,10 +58,13 @@ DEFAULT_RUN_AFTER_SORT = True
 DEFAULT_NUMBERING_ONLY_ENABLED = False
 DEFAULT_NUMBERING_ONLY_ADDRESS_IDS: list[int] = []
 DEFAULT_SCAN_ONLY_NEW = False
+DEFAULT_PROVIDER = "ollama"
+DEFAULT_MODEL = ""  # пусто — по умолчанию OCR_NUMBER_QWEN_MODEL / SCENE_QWEN_MODEL
 
 VALID_MODES = ("off", "all", "disputed", "addresses")
 VALID_BACKENDS = ("qwen", "paddle", "both")
 VALID_DEVICES = ("cpu", "gpu")
+VALID_PROVIDERS = ("ollama", "openai")
 
 
 def default_workers() -> int:
@@ -281,6 +286,9 @@ def resolve_settings() -> dict:
             _setting(OCR_NUMBER_SCAN_ONLY_NEW_KEY, DEFAULT_SCAN_ONLY_NEW),
             DEFAULT_SCAN_ONLY_NEW,
         ),
+        "provider": resolve_ocr_provider(),
+        "model": resolve_ocr_model(),
+        "providers": list(VALID_PROVIDERS),
         "default_backend": DEFAULT_BACKEND,
         "default_variants": list(DEFAULT_VARIANTS),
         "default_device": DEFAULT_DEVICE,
@@ -382,6 +390,40 @@ def set_run_after_sort(enabled: object) -> bool:
     value = _to_bool(enabled, DEFAULT_RUN_AFTER_SORT)
     settings_store.set_value(OCR_NUMBER_RUN_AFTER_SORT_KEY, value)
     return value
+
+
+def set_ocr_provider(provider: object) -> str:
+    value = str(provider or DEFAULT_PROVIDER).strip().lower()
+    if value not in VALID_PROVIDERS:
+        raise ValueError(f"provider must be one of: {', '.join(VALID_PROVIDERS)}")
+    settings_store.set_value(OCR_NUMBER_PROVIDER_KEY, value)
+    return value
+
+
+def resolve_ocr_provider() -> str:
+    value = str(_setting(OCR_NUMBER_PROVIDER_KEY, DEFAULT_PROVIDER) or DEFAULT_PROVIDER)
+    value = value.strip().lower()
+    return value if value in VALID_PROVIDERS else DEFAULT_PROVIDER
+
+
+def set_ocr_model(model: object) -> str:
+    value = str(model or "").strip()
+    settings_store.set_value(OCR_NUMBER_MODEL_KEY, value)
+    return value
+
+
+def resolve_ocr_model() -> str:
+    value = str(_setting(OCR_NUMBER_MODEL_KEY, DEFAULT_MODEL) or "").strip()
+    if value:
+        return value
+    # Порядок как в `_backend_list`, если явная модель не задана.
+    import os as _os
+
+    return str(
+        _os.getenv("OCR_NUMBER_QWEN_MODEL")
+        or _os.getenv("SCENE_QWEN_MODEL")
+        or "qwen3-vl:4b-instruct"
+    )
 
 
 def set_scan_only_new(enabled: object) -> bool:
