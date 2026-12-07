@@ -18,6 +18,11 @@ SCORE_KEY = "billboard_score"
 PADDING_KEY = "billboard_padding"
 MAX_SIDE_KEY = "billboard_max_side"
 MODEL_KEY = "billboard_model"
+# Второй круг поиска: если первый заход не нашёл щит, повторить более
+# продвинутой моделью с меньшим порогом.
+RESCUE_MODEL_KEY = "billboard_rescue_model"
+RESCUE_SCORE_KEY = "billboard_rescue_score"
+RESCUE_ON_EMPTY_KEY = "billboard_rescue_on_empty"
 CLASSES_KEY = "billboard_classes"
 SECOND_RATIO_KEY = "billboard_second_ratio"
 MAX_REGIONS_KEY = "billboard_max_regions"
@@ -34,6 +39,13 @@ DEFAULT_MAX_SIDE = int(os.getenv("SCENE_BILLBOARD_MAX_SIDE", "1920"))
 DEFAULT_MODEL = os.getenv(
     "SCENE_BILLBOARD_MODEL", "data/models/yolov8s-worldv2.pt"
 )
+DEFAULT_RESCUE_MODEL = os.getenv(
+    "SCENE_BILLBOARD_RESCUE_MODEL", "data/models/yolov8m-worldv2.pt"
+)
+DEFAULT_RESCUE_SCORE = float(os.getenv("SCENE_BILLBOARD_RESCUE_SCORE", "0.1"))
+DEFAULT_RESCUE_ON_EMPTY = os.getenv(
+    "SCENE_BILLBOARD_RESCUE_ON_EMPTY", "1"
+).strip().lower() in {"1", "true", "yes"}
 # A second billboard is analysed only when it is comparable in size to the
 # largest one; tiny background signs are ignored. Two is the typical number
 # on one frame (two panels side by side).
@@ -59,6 +71,24 @@ def set_enabled(enabled: bool) -> bool:
     """Persist the billboard detection/crop switch used by QWEN."""
     settings_store.set_value(DETECT_ENABLED_KEY, bool(enabled))
     return bool(enabled)
+
+
+def _rescue_score() -> float:
+    try:
+        value = _stored(RESCUE_SCORE_KEY)
+        score = float(value) if value is not None else DEFAULT_RESCUE_SCORE
+    except (TypeError, ValueError):
+        score = DEFAULT_RESCUE_SCORE
+    return min(max(score, 0.0), 1.0)
+
+
+def _rescue_on_empty() -> bool:
+    value = _stored(RESCUE_ON_EMPTY_KEY)
+    if value is None:
+        return bool(DEFAULT_RESCUE_ON_EMPTY)
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def resolve_settings() -> dict:
@@ -126,5 +156,8 @@ def resolve_settings() -> dict:
         "model": str(_stored(MODEL_KEY) or DEFAULT_MODEL),
         "detector": DETECTOR_NAME,
         "second_ratio": min(max(second_ratio, 0.0), 1.0),
+        "rescue_model": str(_stored(RESCUE_MODEL_KEY) or DEFAULT_RESCUE_MODEL),
+        "rescue_score": _rescue_score(),
+        "rescue_on_empty": _rescue_on_empty(),
         "max_regions": min(max(max_regions, 1), 4),
     }

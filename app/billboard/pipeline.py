@@ -101,67 +101,33 @@ def write_crop(
     output_path: str | Path,
     *,
     quality: int = 95,
+    image=None,
 ) -> tuple[int, int]:
     """
     Cut one bbox out of the original and publish it atomically.
 
+    Pass ``image`` when the caller already decoded the original: the same
+    in-memory frame is then reused for every crop and is never closed here.
+    Without it the source is decoded once for this call only.
+
     Returns (width, height). Never modifies the source file.
     """
 
-    from PIL import Image
+    from app.billboard.source_image import crop_image_region, load_source_image
 
-    output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    own_image = None
 
-    handle, temp_name = tempfile.mkstemp(
-        prefix=f".{output_path.name}.tmp-",
-        dir=output_path.parent,
-    )
-    os.close(handle)
-
-    temp_path = Path(temp_name)
-
-    try:
+    if image is None:
         # turbo_decode reads truncated JPEGs that Pillow rejects; the detector
         # accepted the same source, so the crop must not fail on it.
-        from app.preview.turbo_decode import decode_rgb
+        own_image = load_source_image(source_path)
+        image = own_image
 
-        image = decode_rgb(source_path)
-
-        if image is None:
-            image = Image.open(source_path)
-
-            if getattr(image, "n_frames", 1) > 1:
-                image.seek(0)
-
-            image = image.convert("RGB")
-
-        width, height = image.size
-
-        x1 = min(max(0, int(region["bbox_x"])), width - 1)
-        y1 = min(max(0, int(region["bbox_y"])), height - 1)
-        x2 = min(width, x1 + max(1, int(region["bbox_w"])))
-        y2 = min(height, y1 + max(1, int(region["bbox_h"])))
-
-        crop = image.crop((x1, y1, x2, y2))
-        crop.save(temp_path, format="JPEG", quality=quality)
-        crop.close()
-        image.close()
-
-        with Image.open(temp_path) as check:
-            check.load()
-            crop_width, crop_height = check.size
-
-        if crop_width < 1 or crop_height < 1:
-            raise ValueError("crop is empty")
-
-        os.replace(temp_path, output_path)
-
-    except Exception:
-        temp_path.unlink(missing_ok=True)
-        raise
-
-    return crop_width, crop_height
+    try:
+        return crop_image_region(image, region, output_path, quality=quality)
+    finally:
+        if own_image is not None:
+            own_image.close()
 
 
 def _detect_and_store(photo_id: str, cfg: dict) -> dict:
@@ -177,79 +143,130 @@ def _detect_and_store(photo_id: str, cfg: dict) -> dict:
     runs next).
     """
 
+    from app.billboard.source_image import load_source_image
+
     record = get_registered_photo(photo_id)
 
     if record is None:
         raise ValueError(f"photo not found: {photo_id}")
 
-    regions = detect_billboards(record.source_path, config=cfg)
+    # Decode the original once: detection and every billboard crop reuse the
+    # same in-memory frame. Previously a 24 MP JPEG was decoded again for
+    # every crop (and the detector decoded it separately).
+    source_image = load_source_image(record.source_path)
 
-    if not regions:
-        database.replace_regions(photo_id, [])
-        return {
-            "detected": False,
-            "regions": 0,
-            "region_ids": [],
-            "crop_path": None,
-            "crops": [],
-            "billboards": 0,
-        }
-
-    # Old crops of this photo are derived artifacts; replace them as a set.
-    out_dir = crop_dir(photo_id)
-    shutil.rmtree(out_dir, ignore_errors=True)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    crops: list[dict] = []
-
-    for index, region in enumerate(regions, start=1):
-        output_path = out_dir / f"crop_{index:02d}.jpg"
-        crop_width, crop_height = write_crop(
-            record.source_path, region, output_path
+    try:
+        regions = detect_billboards(
+            record.source_path, config=cfg, image=source_image
         )
-        crops.append(
-            {
-                **region,
-                "crop_index": index - 1,
-                "kind": "billboard",
-                "detector": cfg["detector"],
-                "crop_path": str(output_path),
-                "crop_width": crop_width,
-                "crop_height": crop_height,
-                # Хеш содержимого кропа и время съёмки фото: по ним серия
-                # связывается позже, когда кропы уже лежат на диске.
-                "crop_phash": (
-                    to_db(value) if (value := file_dhash(output_path)) is not None else None
+
+        rescued = False
+
+        if not regions and cfg.get("rescue_on_empty", True):
+            # Второй круг: фото без кропа на первом заходе → более
+            # продвинутая модель + меньший порог. Пустой первый проход ничего
+            # не сбрасывает, пока не известен итог; replace_regions ниже
+            # получит объединённый/новый набор.
+            rescue_cfg = {
+                **cfg,
+                "model": str(
+                    cfg.get("rescue_model")
+                    or "data/models/yolov8m-worldv2.pt"
                 ),
-                "crop_phash_p": (
-                    to_db(value) if (value := file_phash(output_path)) is not None else None
+                "score": float(
+                    cfg.get("rescue_score")
+                    if cfg.get("rescue_score") is not None
+                    else 0.1
                 ),
-                # У фото может не быть EXIF-даты — тогда поле остаётся пустым.
-                "photo_taken_at": getattr(record, "taken_at", None),
             }
-        )
 
-    _write_marker(out_dir, len(crops))
+            regions = detect_billboards(
+                record.source_path, config=rescue_cfg, image=source_image
+            )
+            rescued = bool(regions)
 
-    # Persist every detected billboard; crop_index zero remains the primary
-    # (largest) one for photo-level compatibility.
-    primary = crops[0]
-    region_ids = database.replace_regions(photo_id, crops)
+            if rescued:
+                logger.info(
+                    "billboard rescue (advanced model) for %s: %d regions "
+                    "model=%s score=%s",
+                    photo_id,
+                    len(regions),
+                    rescue_cfg["model"],
+                    rescue_cfg["score"],
+                )
 
-    # CLIP-индекс «Похожих» пополняется в момент создания кропа (реальное
-    # время): вектор уходит в pending-очередь, сервис поглощает при первом
-    # же поиске. Любая ошибка CLIP не должна ломать детекцию.
-    _clip_queue_new_crops(photo_id, crops, region_ids)
+        if not regions:
+            database.replace_regions(photo_id, [])
+            return {
+                "detected": False,
+                "regions": 0,
+                "region_ids": [],
+                "crop_path": None,
+                "crops": [],
+                "billboards": 0,
+                "rescued": False,
+            }
 
-    return {
-        "detected": True,
-        "regions": len(region_ids),
-        "region_ids": region_ids,
-        "crop_path": primary["crop_path"],
-        "crops": [item["crop_path"] for item in crops],
-        "billboards": len(crops),
-        "score": primary["score"],
-    }
+        # Old crops of this photo are derived artifacts; replace them as a set.
+        out_dir = crop_dir(photo_id)
+        shutil.rmtree(out_dir, ignore_errors=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        crops: list[dict] = []
+
+        for index, region in enumerate(regions, start=1):
+            output_path = out_dir / f"crop_{index:02d}.jpg"
+            crop_width, crop_height = write_crop(
+                record.source_path,
+                region,
+                output_path,
+                image=source_image,
+            )
+            crops.append(
+                {
+                    **region,
+                    "crop_index": index - 1,
+                    "kind": "billboard",
+                    "detector": cfg["detector"],
+                    "crop_path": str(output_path),
+                    "crop_width": crop_width,
+                    "crop_height": crop_height,
+                    # Хеш содержимого кропа и время съёмки фото: по ним серия
+                    # связывается позже, когда кропы уже лежат на диске.
+                    "crop_phash": (
+                        to_db(value) if (value := file_dhash(output_path)) is not None else None
+                    ),
+                    "crop_phash_p": (
+                        to_db(value) if (value := file_phash(output_path)) is not None else None
+                    ),
+                    # У фото может не быть EXIF-даты — тогда поле остаётся пустым.
+                    "photo_taken_at": getattr(record, "taken_at", None),
+                }
+            )
+
+        _write_marker(out_dir, len(crops))
+
+        # Persist every detected billboard; crop_index zero remains the primary
+        # (largest) one for photo-level compatibility.
+        primary = crops[0]
+        region_ids = database.replace_regions(photo_id, crops)
+
+        # CLIP-индекс «Похожих» пополняется в момент создания кропа (реальное
+        # время): вектор уходит в pending-очередь, сервис поглощает при первом
+        # же поиске. Любая ошибка CLIP не должна ломать детекцию.
+        _clip_queue_new_crops(photo_id, crops, region_ids)
+
+        return {
+            "detected": True,
+            "regions": len(region_ids),
+            "region_ids": region_ids,
+            "crop_path": primary["crop_path"],
+            "crops": [item["crop_path"] for item in crops],
+            "billboards": len(crops),
+            "score": primary["score"],
+        }
+    finally:
+        source_image.close()
 
 
 def _clip_queue_new_crops(

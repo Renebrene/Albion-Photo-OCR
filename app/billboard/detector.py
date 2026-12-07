@@ -21,8 +21,7 @@ from app.billboard.config import resolve_settings
 
 IOU_DEDUP = 0.6
 
-_MODEL = None
-_MODEL_CLASSES: tuple[str, ...] | None = None
+_MODELS: dict[tuple[tuple[str, ...], str], object] = {}
 
 
 def iou(a: dict, b: dict) -> float:
@@ -133,35 +132,60 @@ def pad_bbox(
 def _load_model(classes: tuple[str, ...], model_name: str):
     """Load (once per process) YOLO-World with the requested classes."""
 
-    global _MODEL, _MODEL_CLASSES
-
-    if _MODEL is not None and _MODEL_CLASSES == classes:
-        return _MODEL
-
-    from ultralytics import YOLOWorld
-
     model_path = Path(model_name)
 
     # An existing local checkpoint is preferred; otherwise Ultralytics resolves
     # the bare name (and downloads it on first use).
     source = str(model_path) if model_path.is_file() else model_path.name
 
+    key = (tuple(str(item) for item in classes), source)
+    cached = _MODELS.get(key)
+
+    if cached is not None:
+        return cached
+
+    from ultralytics import YOLOWorld
+
     model = YOLOWorld(source)
     model.set_classes(list(classes))
 
-    _MODEL = model
-    _MODEL_CLASSES = classes
+    _MODELS[key] = model
 
     return model
+
+
+def _as_bgr(image):
+    """PIL image or numpy array -> contiguous BGR array for Ultralytics."""
+
+    import cv2
+    import numpy as np
+
+    if hasattr(image, "convert"):
+        rgb = image if image.mode == "RGB" else image.convert("RGB")
+        return cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2BGR)
+
+    array = np.asarray(image)
+
+    if array.ndim == 2:
+        return cv2.cvtColor(array, cv2.COLOR_GRAY2BGR)
+
+    if array.ndim == 3 and array.shape[2] == 4:
+        return cv2.cvtColor(array, cv2.COLOR_RGBA2BGR)
+
+    return np.ascontiguousarray(array)
 
 
 def detect_billboards(
     image_path: str | Path,
     *,
     config: dict | None = None,
+    image=None,
 ) -> list[dict]:
     """
     Detect billboards on one photo, largest first.
+
+    Pass ``image`` (PIL RGB or numpy BGR) when the caller already decoded the
+    original, so detection does not decode it again.
 
     Returns region dicts with bbox in ORIGINAL coordinates (possibly empty).
     One large billboard, or several comparable ones, may be returned. The
@@ -173,20 +197,24 @@ def detect_billboards(
 
     cfg = config or resolve_settings()
 
-    image = cv2.imread(str(image_path))
-
     if image is None:
-        # Truncated JPEGs are rejected by OpenCV but decoded by libjpeg-turbo
-        # (grey tail); the same file already has a preview, so crops must not
-        # be the reason the photo stays without regions.
-        from app.preview.turbo_decode import decode_rgb
+        image = cv2.imread(str(image_path))
 
-        fallback = decode_rgb(image_path)
+        if image is None:
+            # Truncated JPEGs are rejected by OpenCV but decoded by
+            # libjpeg-turbo (grey tail); the same file already has a preview,
+            # so crops must not be the reason the photo stays without regions.
+            from app.preview.turbo_decode import decode_rgb
 
-        if fallback is not None:
-            image = cv2.cvtColor(
-                np.ascontiguousarray(np.asarray(fallback)), cv2.COLOR_RGB2BGR
-            )
+            fallback = decode_rgb(image_path)
+
+            if fallback is not None:
+                image = cv2.cvtColor(
+                    np.ascontiguousarray(np.asarray(fallback)),
+                    cv2.COLOR_RGB2BGR,
+                )
+    else:
+        image = _as_bgr(image)
 
     if image is None:
         raise ValueError("source image is unreadable")
