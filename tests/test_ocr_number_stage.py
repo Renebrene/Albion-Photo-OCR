@@ -1,0 +1,366 @@
+"""DB-free tests for the optional OCR_NUMBER stage wiring."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from app.billboard import ocr, ocr_config
+
+
+def _settings(**overrides) -> dict:
+    settings = {
+        "enabled": ocr_config.DEFAULT_ENABLED,
+        "mode": ocr_config.DEFAULT_MODE,
+        "backend": ocr_config.DEFAULT_BACKEND,
+        "variants": list(ocr_config.DEFAULT_VARIANTS),
+        "workers": ocr_config.DEFAULT_WORKERS,
+        "gpu": ocr_config.DEFAULT_GPU,
+        "address_ids": list(ocr_config.DEFAULT_ADDRESS_IDS),
+        "run_after_sort": ocr_config.DEFAULT_RUN_AFTER_SORT,
+        "default_backend": ocr_config.DEFAULT_BACKEND,
+        "default_variants": list(ocr_config.DEFAULT_VARIANTS),
+        "modes": list(ocr_config.VALID_MODES),
+        "backends": list(ocr_config.VALID_BACKENDS),
+    }
+    settings.update(overrides)
+    return settings
+
+
+def test_ocr_run_is_noop_when_disabled(monkeypatch):
+    monkeypatch.setattr(ocr_config, "resolve_settings", lambda: _settings(enabled=False))
+
+    result = ocr.run({"photo_ids": ["PH_0123456789abcdef0123456789abcdef"], "mode": "all"})
+
+    assert result["enabled"] is False
+    assert result["processed"] == 0
+    assert result["numbers_found"] == 0
+    assert result["statuses"] == {}
+
+
+def test_ocr_run_rejects_unknown_backend(monkeypatch):
+    monkeypatch.setattr(ocr_config, "resolve_settings", lambda: _settings(enabled=True, backend="bogus"))
+
+    assert ocr._backend_list("bogus", gpu=False, workers=1) == []
+
+
+def test_select_photo_ids_off_returns_empty():
+    assert ocr.select_photo_ids(mode="off") == []
+
+
+def test_select_photo_ids_addresses_without_pool_returns_empty():
+    assert ocr.select_photo_ids(mode="addresses") == []
+    assert ocr.select_photo_ids(mode="addresses", address_ids=[]) == []
+
+
+def test_read_region_result_marks_disagreement_for_manual_review():
+    rows = [
+        {
+            "text": "Разр. № 2683 М",
+            "score": 1.0,
+            "bbox": None,
+            "number": "2683",
+            "suffix": "М",
+            "raw_text": "Разр. № 2683 М",
+            "confidence": 1.0,
+            "variant": "strip",
+            "backend": "qwen",
+        },
+        {
+            "text": "Разр. № 2684 М",
+            "score": 0.9,
+            "bbox": None,
+            "number": "2684",
+            "suffix": "М",
+            "raw_text": "Разр. № 2684 М",
+            "confidence": 0.9,
+            "variant": "edges",
+            "backend": "paddle",
+        },
+    ]
+
+    outcome = ocr.read_region_result(rows)
+
+    assert outcome["status"] == "REVIEW"
+    assert outcome["numbers"] == ["2683", "2684"]
+
+
+def test_read_region_result_accepts_agreement():
+    rows = [
+        {
+            "text": "Разр. № 2683 М",
+            "score": 1.0,
+            "bbox": None,
+            "number": "2683",
+            "suffix": "М",
+            "raw_text": "Разр. № 2683 М",
+            "confidence": 1.0,
+            "variant": "strip",
+            "backend": "qwen",
+        },
+        {
+            "text": "Разр. № 2683 М",
+            "score": 1.0,
+            "bbox": None,
+            "number": "2683",
+            "suffix": "М",
+            "raw_text": "Разр. № 2683 М",
+            "confidence": 1.0,
+            "variant": "edges",
+            "backend": "qwen",
+        },
+    ]
+
+    outcome = ocr.read_region_result(rows)
+
+    assert outcome["status"] == "DONE"
+    assert outcome["number"] == "2683"
+    assert outcome["suffix"] == "М"
+
+
+def test_read_region_result_marks_backend_error():
+    rows = [
+        {
+            "text": "ERROR: timed out",
+            "score": 0.0,
+            "bbox": None,
+            "number": None,
+            "suffix": None,
+            "raw_text": "",
+            "confidence": 0.0,
+            "variant": "strip",
+            "backend": "qwen",
+        },
+    ]
+
+    assert ocr.read_region_result(rows)["status"] == "FAILED"
+
+
+def test_workers_default_to_half_cores(monkeypatch):
+    monkeypatch.setattr(ocr_config.os, "cpu_count", lambda: 12)
+
+    assert ocr_config.resolve_workers(0) == 6
+    assert ocr_config.resolve_workers(None) == 6
+
+
+def test_device_falls_back_to_legacy_gpu_setting(monkeypatch):
+    values = {"ocr_number_gpu": True}
+
+    monkeypatch.setattr(ocr_config, "_raw_setting", lambda key: values.get(key))
+
+    assert ocr_config.resolve_device() == "gpu"
+
+
+def test_explicit_device_wins_over_legacy_gpu(monkeypatch):
+    values = {"ocr_number_device": "both", "ocr_number_gpu": False}
+
+    monkeypatch.setattr(ocr_config, "_raw_setting", lambda key: values.get(key))
+
+    assert ocr_config.resolve_device() == "both"
+
+
+def test_chunk_device_alternates_cpu_and_gpu():
+    assert ocr.chunk_device("both", 0) == {"device": "gpu", "gpu": True}
+    assert ocr.chunk_device("both", 1) == {"device": "cpu", "gpu": False}
+    assert ocr.chunk_device("cpu", 0) == {"device": "cpu", "gpu": False}
+    assert ocr.chunk_device("gpu", 0) == {"device": "gpu", "gpu": True}
+
+
+def test_chunk_device_gpu_ratio_75_with_total():
+    # total=4, ratio=0.75 -> 3 GPU + 1 CPU
+    assert ocr.chunk_device("both", 0, gpu_ratio=0.75, total=4)["device"] == "gpu"
+    assert ocr.chunk_device("both", 1, gpu_ratio=0.75, total=4)["device"] == "gpu"
+    assert ocr.chunk_device("both", 2, gpu_ratio=0.75, total=4)["device"] == "gpu"
+    assert ocr.chunk_device("both", 3, gpu_ratio=0.75, total=4)["device"] == "cpu"
+
+
+
+def test_merge_numbering_pool_adds_selected_address_photos(monkeypatch):
+    calls = []
+
+    def fake_select(*, mode, run=None, address_ids=None):
+        calls.append((mode, address_ids))
+        return ["PH_B"]
+
+    monkeypatch.setattr(ocr, "select_photo_ids", fake_select)
+
+    assert ocr.merge_numbering_pool(
+        ["PH_A"], numbering_ids=[7, 8]
+    ) == ["PH_A", "PH_B"]
+    assert calls == [("addresses", [7, 8])]
+
+
+def test_merge_numbering_pool_is_noop_without_ids():
+    assert ocr.merge_numbering_pool(["PH_A"], numbering_ids=[]) == ["PH_A"]
+
+
+def test_run_dual_device_splits_by_gpu_ratio(monkeypatch):
+    """`both` реально делит фото: 75% GPU-потоку, 25% CPU-пулу, параллельно."""
+
+    import concurrent.futures as cf
+
+    monkeypatch.setattr(
+        ocr_config,
+        "resolve_settings",
+        lambda: _settings(enabled=True, mode="all"),
+    )
+
+    calls = {"gpu": [], "cpu": []}
+
+    def fake_single(photo_id, **kwargs):
+        calls["gpu"].append(photo_id)
+        return {"photo_id": photo_id, "status": "DONE", "regions": []}
+
+    def fake_pool(photo_id, **kwargs):
+        calls["cpu"].append(photo_id)
+        assert kwargs["gpu"] is False
+        return {"photo_id": photo_id, "status": "DONE", "regions": []}
+
+    class SyncExecutor:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def submit(self, fn, *args, **kwargs):
+            future = cf.Future()
+            future.set_result(fn(*args, **kwargs))
+            return future
+
+    monkeypatch.setattr(ocr, "_process_photo_single", fake_single)
+    monkeypatch.setattr(ocr, "_process_photo_pool", fake_pool)
+    monkeypatch.setattr(ocr, "_backend_list", lambda *a, **k: ["gpu-backend"])
+    monkeypatch.setattr(cf, "ProcessPoolExecutor", SyncExecutor)
+    monkeypatch.setattr(cf, "ThreadPoolExecutor", SyncExecutor)
+
+    photo_ids = [f"PH_{index:02d}" for index in range(8)]
+    result = ocr.run(
+        {
+            "photo_ids": photo_ids,
+            "mode": "all",
+            "device": "both",
+            "gpu_ratio": 0.75,
+            "workers": 2,
+            "backend": "qwen",
+            "variants": ["strip"],
+        }
+    )
+
+    assert len(calls["gpu"]) == 6  # 75% из 8
+    assert len(calls["cpu"]) == 2
+    assert set(calls["gpu"]) | set(calls["cpu"]) == set(photo_ids)
+    assert result["processed"] == 8
+
+
+def test_run_dual_device_ratio_edges_fall_back_to_single_device(monkeypatch):
+    """0 и 1 — это чистый CPU/GPU, без пустого второго исполнителя."""
+
+    monkeypatch.setattr(
+        ocr_config,
+        "resolve_settings",
+        lambda: _settings(enabled=True, mode="all"),
+    )
+
+    calls = []
+    monkeypatch.setattr(ocr, "_backend_list", lambda backend, *, gpu, workers, model=None: [gpu])
+    monkeypatch.setattr(
+        ocr,
+        "_process_photo_single",
+        lambda photo_id, **kwargs: (
+            calls.append((photo_id, kwargs["backends"][0]))
+            or {"photo_id": photo_id, "status": "DONE", "regions": []}
+        ),
+    )
+
+    for ratio, expected_gpu in ((0.0, False), (1.0, True)):
+        calls.clear()
+        ocr.run(
+            {
+                "photo_ids": ["PH_A", "PH_B"],
+                "mode": "all",
+                "device": "both",
+                "gpu_ratio": ratio,
+                "workers": 1,
+                "backend": "qwen",
+                "variants": ["strip"],
+            }
+        )
+        assert [gpu for _, gpu in calls] == [expected_gpu, expected_gpu]
+
+
+def test_payload_model_wins_over_env(monkeypatch):
+    monkeypatch.setenv("OCR_NUMBER_QWEN_MODEL", "env-model")
+
+    config = ocr_config.resolve_backend_config(
+        "qwen", gpu=False, workers=1, model="qwen3-vl:2b-instruct"
+    )
+
+    assert config["qwen"]["model"] == "qwen3-vl:2b-instruct"
+
+
+def test_model_env_is_the_fallback(monkeypatch):
+    monkeypatch.setenv("OCR_NUMBER_QWEN_MODEL", "env-model")
+
+    config = ocr_config.resolve_backend_config("qwen", gpu=False, workers=1)
+
+    assert config["qwen"]["model"] == "env-model"
+
+
+def _image(level: int):
+    from PIL import Image
+
+    return Image.new("RGB", (48, 16), (level, level, max(0, level - 10)))
+
+
+def test_enhance_off_returns_the_original():
+    image = _image(20)
+    assert ocr.enhance_zone(image, "off") is image
+
+
+def test_enhance_auto_skips_bright_crops():
+    image = _image(180)
+    assert ocr.enhance_zone(image, "auto") is image
+
+
+def test_enhance_auto_brightens_dark_crops():
+    from PIL import Image
+    from PIL import ImageStat
+
+    # Тёмный градиент: как недоэкспонированная табличка с деталями.
+    dark = Image.new("RGB", (64, 16))
+    for y in range(16):
+        for x in range(64):
+            value = 5 + x + y
+            dark.putpixel((x, y), (value, value, value))
+
+    enhanced = ocr.enhance_zone(dark, "auto")
+
+    assert enhanced.size == dark.size
+    assert ImageStat.Stat(enhanced).mean[0] > ImageStat.Stat(dark).mean[0] + 10
+
+
+def test_enhance_always_processes_bright_crops():
+    from PIL import ImageStat
+
+    bright = _image(180)
+    enhanced = ocr.enhance_zone(bright, "always")
+
+    assert enhanced is not bright
+    assert enhanced.size == bright.size
+
+
+def test_enhance_setting_is_validated(monkeypatch):
+    assert ocr_config.resolve_enhance("always") == "always"
+    assert ocr_config.resolve_enhance("off") == "off"
+    assert ocr_config.resolve_enhance("bogus") == "auto"
+
+
+def test_ocr_args_expose_dump_crops_for_the_cv_variant():
+    # Стенд обращается к args.dump_crops при найденном кандидате cv;
+    # этапу кропы не нужны, но атрибут должен существовать.
+    args = ocr._ocr_args(2400, 0.42, 5)
+
+    assert args.dump_crops is False

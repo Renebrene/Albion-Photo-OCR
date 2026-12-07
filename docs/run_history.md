@@ -97,3 +97,33 @@ KB).
 ## См. также
 
 - Мобильное PWA-приложение: `mobile/README.md`, `docs/mobile_pwa_complete_report.md`
+
+
+## 2026-12-07 — OCR нумерация + приоритет таблички в Hybrid
+
+### Что сделано
+- Аудит и фиксы опционального OCR-этапа `OCR/Нумерация` (INGEST→PREVIEW→DINO→OCR→HYBRID→QWEN): fail-soft, режимы `off|all|disputed|addresses`, backend `qwen|paddle|both`, варианты `strip|edges|cv`, device `cpu|gpu|both` с `gpu_ratio`.
+- Разделены попытка OCR и итоговый результат (`plate_attempt_*` / `plate_*`): failed/skipped/running попытка не затирает последний успешный номер; REVIEW/конфликт не записывает номер.
+- Кропы номеров сохраняются на диск (cleanup позже, не в hot path). OCR читает кроп из памяти (`cv2.imencode`), без промежуточного `imwrite+imread`.
+- CPU-пул (`device=cpu|both`): heavy `enhance` уходит в process pool; кэш backend/readback вынесен в worker globals.
+- `photo_plate` view: один DONE-номер на фото; при нескольких разных номерах на фото приоритет у правого кропа (`bbox_x+bbox_w`).
+- Hybrid: номер таблички приоритетнее имени файла. Однозначный/общий номер ограничивает выбор владельцами номера (включая fallback, когда слепок владельца не в top-кандидатах DINO). Серийная коррекция только заполняет пропуски, не перезаписывает прочитанный номер.
+- Адресное правило: Космонавтов 15 (`06_*`) vs 15-17 (`07_*`, №1892) — если номера нет и кандидаты в пределах score-margin 0.05, предпочитается Космонавтов 15.
+- Качество: `plate_corrected` считается только когда owner по plate совпал с результатом, а filename-label — нет.
+- API unresolved panel/grid переведены на `photo_plate` (active-only plate pool); supervisor OCR: partial = DONE+warning, all-failed = SKIPPED.
+
+### Проверка
+- Python: `1428 passed, 146 skipped`.
+- Frontend: `58 files / 485 tests passed`.
+
+### Hybrid прогоны (DINO batch 12)
+- run 22: `42923/42923 DONE, 0 failed, 14.63s` (до фикса tie-breaker в view).
+- run 23: `42923/42923 DONE, 0 failed, 14.84s` (правый кроп в `photo_plate`).
+- run 24: `42923/42923 DONE, 0 failed, 15.37s` (серия не перезаписывает номер).
+- run 25: `42923/42923 DONE, 0 failed, 15.31s` (shared-plate ограничение по владельцам).
+- run 26: `42923/42923 DONE, 0 failed, 15.32s` (правило Космонавтов 15/15-17 no-plate).
+
+### Важные данные/наблюдения
+- Малиновского 25 (3659=Стачки/192, 3623=Доватора/193): после run 24+ перекрёстных 3659↔3623 между корзинами нет. Одиночные кропы с номером, противоречащим имени файла, оставлены по номеру.
+- Космонавтов 14а/14-16: ложные 8071 в корзине 14а убраны (run 25+).
+- Шеболдаева 95: ложные 8875/6875 (Стачки 190) убраны (run 25+).

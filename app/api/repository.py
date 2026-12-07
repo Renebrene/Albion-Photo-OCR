@@ -7,6 +7,7 @@ issued. photo_id is always passed as a query parameter, never interpolated.
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 
 from psycopg.types.json import Json
@@ -28,6 +29,49 @@ from app.ingest.database import get_connection
 REVIEW_ADDRESS_ID = "review"
 REVIEW_ADDRESS_VALUE = f"addr:{REVIEW_ADDRESS_ID}"
 REVIEW_NAME = "Требуют проверки"
+
+# «Нераспознанные» (тестовый режим администратора): фото с низкой
+# уверенностью, где номер таблички не помог. Причины различаются, чтобы было
+# видно, почему номер не сопоставлен.
+UNRESOLVED_ADDRESS_ID = "unresolved"
+UNRESOLVED_ADDRESS_VALUE = f"addr:{UNRESOLVED_ADDRESS_ID}"
+UNRESOLVED_NAME = "Нераспознанные"
+
+# Ниже этого DINO-сходства фото считается «с низкой уверенностью».
+UNRESOLVED_LOW_CONFIDENCE = 0.80
+# Ниже этого — «очень низкая»: кадр остаётся в корзине без оглядки на серию.
+UNRESOLVED_VERY_LOW_CONFIDENCE = 0.70
+
+
+def _threshold_from_env(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    return max(0.0, min(1.0, value))
+
+
+def unresolved_low_confidence() -> float:
+    return _threshold_from_env(
+        "SCENE_UNRESOLVED_LOW_CONFIDENCE", UNRESOLVED_LOW_CONFIDENCE
+    )
+
+
+def unresolved_very_low_confidence() -> float:
+    return _threshold_from_env(
+        "SCENE_UNRESOLVED_VERY_LOW_CONFIDENCE", UNRESOLVED_VERY_LOW_CONFIDENCE
+    )
+
+UNRESOLVED_REASONS = {
+    # Номера нет и сопоставить нечего.
+    "no_number": "без номера таблички",
+    # Номер есть, но такого номера нет в справочнике адресов.
+    "number_not_in_pool": "номера нет в пуле",
+    # Номер есть в пуле, но вердикт Hybrid указывает на другой адрес.
+    "number_mismatch": "номер не сходится с вердиктом",
+    # Номер есть в пуле, а адрес фото вообще не назначен.
+    "number_unmapped": "номер есть, адрес не назначен",
+}
 
 
 def _latest_hybrid_final_sql(photo_ref: str) -> str:
@@ -405,6 +449,9 @@ def _verdict_source_sql(
         + qwen_columns
         + f", (CASE WHEN {threshold} THEN {alias}.final_id END) AS addr_fp "
         + f", COALESCE({alias}.has_verdict, FALSE) AS has_verdict "
+        + f", {alias}.confidence AS confidence "
+        + f", (SELECT pp.plate_number FROM public.photo_plate AS pp "
+        + f"   WHERE pp.photo_id = {photo_ref}.photo_id) AS plate_number "
         + f"FROM public.photos AS {photo_ref} "
         + _latest_verdict_lateral_sql(photo_ref, alias)
         + " "
@@ -787,6 +834,116 @@ def decode_cursor(cursor: str):
     return data.get("v"), str(data["id"])
 
 
+def _unresolved_filter_sql(address_ref: str, reason: str | None = None) -> str:
+    """
+    Фото с низкой уверенностью, где номер таблички не помог.
+
+    Условие одно на всю корзину: у фото есть завершённый вердикт, DINO-сходство
+    ниже порога и НЕТ таблички, чей номер в справочнике принадлежит тому же
+    адресу, что назначен фото (ручная правка сильнее вердикта). Так сюда
+    попадают все причины сразу: номера нет, номера нет в пуле, номер не
+    сходится с вердиктом, номер есть, а адрес не назначен.
+    """
+
+    # Тот же адрес фото, что у `_address_ids_clause`: ручная правка сильнее
+    # распознанного слепка.
+    photo_address = (
+        "COALESCE("
+        "  (SELECT ov.address_id FROM public.photo_address_overrides AS ov"
+        "   WHERE ov.photo_id = t.photo_id),"
+        "  (SELECT af.address_id FROM public.address_fingerprints AS af"
+        "   WHERE af.active"
+        f"     AND LOWER(af.fingerprint_id) = LOWER({address_ref})"
+        "   LIMIT 1))"
+    )
+
+    # Один выбранный номер на фото (photo_plate: DONE, лучшая уверенность/
+    # частота). Не «любой регион»: иначе расходится с Hybrid и панелью.
+    plate_exists = (
+        "EXISTS (SELECT 1 FROM public.photo_plate AS pp"
+        " WHERE pp.photo_id = t.photo_id)"
+    )
+    plate_in_pool = (
+        "EXISTS (SELECT 1 FROM public.photo_plate AS pp"
+        " JOIN public.address_directory AS d"
+        "   ON btrim(COALESCE(d.number, '')) = pp.plate_number AND d.active"
+        " WHERE pp.photo_id = t.photo_id)"
+    )
+    plate_confirms = (
+        "EXISTS (SELECT 1 FROM public.photo_plate AS pp"
+        " JOIN public.address_directory AS d"
+        "   ON btrim(COALESCE(d.number, '')) = pp.plate_number AND d.active"
+        " WHERE pp.photo_id = t.photo_id"
+        f"  AND d.address_id = {photo_address})"
+    )
+
+    # Та же классификация, что у подкорзин панели:
+    #   no_number -> номера нет;
+    #   number_not_in_pool -> номер есть, но не в справочнике;
+    #   number_unmapped -> номер в справочнике, адрес не назначен;
+    #   number_mismatch -> номер в справочнике, но адрес другой.
+    # Адрес есть, а номер не читается или его нет в пуле, — фото распознано
+    # и в корзину не попадает (владелец, 06.12.2026).
+    override_exists = (
+        "EXISTS (SELECT 1 FROM public.photo_address_overrides AS ov"
+        " WHERE ov.photo_id = t.photo_id)"
+    )
+    # Подкорзина «без номера» в панели отбирается по очень низкой уверенности
+    # (плюс разногласие с серией, которое считается только на сервере панели).
+    confidence_sql = (
+        "(SELECT c.score FROM public.hybrid_results AS h"
+        " LEFT JOIN public.dino_candidates AS c"
+        "        ON c.run_id = h.dino_run_id AND c.rank = 1"
+        " WHERE h.photo_id = t.photo_id AND h.status = 'DONE'"
+        " ORDER BY h.finished_at DESC NULLS LAST, h.hybrid_run_id DESC"
+        " LIMIT 1)"
+    )
+    very_low = unresolved_very_low_confidence()
+
+    billboard_exists = (
+        "EXISTS (SELECT 1 FROM public.photo_regions AS pr"
+        " WHERE pr.photo_id = t.photo_id AND pr.kind = 'billboard')"
+    )
+
+    reason_sql = {
+        "no_number": (
+            f"NOT {plate_exists} AND NOT {override_exists}"
+            f" AND {billboard_exists}"
+            f" AND COALESCE({confidence_sql}, 0) < {very_low}"
+        ),
+        "number_not_in_pool": (
+            f"{photo_address} IS NULL AND {plate_exists} AND NOT {plate_in_pool}"
+        ),
+        "number_unmapped": f"{photo_address} IS NULL AND {plate_in_pool}",
+        "number_mismatch": (
+            f"{photo_address} IS NOT NULL AND {plate_in_pool} AND NOT {plate_confirms}"
+        ),
+    }
+
+    base = (
+        f"(({reason_sql['no_number']})"
+        f" OR ({photo_address} IS NULL AND {plate_exists})"
+        f" OR ({plate_in_pool} AND NOT {plate_confirms}))"
+    )
+    reason_part = f" AND ({reason_sql[reason]})" if reason else ""
+
+    return (
+        "("
+        + _has_done_verdict_sql("t")
+        + " AND COALESCE(("
+        "  SELECT c.score FROM public.hybrid_results AS h"
+        "  LEFT JOIN public.dino_candidates AS c"
+        "         ON c.run_id = h.dino_run_id AND c.rank = 1"
+        "  WHERE h.photo_id = t.photo_id AND h.status = 'DONE'"
+        "  ORDER BY h.finished_at DESC NULLS LAST, h.hybrid_run_id DESC"
+        "  LIMIT 1), 0) < %s"
+        " AND "
+        + base
+        + reason_part
+        + ")"
+    )
+
+
 def _address_ids_clause(address_ref: str) -> str:
     """
     Фото относятся к одному из юридических адресов (по id).
@@ -959,6 +1116,27 @@ def _photo_where(
 
             if text.lower().startswith("addr:"):
                 suffix = text.split(":", 1)[1].strip()
+
+                if suffix.lower().split(":", 1)[0] == UNRESOLVED_ADDRESS_ID:
+                    # «Нераспознанные» (тестовый режим): низкая уверенность и
+                    # номер таблички не подтвердил назначенный адрес. После
+                    # двоеточия может быть причина (подкорзина).
+                    reason = (
+                        suffix.split(":", 1)[1].strip().lower()
+                        if ":" in suffix
+                        else None
+                    )
+
+                    if reason is not None and reason not in UNRESOLVED_REASONS:
+                        # Неизвестная причина — пустая выборка, а не «всё».
+                        address_parts.append("FALSE")
+                        continue
+
+                    address_parts.append(
+                        _unresolved_filter_sql(address_ref, reason=reason)
+                    )
+                    address_params.append(unresolved_low_confidence())
+                    continue
 
                 if suffix.lower() == REVIEW_ADDRESS_ID:
                     # «Требуют проверки»: фото, которые уже прошли HYBRID, но
@@ -1179,20 +1357,24 @@ def _photo_where(
         clauses.append("t.photo_id = ANY(%s)")
         params.append(list(ids))
 
-    # Фильтр «Требуют проверки» выбирает ровно те фото, которые НЕ распознаны, поэтому
-    # вместе с recognized_only он дал бы пустую страницу: «только распознанные»
-    # и «только требующие уточнения» не пересекаются. Когда корзина выбрана,
-    # показываем её содержимое (объединение с обычными адресами работает как
-    # раньше — обе части уже ограничены обработанными фото).
-    review_requested = bool(
+    # Корзины «Требуют проверки» и «Нераспознанные» выбирают ровно те фото,
+    # которые НЕ распознаны, поэтому вместе с recognized_only они дали бы
+    # пустую страницу: «только распознанные» и «только требующие внимания» не
+    # пересекаются. Когда корзина выбрана, показываем её содержимое
+    # (объединение с обычными адресами работает как раньше — обе части уже
+    # ограничены обработанными фото).
+    bucket_requested = bool(
         addresses
         and any(
             str(value).strip().lower().endswith(f":{REVIEW_ADDRESS_ID}")
+            or str(value).strip().lower().split(":", 1)[-1].startswith(
+                UNRESOLVED_ADDRESS_ID
+            )
             for value in addresses
         )
     )
 
-    if recognized_only and not review_requested:
+    if recognized_only and not bucket_requested:
         # The grid shows a photo only after recognition has produced an
         # address: the LATEST HYBRID verdict has a final id, or a manual
         # override exists. A newer failed re-run hides the photo; an older
@@ -1952,6 +2134,7 @@ def list_addresses(
     date_mode: str = "upload",
     clients: list[str] | None = None,
     group: str | None = None,
+    include_unresolved: bool = False,
 ) -> list[dict]:
     """
     The address filter of the photo page: one entry per legal address.
@@ -1972,6 +2155,11 @@ def list_addresses(
     список по кнопке обрезался по алфавиту (у «Экранов» терялось 34 адреса из
     95). ``limit=None`` — весь список: адресов в справочнике больше тысячи, и
     молчаливое усечение здесь показывало бы не то, что есть.
+
+    ``include_unresolved`` (только Администратор, тестовый режим) добавляет
+    служебную строку «Нераспознанные»: фото с низкой уверенностью, где номер
+    таблички не помог. Причина у каждого фото одна из
+    ``UNRESOLVED_REASONS``.
     """
 
     if date_mode not in {"upload", "capture"}:
@@ -2083,6 +2271,173 @@ def list_addresses(
             )
             review_total, review_period = cur.fetchone()
 
+            unresolved_counts: dict[str, int] = {}
+            unresolved_period: dict[str, int] = {}
+
+            if include_unresolved:
+                low = unresolved_low_confidence()
+                very_low = unresolved_very_low_confidence()
+
+                cur.execute(
+                    """
+                    WITH src AS (""" + source_sql + """),
+                    amap AS MATERIALIZED (""" + _ADDRESS_MAP_SQL + """),
+                    eff AS (
+                        SELECT s.photo_id, s.created_at, s.taken_at,
+                               COALESCE(ov.address_id, m.address_id) AS address_id,
+                               ov.address_id AS override_id,
+                               s.confidence, s.plate_number,
+                               regexp_replace(ph.source_path, '/[^/]+$', '') AS folder
+                        FROM src AS s
+                        JOIN public.photos AS ph ON ph.photo_id = s.photo_id
+                        LEFT JOIN public.photo_address_overrides AS ov
+                               ON ov.photo_id = s.photo_id
+                        LEFT JOIN amap AS m ON m.fingerprint_id = s.addr_fp
+                        WHERE s.has_verdict
+                          """ + client_filter_s + """
+                    ),
+                    plate_pool AS (
+                        SELECT number
+                        FROM public.address_directory
+                        WHERE active = TRUE
+                          AND number IS NOT NULL
+                          AND btrim(number) <> ''
+                    ),
+                    -- Кадры без таблички: их отбираем по серии и уверенности.
+                    candidates AS (
+                        SELECT * FROM eff
+                        WHERE COALESCE(confidence, 0) < %s
+                          AND plate_number IS NULL
+                          AND override_id IS NULL
+                          -- Без billboard-региона читать нечего: это мусор,
+                          -- а не нераспознанная табличка.
+                          AND EXISTS (
+                              SELECT 1 FROM public.photo_regions AS pr
+                              WHERE pr.photo_id = eff.photo_id
+                                AND pr.kind = 'billboard'
+                          )
+                    ),
+                    folders AS (SELECT DISTINCT folder FROM candidates),
+                    -- Соседи считаются по всем фото папок-кандидатов, иначе
+                    -- голоса были бы только у самих сомнительных кадров.
+                    in_folders AS (
+                        SELECT * FROM eff
+                        WHERE folder IN (SELECT folder FROM folders)
+                          AND taken_at IS NOT NULL
+                          AND folder <> ''
+                    ),
+                    marked AS (
+                        SELECT x.*,
+                               sum(x.boundary) OVER (
+                                   PARTITION BY x.folder
+                                   ORDER BY x.taken_at, x.photo_id
+                               ) AS burst
+                        FROM (
+                            SELECT *,
+                                   CASE WHEN lag(taken_at) OVER w IS NULL
+                                          OR taken_at - lag(taken_at) OVER w
+                                             > interval '10 seconds'
+                                        THEN 1 ELSE 0 END AS boundary
+                            FROM in_folders
+                            WINDOW w AS (
+                                PARTITION BY folder ORDER BY taken_at, photo_id
+                            )
+                        ) AS x
+                    ),
+                    votes AS (
+                        SELECT burst, address_id, count(*) AS n
+                        FROM marked
+                        WHERE address_id IS NOT NULL
+                        GROUP BY 1, 2
+                    ),
+                    burst_top AS (
+                        SELECT DISTINCT ON (burst)
+                               burst, address_id AS winner, n,
+                               sum(n) OVER (PARTITION BY burst) AS total
+                        FROM votes
+                        ORDER BY burst, n DESC, address_id
+                    ),
+                    -- Оставляем: без адреса, очень низкую уверенность или
+                    -- разногласие с серией (минимум 3 голоса, доля 0.75).
+                    scored AS (
+                        SELECT c.photo_id, c.created_at, c.taken_at,
+                               c.address_id, c.confidence,
+                               (t.winner IS NOT NULL
+                                AND t.winner = c.address_id
+                                AND t.total >= 3
+                                AND t.n::float / t.total >= 0.75) AS series_confirmed,
+                               (t.winner IS NOT NULL
+                                AND t.winner IS DISTINCT FROM c.address_id
+                                AND t.total >= 3
+                                AND t.n::float / t.total >= 0.75) AS series_disagrees
+                        FROM candidates AS c
+                        JOIN marked AS m ON m.photo_id = c.photo_id
+                        LEFT JOIN burst_top AS t ON t.burst = m.burst
+                    ),
+                    -- Оставляем: без адреса, разногласие с серией или очень
+                    -- низкую уверенность, которую серия НЕ подтверждает.
+                    -- Подтверждённый соседями адрес считается распознанным,
+                    -- даже если табличка не читается.
+                    kept_no_number AS (
+                        SELECT photo_id, created_at, taken_at
+                        FROM scored
+                        WHERE address_id IS NULL
+                           OR series_disagrees
+                           OR (COALESCE(confidence, 0) < %s
+                               AND NOT series_confirmed)
+                    ),
+                    plate_reasons AS (
+                        SELECT e.created_at, e.taken_at,
+                               CASE
+                                   WHEN e.address_id IS NULL
+                                        AND NOT EXISTS (
+                                            SELECT 1 FROM plate_pool AS pp
+                                            WHERE pp.number = e.plate_number
+                                        ) THEN 'number_not_in_pool'
+                                   WHEN e.address_id IS NULL THEN 'number_unmapped'
+                                   WHEN EXISTS (
+                                       SELECT 1 FROM public.address_directory AS d
+                                       WHERE d.address_id = e.address_id
+                                         AND btrim(COALESCE(d.number, ''))
+                                             = e.plate_number
+                                   ) THEN NULL
+                                   WHEN EXISTS (
+                                       SELECT 1 FROM plate_pool AS pp
+                                       WHERE pp.number = e.plate_number
+                                   ) THEN 'number_mismatch'
+                                   -- Адрес распознан, номер не читается или его
+                                   -- нет в пуле: фото распознано.
+                                   ELSE NULL
+                               END AS reason
+                        FROM eff AS e
+                        WHERE COALESCE(e.confidence, 0) < %s
+                          AND e.plate_number IS NOT NULL
+                    ),
+                    reasons AS (
+                        SELECT 'no_number'::text AS reason, created_at, taken_at
+                        FROM kept_no_number
+                        UNION ALL
+                        SELECT reason, created_at, taken_at
+                        FROM plate_reasons
+                        WHERE reason IS NOT NULL
+                    )
+                    SELECT e.reason,
+                           count(*) AS total,
+                           count(*) FILTER (WHERE """ + period_sql + """) AS period_total
+                    FROM reasons AS e
+                    GROUP BY 1
+                    """,
+                    # Порядок плейсхолдеров по тексту: клиенты → порог
+                    # кандидатов → очень низкая уверенность → порог номерных
+                    # причин → период.
+                    client_params
+                    + [low, very_low, low]
+                    + period_params,
+                )
+                for reason, total, period_total in cur.fetchall():
+                    unresolved_counts[str(reason)] = int(total)
+                    unresolved_period[str(reason)] = int(period_total)
+
             cur.execute(
                 """
                 SELECT af.address_id, af.fingerprint_id
@@ -2114,6 +2469,47 @@ def list_addresses(
                 "review": True,
             }
         )
+
+    unresolved_total = sum(unresolved_counts.values())
+    if include_unresolved and unresolved_total > 0:
+        items.append(
+            {
+                "address": UNRESOLVED_ADDRESS_VALUE,
+                "address_id": None,
+                "name": UNRESOLVED_NAME,
+                "simple_address": UNRESOLVED_NAME,
+                "legal_address": "",
+                "fingerprints": [],
+                "count": unresolved_total,
+                "period_count": sum(unresolved_period.values()),
+                "review": False,
+                "unresolved": True,
+            }
+        )
+
+        # Подкорзины по причинам попадания: каждая кликабельна и фильтрует
+        # галерею своим значением `addr:unresolved:<причина>`.
+        for reason in UNRESOLVED_REASONS:
+            count = unresolved_counts.get(reason, 0)
+            if count <= 0:
+                continue
+            label = UNRESOLVED_REASONS[reason]
+            items.append(
+                {
+                    "address": f"{UNRESOLVED_ADDRESS_VALUE}:{reason}",
+                    "address_id": None,
+                    "name": label,
+                    "simple_address": label,
+                    "legal_address": "",
+                    "fingerprints": [],
+                    "count": count,
+                    "period_count": unresolved_period.get(reason, 0),
+                    "review": False,
+                    "unresolved": True,
+                    "unresolved_reason": reason,
+                    "parent": UNRESOLVED_ADDRESS_VALUE,
+                }
+            )
 
     for (
         address_id,

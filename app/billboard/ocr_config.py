@@ -1,0 +1,403 @@
+"""
+Настройки этапа OCR номеров табличек (stage ``OCR_NUMBER``).
+
+Этап не является обязательным: без него пайплайн работает как раньше
+(Гибрид без номера, серии по времени/папке). Включение и режимы хранятся в
+``public.app_settings`` — правятся из «Технического раздела» без перезапуска
+и без redeploy. Все чтения ленивые: без БД берутся env-умолчания.
+
+Режимы:
+
+* ``off`` — этап выключен (по умолчанию), пайплайн без номера работает.
+* ``all`` — читаем номера всех billboard-регионов прогона.
+* ``disputed`` — читаем номера только «спорных» кадров: у которых DINO/HYBRID
+  уже сменил адрес или уверенность ниже порога (самые дешёвые проверки,
+  дающие самый большой прирост).
+* ``addresses`` — читаем номера только по выбранному пулу адресов
+  (``ocr_number_address_ids``).
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from app import settings_store
+
+OCR_NUMBER_ENABLED_KEY = "ocr_number_enabled"
+OCR_NUMBER_MODE_KEY = "ocr_number_mode"
+OCR_NUMBER_BACKEND_KEY = "ocr_number_backend"
+OCR_NUMBER_VARIANTS_KEY = "ocr_number_variants"
+OCR_NUMBER_WORKERS_KEY = "ocr_number_workers"
+OCR_NUMBER_GPU_RATIO_KEY = "ocr_number_gpu_ratio"
+OCR_NUMBER_ENHANCE_KEY = "ocr_number_enhance"
+OCR_NUMBER_GPU_KEY = "ocr_number_gpu"
+OCR_NUMBER_DEVICE_KEY = "ocr_number_device"
+OCR_NUMBER_ADDRESS_IDS_KEY = "ocr_number_address_ids"
+OCR_NUMBER_RUN_AFTER_SORT_KEY = "ocr_number_run_after_sort"
+OCR_NUMBER_NUMBERING_ONLY_ENABLED_KEY = "ocr_number_numbering_only_enabled"
+OCR_NUMBER_NUMBERING_ONLY_ADDRESS_IDS_KEY = "ocr_number_numbering_only_address_ids"
+
+DEFAULT_ENABLED = False
+DEFAULT_MODE = "off"
+DEFAULT_BACKEND = "qwen"
+DEFAULT_VARIANTS = ["strip", "edges"]
+# 0 — «половина ядер»: CPU-параллелизм подбирается под машину, а не
+# фиксируется единицей. Один процесс на 2 ядра оставляет запас API/БД.
+DEFAULT_WORKERS = 0
+DEFAULT_GPU_RATIO = 0.5
+DEFAULT_ENHANCE = "auto"
+VALID_ENHANCE = ("off", "auto", "always")
+DEFAULT_GPU = False
+DEFAULT_DEVICE = "cpu"
+DEFAULT_ADDRESS_IDS: list[int] = []
+DEFAULT_RUN_AFTER_SORT = True
+DEFAULT_NUMBERING_ONLY_ENABLED = False
+DEFAULT_NUMBERING_ONLY_ADDRESS_IDS: list[int] = []
+
+VALID_MODES = ("off", "all", "disputed", "addresses")
+VALID_BACKENDS = ("qwen", "paddle", "both")
+VALID_DEVICES = ("cpu", "gpu", "both")
+
+
+def default_workers() -> int:
+    """CPU-процессы по умолчанию: половина логических ядер, минимум один."""
+
+    return max(1, (os.cpu_count() or 1) // 2)
+
+
+def _setting(key: str, default: Any) -> Any:
+    """Значение из ``public.app_settings`` с env-умолчанием (без БД — env)."""
+
+    try:
+        value = settings_store.get(key)
+    except Exception:  # noqa: BLE001 - без БД остаётся env-умолчание
+        value = None
+
+    if value is None:
+        env_value = os.getenv(f"SCENE_{key.upper()}")
+        if env_value is not None and str(env_value).strip() != "":
+            value = env_value
+
+    return default if value is None else value
+
+
+def _raw_setting(key: str) -> Any:
+    """Значение из БД/env без подстановки default (None — не задано)."""
+
+    try:
+        value = settings_store.get(key)
+    except Exception:  # noqa: BLE001 - без БД остаётся env
+        value = None
+
+    if value is None:
+        value = os.getenv(f"SCENE_{key.upper()}")
+
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+
+    return value
+
+
+def _to_bool(value: object, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _to_int(value: object, default: int, minimum: int = 1, maximum: int = 8) -> int:
+    try:
+        parsed = int(value if value is not None else default)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(minimum, min(maximum, parsed))
+
+
+def _to_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item) for item in value if str(item).strip()]
+    if isinstance(value, (str, int, float)):
+        text = str(value).strip()
+        if not text:
+            return []
+        return [part.strip() for part in text.split(",") if part.strip()]
+    return []
+
+
+def resolve_device() -> str:
+    """
+    Устройство OCR: ``cpu`` | ``gpu`` | ``both``.
+
+    Совместимость: старый ключ ``ocr_number_gpu`` (bool) продолжает работать,
+    пока устройство не задано явно. Без CUDA/драйвера выбор GPU не ломает
+    запуск — бэкенды сами откатываются на CPU.
+    """
+
+    explicit = _raw_setting(OCR_NUMBER_DEVICE_KEY)
+
+    if explicit is not None:
+        value = str(explicit).strip().lower()
+        return value if value in VALID_DEVICES else DEFAULT_DEVICE
+
+    legacy_gpu = _raw_setting(OCR_NUMBER_GPU_KEY)
+
+    if legacy_gpu is not None and _to_bool(legacy_gpu, DEFAULT_GPU):
+        return "gpu"
+
+    return DEFAULT_DEVICE
+
+
+def resolve_workers(value: object = None) -> int:
+    """Число CPU-процессов: 0/пусто — половина ядер, иначе clamp 1..ядра."""
+
+    maximum = max(1, os.cpu_count() or 1)
+
+    if value is None:
+        value = _raw_setting(OCR_NUMBER_WORKERS_KEY)
+
+    if value is None:
+        return default_workers()
+
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default_workers()
+
+    if parsed <= 0:
+        return default_workers()
+
+    return max(1, min(maximum, parsed))
+
+
+def resolve_enhance(value: object = None) -> str:
+    """Подготовка кропа перед OCR: off | auto (только тёмные) | always."""
+
+    if value is None:
+        value = _raw_setting(OCR_NUMBER_ENHANCE_KEY)
+
+    text = str(value or DEFAULT_ENHANCE).strip().lower()
+
+    return text if text in VALID_ENHANCE else DEFAULT_ENHANCE
+
+
+def set_enhance(value: object) -> str:
+    text = str(value or "").strip().lower()
+
+    if text not in VALID_ENHANCE:
+        raise ValueError(f"enhance must be one of: {', '.join(VALID_ENHANCE)}")
+
+    settings_store.set_value(OCR_NUMBER_ENHANCE_KEY, text)
+    return text
+
+
+def resolve_gpu_ratio(value: object = None) -> float:
+    """Доля фото/пачек GPU в режиме `both`; 0.75 = 75% на GPU."""
+
+    if value is None:
+        value = _raw_setting(OCR_NUMBER_GPU_RATIO_KEY)
+
+    if value is None:
+        return DEFAULT_GPU_RATIO
+
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_GPU_RATIO
+
+    if parsed != parsed or parsed in (float("inf"), float("-inf")):
+        return DEFAULT_GPU_RATIO
+
+    return max(0.0, min(1.0, parsed))
+
+
+def set_gpu_ratio(value: object) -> float:
+    ratio = resolve_gpu_ratio(value)
+    settings_store.set_value(OCR_NUMBER_GPU_RATIO_KEY, ratio)
+    return ratio
+
+
+def resolve_settings() -> dict:
+    """Текущие настройки этапа (значения из app_settings с env-умолчаниями)."""
+
+    backend = str(_setting(OCR_NUMBER_BACKEND_KEY, DEFAULT_BACKEND) or DEFAULT_BACKEND)
+    if backend not in VALID_BACKENDS:
+        backend = DEFAULT_BACKEND
+
+    variants = _to_list(_setting(OCR_NUMBER_VARIANTS_KEY, DEFAULT_VARIANTS))
+    valid_variants = [variant for variant in ("strip", "edges", "cv") if variant in variants]
+
+    device = resolve_device()
+
+    return {
+        "enabled": _to_bool(_setting(OCR_NUMBER_ENABLED_KEY, DEFAULT_ENABLED), DEFAULT_ENABLED),
+        "mode": str(_setting(OCR_NUMBER_MODE_KEY, DEFAULT_MODE) or DEFAULT_MODE),
+        "backend": backend,
+        "variants": valid_variants or list(DEFAULT_VARIANTS),
+        "workers": resolve_workers(),
+        "gpu": device in {"gpu", "both"},
+        "device": device,
+        "gpu_ratio": resolve_gpu_ratio(),
+        "enhance": resolve_enhance(),
+        "address_ids": [
+            int(item)
+            for item in (
+                _setting(OCR_NUMBER_ADDRESS_IDS_KEY, DEFAULT_ADDRESS_IDS) or []
+            )
+            if str(item).strip().isdigit()
+        ],
+        "numbering_only_enabled": _to_bool(
+            _setting(
+                OCR_NUMBER_NUMBERING_ONLY_ENABLED_KEY, DEFAULT_NUMBERING_ONLY_ENABLED
+            ),
+            DEFAULT_NUMBERING_ONLY_ENABLED,
+        ),
+        "numbering_only_address_ids": [
+            int(item)
+            for item in (
+                _setting(
+                    OCR_NUMBER_NUMBERING_ONLY_ADDRESS_IDS_KEY,
+                    DEFAULT_NUMBERING_ONLY_ADDRESS_IDS,
+                )
+                or []
+            )
+            if str(item).strip().isdigit()
+        ],
+        "run_after_sort": _to_bool(
+            _setting(OCR_NUMBER_RUN_AFTER_SORT_KEY, DEFAULT_RUN_AFTER_SORT),
+            DEFAULT_RUN_AFTER_SORT,
+        ),
+        "default_backend": DEFAULT_BACKEND,
+        "default_variants": list(DEFAULT_VARIANTS),
+        "default_device": DEFAULT_DEVICE,
+        "default_gpu_ratio": DEFAULT_GPU_RATIO,
+        "default_enhance": DEFAULT_ENHANCE,
+        "enhance_modes": list(VALID_ENHANCE),
+        "default_workers": default_workers(),
+        "modes": list(VALID_MODES),
+        "backends": list(VALID_BACKENDS),
+        "devices": list(VALID_DEVICES),
+    }
+
+
+def set_enabled(enabled: object) -> bool:
+    """Включить/выключить stage (после выключения прогон продолжается без номера)."""
+
+    value = _to_bool(enabled, DEFAULT_ENABLED)
+    settings_store.set_value(OCR_NUMBER_ENABLED_KEY, value)
+    return value
+
+
+def set_mode(mode: object) -> str:
+    value = str(mode or DEFAULT_MODE)
+    if value not in VALID_MODES:
+        raise ValueError(f"mode must be one of: {', '.join(VALID_MODES)}")
+    settings_store.set_value(OCR_NUMBER_MODE_KEY, value)
+    return value
+
+
+def set_backend(backend: object) -> str:
+    value = str(backend or DEFAULT_BACKEND)
+    if value not in VALID_BACKENDS:
+        raise ValueError(f"backend must be one of: {', '.join(VALID_BACKENDS)}")
+    settings_store.set_value(OCR_NUMBER_BACKEND_KEY, value)
+    return value
+
+
+def set_variants(variants: object) -> list[str]:
+    values = _to_list(variants)
+    selected = [variant for variant in ("strip", "edges", "cv") if variant in values]
+    if not selected:
+        raise ValueError("variants must include at least one of: strip, edges, cv")
+    settings_store.set_value(OCR_NUMBER_VARIANTS_KEY, selected)
+    return selected
+
+
+def set_workers(workers: object) -> int:
+    value = resolve_workers(workers)
+    settings_store.set_value(OCR_NUMBER_WORKERS_KEY, value)
+    return value
+
+
+def set_gpu(gpu: object) -> bool:
+    """Совместимость: старый переключатель GPU теперь задаёт устройство."""
+
+    value = "gpu" if _to_bool(gpu, DEFAULT_GPU) else "cpu"
+    return set_device(value) != "cpu"
+
+
+def set_device(device: object) -> str:
+    value = str(device or DEFAULT_DEVICE).strip().lower()
+    if value not in VALID_DEVICES:
+        raise ValueError(f"device must be one of: {', '.join(VALID_DEVICES)}")
+    settings_store.set_value(OCR_NUMBER_DEVICE_KEY, value)
+    return value
+
+
+def set_numbering_only_enabled(enabled: object) -> bool:
+    value = _to_bool(enabled, DEFAULT_NUMBERING_ONLY_ENABLED)
+    settings_store.set_value(OCR_NUMBER_NUMBERING_ONLY_ENABLED_KEY, value)
+    return value
+
+
+def set_numbering_only_address_ids(address_ids: object) -> list[int]:
+    values = _address_id_list(address_ids)
+    settings_store.set_value(OCR_NUMBER_NUMBERING_ONLY_ADDRESS_IDS_KEY, values)
+    return values
+
+
+def _address_id_list(address_ids: object) -> list[int]:
+    if address_ids is None:
+        return []
+    if isinstance(address_ids, list):
+        return [int(item) for item in address_ids if str(item).strip().isdigit()]
+    text = str(address_ids).strip()
+    return [int(part) for part in text.split(",") if part.strip().isdigit()]
+
+
+def set_address_ids(address_ids: object) -> list[int]:
+    values = _address_id_list(address_ids)
+    settings_store.set_value(OCR_NUMBER_ADDRESS_IDS_KEY, values)
+    return values
+
+
+def set_run_after_sort(enabled: object) -> bool:
+    value = _to_bool(enabled, DEFAULT_RUN_AFTER_SORT)
+    settings_store.set_value(OCR_NUMBER_RUN_AFTER_SORT_KEY, value)
+    return value
+
+
+def resolve_backend_config(
+    backend: str, *, gpu: bool, workers: int = 1, model: str | None = None
+) -> dict:
+    """Подготовка конфигурации бэкендов OCR (GPU/параллелизм/модель).
+
+    `model` приходит из задания очереди: прогон может выбрать 2B/4B/8B,
+    не меняя env воркера.
+    """
+
+    ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    ollama_model = str(model or "").strip() or os.getenv(
+        "OCR_NUMBER_QWEN_MODEL",
+        os.getenv("SCENE_QWEN_MODEL", "qwen3-vl:4b-instruct"),
+    )
+
+    if gpu:
+        # Ollama выбирает устройство сама (GPU при наличии); здесь фиксируем
+        # разрешённый объём параллельных запросов для процесса OCR воркера.
+        os.environ["OLLAMA_NUM_PARALLEL"] = str(max(1, int(workers or 1)))
+
+    return {
+        "qwen": {
+            "model": str(ollama_model),
+            "url": str(ollama_url),
+            "gpu": bool(gpu),
+        },
+        "paddle": {
+            "use_gpu": bool(gpu),
+        },
+        "backend": backend,
+    }

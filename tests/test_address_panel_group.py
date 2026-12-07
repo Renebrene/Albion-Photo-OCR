@@ -242,3 +242,108 @@ def test_the_panel_route_asks_for_the_group(monkeypatch):
 
     assert seen["group"] == "small"
     assert seen["limit"] is None
+
+
+# ---- «Нераспознанные» (тестовый режим администратора) ----
+
+
+def test_unresolved_filter_requires_plate_to_confirm_the_photo_address():
+    sql = repository._unresolved_filter_sql("t.addr_fp")
+
+    # Низкая уверенность + только номера, принадлежащие назначенному адресу.
+    # Источник номера — photo_plate (один лучший DONE-номер на фото), а не
+    # произвольный регион.
+    assert "c.score" in sql
+    assert "btrim(COALESCE(d.number, '')) = pp.plate_number" in sql
+    assert "d.address_id = COALESCE(" in sql
+    assert "photo_address_overrides" in sql
+    assert "hybrid_results" in sql
+    assert "photo_plate" in sql
+
+
+def test_unresolved_bucket_counts_reasons(monkeypatch):
+    cursor = _patch(
+        monkeypatch,
+        repository,
+        _Cursor(
+            responses=[
+                [],
+                (0, 0),
+                [("no_number", 3, 2), ("number_mismatch", 1, 1)],
+                [],
+            ]
+        ),
+    )
+
+    items = repository.list_addresses(include_unresolved=True)
+
+    bucket = next(
+        item for item in items
+        if item.get("unresolved") and not item.get("unresolved_reason")
+    )
+    assert bucket["address"] == "addr:unresolved"
+    assert bucket["count"] == 4
+    assert bucket["period_count"] == 3
+
+    # Подкорзины по причинам: пустые причины не показываются.
+    subs = {
+        item["unresolved_reason"]: item
+        for item in items
+        if item.get("unresolved_reason")
+    }
+    assert set(subs) == {"no_number", "number_mismatch"}
+    assert subs["no_number"]["address"] == "addr:unresolved:no_number"
+    assert subs["no_number"]["parent"] == "addr:unresolved"
+    assert subs["no_number"]["count"] == 3
+    assert subs["no_number"]["period_count"] == 2
+    assert subs["number_mismatch"]["count"] == 1
+
+    reasons_sql, params = cursor.queries[2]
+    assert "plate_pool" in reasons_sql
+    assert params[-1] == repository.UNRESOLVED_LOW_CONFIDENCE
+
+
+def test_unresolved_bucket_is_hidden_by_default(monkeypatch):
+    _patch(monkeypatch, repository, _Cursor(responses=[[], (0, 0), []]))
+
+    items = repository.list_addresses()
+
+    assert not [item for item in items if item.get("unresolved")]
+
+
+def test_panel_route_passes_the_unresolved_flag(monkeypatch):
+    seen: dict = {}
+
+    def fake_list(**kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(routes.repository, "list_addresses", fake_list)
+    monkeypatch.setattr(routes.repository, "collection_panel_filter", lambda _ids: (None, []))
+    monkeypatch.setattr(routes.cache, "cached", lambda _key, load: load())
+    monkeypatch.setenv("SCENE_AUTH_REQUIRED", "0")
+
+    routes.list_addresses(
+        limit=None,
+        date_from=None,
+        date_to=None,
+        date_mode="upload",
+        client=None,
+        group=None,
+        collection_id=None,
+        include_unresolved=True,
+        request=None,
+    )
+
+    assert seen["include_unresolved"] is True
+
+
+def test_unresolved_reason_filter_adds_its_own_predicate():
+    base = repository._unresolved_filter_sql("t.addr_fp")
+    mismatch = repository._unresolved_filter_sql("t.addr_fp", reason="number_mismatch")
+    no_number = repository._unresolved_filter_sql("t.addr_fp", reason="no_number")
+
+    assert "photo_plate" in mismatch
+    assert "pp.plate_number" in mismatch
+    assert mismatch.count("EXISTS") > base.count("EXISTS")
+    assert "NOT EXISTS (SELECT 1 FROM public.photo_plate" in no_number

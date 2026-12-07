@@ -39,7 +39,9 @@ from app.jobs import database as jobs_db
 logger = logging.getLogger(__name__)
 from app.preview.queue import enqueue_missing_previews
 
-STAGES: tuple[str, ...] = ("INGEST", "PREVIEW", "DINO", "HYBRID", "QWEN")
+STAGES: tuple[str, ...] = (
+    "INGEST", "PREVIEW", "DINO", "OCR", "HYBRID", "QWEN",
+)
 
 # Глубина сканирования новых фото по умолчанию — неделя. Инспектор не обходит
 # весь том заново: уже зарегистрированные файлы он и так пропускает, но сам
@@ -844,6 +846,177 @@ def _stage_dino(run: dict, stage: dict) -> dict:
     }
 
 
+def _stage_ocr(run: dict, stage: dict) -> dict:
+    """
+    OCR_NUMBER: распознавание номера таблички под щитом.
+
+    После Дино, перед Гибридой (в STAGES — между ними). Этап не обязателен:
+    без `ocr_number_enabled` он сразу пропускается, а пайплайн идёт дальше.
+    """
+
+    from app.billboard import ocr_config as ocr_config_module
+    from app.billboard import ocr as ocr_module
+
+    settings = ocr_config_module.resolve_settings()
+
+    if stage["status"] == "PENDING":
+        if not bool(settings.get("enabled")):
+            return {
+                "outcome": "SKIPPED",
+                "total_count": 0,
+                "done_count": 0,
+                "failed_count": 0,
+                "message": "Нумерация выключена",
+            }
+
+        # `run_after_sort` — автозапуск внутри прогона. Ручной запуск
+        # `/v1/ocr-number/run` этого флага не читает.
+        if not bool(settings.get("run_after_sort", ocr_config_module.DEFAULT_RUN_AFTER_SORT)):
+            return {
+                "outcome": "SKIPPED",
+                "total_count": 0,
+                "done_count": 0,
+                "failed_count": 0,
+                "message": "Нумерация: автозапуск после сортировки выключен",
+            }
+
+        mode = str(settings.get("mode") or "off")
+
+        if mode not in ocr_config_module.VALID_MODES:
+            mode = "off"
+
+        numbering_enabled = bool(settings.get("numbering_only_enabled"))
+        numbering_ids = list(settings.get("numbering_only_address_ids") or [])
+
+        photo_ids = ocr_module.select_photo_ids(
+            mode=mode,
+            run=run,
+            address_ids=list(settings.get("address_ids") or []),
+        )
+        photo_ids = ocr_module.merge_numbering_pool(
+            photo_ids,
+            run=run,
+            numbering_ids=numbering_ids if numbering_enabled else [],
+        )
+
+        if not photo_ids:
+            return {
+                "outcome": "SKIPPED",
+                "total_count": 0,
+                "done_count": 0,
+                "failed_count": 0,
+                "message": "нет фото для нумерации",
+            }
+
+        job_ids: list[int] = []
+
+        chunk_size = int(ocr_module.OCR_JOB_CHUNK)
+
+        device = str(settings.get("device") or "cpu")
+
+        gpu_ratio = ocr_config_module.resolve_gpu_ratio(settings.get("gpu_ratio"))
+        chunk_count = max(1, (len(photo_ids) + chunk_size - 1) // chunk_size)
+
+        job_payload = {
+            "mode": mode,
+            "backend": str(settings.get("backend") or "qwen"),
+            "variants": list(settings.get("variants") or ["strip", "edges"]),
+            "workers": int(settings.get("workers") or ocr_config_module.default_workers()),
+            "enhance": ocr_config_module.resolve_enhance(settings.get("enhance")),
+            "numbering_only_enabled": numbering_enabled,
+            "numbering_only_address_ids": numbering_ids,
+        }
+
+        for index, start in enumerate(range(0, len(photo_ids), chunk_size)):
+            chunk = photo_ids[start : start + chunk_size]
+
+            # `both` не делим по пачкам: каждый job сам запускает GPU-поток и
+            # CPU-пул параллельно (в очереди один OCR-воркер, деление пачек
+            # между устройствами ничего бы не ускорило).
+            if device == "both":
+                device_payload = {
+                    "device": "both",
+                    "gpu": True,
+                    "gpu_ratio": gpu_ratio,
+                }
+            else:
+                device_payload = ocr_module.chunk_device(
+                    device, index, gpu_ratio=gpu_ratio, total=chunk_count
+                )
+
+            job_id = jobs_db.enqueue(
+                "OCR_NUMBER",
+                {
+                    **job_payload,
+                    "photo_ids": chunk,
+                    **device_payload,
+                },
+            )
+            job_ids.append(int(job_id))
+
+        _set_stage(
+            run["run_id"],
+            "OCR",
+            status="RUNNING",
+            started_at_sql=True,
+            ref={
+                "job_ids": job_ids,
+                "mode": mode,
+                "device": device,
+                "total_count": len(photo_ids),
+            },
+            total_count=len(photo_ids),
+            message="Нумерация: чтение табличек началось",
+        )
+        return {"outcome": "WAIT", "total_count": len(photo_ids)}
+
+    job_ids = [int(item) for item in (stage.get("ref") or {}).get("job_ids") or []]
+
+    if not job_ids:
+        return {"outcome": "SKIPPED", "message": "нет OCR job"}
+
+    jobs = [jobs_db.get_job(job_id) for job_id in job_ids]
+    statuses = [str(job.get("status") or "FAILED") for job in jobs if job is not None]
+
+    if any(status in ("PENDING", "RUNNING", "PAUSED") for status in statuses):
+        return {
+            "outcome": "WAIT",
+            "total_count": int(stage.get("total_count") or 0),
+            "done_count": sum(1 for status in statuses if status == "DONE"),
+            "failed_count": sum(1 for status in statuses if status == "FAILED"),
+        }
+
+    failed = sum(1 for status in statuses if status == "FAILED")
+    done = sum(1 for status in statuses if status == "DONE")
+
+    if failed:
+        # OCR — опциональный этап: ошибка бэкенда не должна валить весь
+        # прогон. Успешные job-ы уже записали номера в БД; Hybrid их увидит.
+        # Если есть хоть один успешный — это частичный успех, а не SKIPPED.
+        if done > 0:
+            return {
+                "outcome": "DONE",
+                "total_count": int(stage.get("total_count") or 0),
+                "done_count": done,
+                "failed_count": failed,
+                "message": f"Нумерация частично: {done} OK, {failed} с ошибкой",
+            }
+        return {
+            "outcome": "SKIPPED",
+            "total_count": int(stage.get("total_count") or 0),
+            "done_count": 0,
+            "failed_count": failed,
+            "message": f"Нумерация: {failed} заданий завершились с ошибкой",
+        }
+
+    return {
+        "outcome": "DONE",
+        "total_count": int(stage.get("total_count") or 0),
+        "done_count": len(statuses),
+        "failed_count": 0,
+    }
+
+
 def _stage_hybrid(run: dict, stage: dict) -> dict:
     if stage["status"] == "PENDING":
         dino_stage = _stage_row(_raw_stage(run["run_id"], "DINO"))
@@ -1028,6 +1201,7 @@ _HANDLERS = {
     "INGEST": _stage_ingest,
     "PREVIEW": _stage_preview,
     "DINO": _stage_dino,
+    "OCR": _stage_ocr,
     "HYBRID": _stage_hybrid,
     "QWEN": _stage_qwen,
 }

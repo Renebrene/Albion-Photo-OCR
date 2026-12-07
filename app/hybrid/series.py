@@ -2,9 +2,19 @@
 
 Photos shot in one burst are often the same screen from the same folder.  A
 low-margin outlier can then be corrected by the verdicts of its series even
-when its own top-1 is nearly tied.  This is deliberately a separate rule from
-the immediate left/right batch neighbours: it groups by capture time and
-source folder, not by row order.
+when its own top-1 is nearly tied.
+
+Since the OCR_NUMBER stage the series key can be the construction plate
+(``Разр. № …``) instead of the source folder: a permit plate is the stable
+identifier of one physical billboard across a whole burst, even when the ad
+content rotates. When the plate is known the group is keyed by it; without a
+plate the the previous behaviour (source folder + capture time) is kept.
+
+A misread plate splits a burst: one frame reads ``18`` where its neighbours
+read ``48``.  The plate group of that frame is too small to vote, so it falls
+back to the folder series of the same burst. The fallback compares votes by
+the previous HYBRID verdict with votes by the DINO verdict; when the two
+series disagree, the frame is left alone.
 """
 
 from __future__ import annotations
@@ -23,6 +33,96 @@ def _as_datetime(value: Any) -> datetime | None:
     return value if isinstance(value, datetime) else None
 
 
+def _series_key(item: Any) -> str:
+    plate = getattr(item, "plate_number", None)
+    plate_addresses = getattr(item, "plate_address_ids", ()) or ()
+
+    # Общий номер принадлежит двум сторонам одного щита. Серия по такому
+    # номеру перемешала бы стороны, поэтому для него остаётся серия по папке.
+    if plate and len(plate_addresses) < 2:
+        return f"plate:{plate}"
+
+    source_dir = getattr(item, "source_dir", None)
+
+    return f"src:{source_dir or ''}"
+
+
+def _folder_key(item: Any) -> str:
+    return f"src:{getattr(item, 'source_dir', None) or ''}"
+
+
+def _group(
+    items: list[Any],
+    key,
+    *,
+    gap_seconds: float,
+) -> list[list[Any]]:
+    """Разбить кадры на серии по ключу; пауза рвёт только не-table серии."""
+
+    ordered = sorted(
+        items,
+        key=lambda item: (key(item), item.taken_at, str(item.photo_id)),
+    )
+
+    groups: list[list[Any]] = []
+    current: list[Any] = []
+    previous = None
+
+    for item in ordered:
+        if previous is not None:
+            same_key = key(item) == key(previous)
+            gap = (item.taken_at - previous.taken_at).total_seconds()
+
+            # Табличка «Разр. № …» — устойчивый идентификатор одного щита:
+            # пауза между кадрами не рвёт серию. Папка без номера по-прежнему
+            # делится по времени съёмки.
+            plate_series = same_key and key(item).startswith("plate:")
+            too_far = gap > gap_seconds and not plate_series
+
+            if not same_key or too_far:
+                if current:
+                    groups.append(current)
+                current = []
+
+        current.append(item)
+        previous = item
+
+    if current:
+        groups.append(current)
+
+    return groups
+
+
+def _vote(item: Any, attr: str) -> str | None:
+    value = getattr(item, attr, None)
+    return str(value) if value else None
+
+
+def _voters(group: list[Any], attr: str = "previous_final_id") -> list[str]:
+    return [vote for item in group if (vote := _vote(item, attr)) is not None]
+
+
+def _winner(
+    group: list[Any],
+    *,
+    min_group: int,
+    share: float,
+    attr: str = "previous_final_id",
+) -> str | None:
+    voters = _voters(group, attr)
+
+    if len(voters) < min_group:
+        return None
+
+    counts = Counter(voters)
+    winner, votes = counts.most_common(1)[0]
+
+    if votes / len(voters) < share:
+        return None
+
+    return winner
+
+
 def series_consensus(
     items: Iterable[Any],
     *,
@@ -34,8 +134,11 @@ def series_consensus(
     Return ``photo_id -> consensus fingerprint`` for low-confidence outliers.
 
     Frames without capture time or source folder are never grouped: there is
-    no reliable series boundary.  Only frames with an existing previous HYBRID
+    no reliable series boundary. Only frames with an existing previous HYBRID
     verdict vote; the denominator is the number of such voters in the group.
+
+    When a plate group has fewer than ``min_group`` voters (usually a misread
+    plate), its frames are voted again together with the whole folder burst.
     """
 
     if gap_seconds < 0:
@@ -45,57 +148,139 @@ def series_consensus(
     if not 0 < share <= 1:
         raise ValueError("share must be in (0, 1]")
 
-    ordered = sorted(
-        (
-            item
-            for item in items
-            if _as_datetime(getattr(item, "taken_at", None)) is not None
-            and getattr(item, "source_dir", None)
-        ),
-        key=lambda item: (
-            str(item.source_dir),
-            item.taken_at,
-            str(item.photo_id),
-        ),
-    )
-
-    groups: list[list[Any]] = []
-    current: list[Any] = []
-    previous = None
-
-    for item in ordered:
-        if previous is not None:
-            same_dir = item.source_dir == previous.source_dir
-            gap = (item.taken_at - previous.taken_at).total_seconds()
-            if not same_dir or gap > gap_seconds:
-                if current:
-                    groups.append(current)
-                current = []
-        current.append(item)
-        previous = item
-
-    if current:
-        groups.append(current)
+    usable = [
+        item
+        for item in items
+        if _as_datetime(getattr(item, "taken_at", None)) is not None
+        and getattr(item, "source_dir", None)
+    ]
 
     result: dict[str, str] = {}
+    plate_voters: dict[str, int] = {}
 
-    for group in groups:
-        voters = [
-            item
-            for item in group
-            if getattr(item, "previous_final_id", None)
-        ]
-        if len(voters) < min_group:
-            continue
+    for group in _group(usable, _series_key, gap_seconds=gap_seconds):
+        winner = _winner(group, min_group=min_group, share=share)
 
-        counts = Counter(str(item.previous_final_id) for item in voters)
-        winner, votes = counts.most_common(1)[0]
+        for item in group:
+            if getattr(item, "plate_number", None):
+                plate_voters[str(item.photo_id)] = len(_voters(group))
 
-        if votes / len(voters) < share:
+        if winner is None:
             continue
 
         for item in group:
             if getattr(item, "previous_final_id", None) != winner:
                 result[str(item.photo_id)] = winner
 
+    # Запасное голосование по папке: только для кадров с табличкой, чья
+    # группа по номеру слишком мала, чтобы что-то решить. Основная серия
+    # (по табличке) уже полученный результат не перетирает.
+    #
+    # Голосуем дважды: по прошлому вердикту Hybrid и по вердикту DINO. Если
+    # оба согласны (или есть только один) — берём его; если расходятся,
+    # ничего не меняем: серия неоднозначна.
+    for group in _group(usable, _folder_key, gap_seconds=gap_seconds):
+        hybrid_winner = _winner(group, min_group=min_group, share=share)
+        dino_winner = _winner(
+            group, min_group=min_group, share=share, attr="dino_best_id"
+        )
+
+        if hybrid_winner and dino_winner and hybrid_winner != dino_winner:
+            continue
+
+        winner = hybrid_winner or dino_winner
+
+        if winner is None:
+            continue
+
+        for item in group:
+            photo_id = str(item.photo_id)
+
+            if photo_id in result:
+                continue
+            if plate_voters.get(photo_id, min_group) >= min_group:
+                continue
+            if _vote(item, "previous_final_id") != winner:
+                result[photo_id] = winner
+
     return result
+
+
+def plate_series_corrections(
+    items: Iterable[Any],
+    *,
+    gap_seconds: float = DEFAULT_GAP_SECONDS,
+    min_group: int = DEFAULT_MIN_GROUP,
+    share: float = DEFAULT_SHARE,
+) -> dict[str, str]:
+    """
+    Исправить одиночные выбросы номера таблички внутри серии.
+
+    «Секундная проверка»: серия номеров должна соответствовать серии адресов
+    подряд. Если в одном кадре номер прочитан иначе (или потерян), а соседние
+    кадры той же папки/временного ряда дают один и тот же номер с однозначным
+    адресом, номер кадра приводится к серии.
+
+    Не трогаем неоднозначные номера (общий номер двух сторон щита) и случаи,
+    где в серии нет устойчивого большинства.
+    """
+
+    if gap_seconds < 0:
+        raise ValueError("gap_seconds must be >= 0")
+    if min_group < 2:
+        raise ValueError("min_group must be >= 2")
+    if not 0 < share <= 1:
+        raise ValueError("share must be in (0, 1]")
+
+    usable = [
+        item
+        for item in items
+        if _as_datetime(getattr(item, "taken_at", None)) is not None
+        and getattr(item, "source_dir", None)
+    ]
+
+    corrections: dict[str, str] = {}
+
+    for group in _group(usable, _folder_key, gap_seconds=gap_seconds):
+        numbers = [
+            str(item.plate_number)
+            for item in group
+            if getattr(item, "plate_number", None)
+            and len(getattr(item, "plate_address_ids", ()) or ()) == 1
+        ]
+        if len(numbers) < min_group:
+            continue
+
+        counts = Counter(numbers)
+        winner, votes = counts.most_common(1)[0]
+        if votes / len(numbers) < share:
+            continue
+
+        for item in group:
+            current = getattr(item, "plate_number", None)
+            if current == winner:
+                continue
+            if current:
+                owner_ids = getattr(item, "plate_address_ids", ()) or ()
+                # Прочитанный номер с известным владельцем не перетираем серией
+                # (может быть реальный переход/другой адрес). Но OCR-шум без
+                # владельца (071/80711/28071...) исправляем, если серия
+                # устойчива и winner имеет известного владельца.
+                if len(owner_ids) == 1:
+                    continue
+                winner_owner_ids: tuple[int, ...] = ()
+                for it in group:
+                    if str(getattr(it, "plate_number", None) or "") == winner:
+                        winner_owner_ids = tuple(getattr(it, "plate_address_ids", ()) or ())
+                        if len(winner_owner_ids) == 1:
+                            break
+                if len(winner_owner_ids) != 1:
+                    continue
+                # Нормализация шума: применяем только когда misread явно выбивается
+                # (одиночка) или очень редкий относительно победителя.
+                current_votes = counts.get(str(current), 0)
+                if current_votes >= 2 and current_votes * 3 >= winner_count:
+                    continue
+            corrections[str(item.photo_id)] = winner
+
+    return corrections

@@ -26,6 +26,9 @@ def _item(
     candidates: list[dict] | None = None,
     photo_id: str = "PH_1",
     series_fp: str | None = None,
+    plate: str | None = None,
+    plate_addresses: tuple[int, ...] = (),
+    plate_fingerprints: tuple[str, ...] = (),
 ) -> HybridWorkItem:
     return HybridWorkItem(
         photo_id=photo_id,
@@ -45,6 +48,9 @@ def _item(
             else candidates
         ),
         series_fp=series_fp,
+        plate_number=plate,
+        plate_address_ids=plate_addresses,
+        plate_address_fingerprints=plate_fingerprints,
     )
 
 
@@ -180,4 +186,113 @@ def test_no_dino_best_prefers_two_neighbour_consensus():
     result = hybrid_one([left, target, right], 1)
 
     assert result["hybrid_final_id"] == "n"
+    assert result["hybrid_changed"] is True
+
+
+def test_plate_series_corrects_confident_outlier():
+    """Серия по табличке исправляет выброс даже при уверенном margin."""
+
+    target = _item(
+        best="a",
+        margin=0.03,
+        series_fp="s",
+        plate="2683",
+        candidates=[
+            _candidate("a", 0.90, 0.99),
+            _candidate("s", 0.80, 0.70),
+        ],
+    )
+
+    result = hybrid_one([target], 0)
+
+    assert result["hybrid_final_id"] == "s"
+    assert result["hybrid_changed"] is True
+
+
+def test_without_plate_confident_verdict_is_kept():
+    target = _item(
+        best="a",
+        margin=0.03,
+        series_fp="s",
+        candidates=[
+            _candidate("a", 0.90, 0.99),
+            _candidate("s", 0.80, 0.70),
+        ],
+    )
+
+    result = hybrid_one([target], 0)
+
+    assert result["hybrid_final_id"] == "a"
+
+
+def test_unique_plate_address_wins_over_confident_verdict():
+    """Номер однозначен и адрес за ним закреплён: приоритет за номером."""
+
+    target = _item(
+        best="a",
+        margin=0.03,
+        plate="2683",
+        plate_addresses=(201,),
+        plate_fingerprints=("s",),
+        candidates=[
+            _candidate("a", 0.90, 0.99),
+            _candidate("s", 0.80, 0.70),
+        ],
+    )
+
+    result = hybrid_one([target], 0)
+
+    assert result["hybrid_final_id"] == "s"
+    assert result["hybrid_changed"] is True
+
+
+def test_shared_plate_constrains_to_plate_owners():
+    """Общий номер (две стороны) ограничивает выбор владельцами номера."""
+
+    target = _item(
+        best="a",
+        margin=0.03,
+        plate="8071",
+        plate_addresses=(174, 175),
+        plate_fingerprints=("s", "t"),
+        candidates=[
+            _candidate("a", 0.90, 0.99),
+            _candidate("s", 0.80, 0.70),
+        ],
+    )
+
+    result = hybrid_one([target], 0)
+
+    assert result["hybrid_final_id"] == "s"
+    assert result["hybrid_changed"] is True
+
+
+def test_unique_plate_without_any_address_fingerprint_keeps_the_verdict():
+    target = _item(
+        best="a",
+        margin=0.03,
+        plate="2683",
+        plate_addresses=(201,),
+        plate_fingerprints=(),
+    )
+
+    result = hybrid_one([target], 0)
+
+    assert result["hybrid_final_id"] == "a"
+
+
+def test_unique_plate_address_wins_even_without_its_candidate():
+    """Номер важнее сходства: адрес номера берётся, даже если DINO его не дал."""
+
+    target = _item(
+        best="a",
+        margin=0.03,
+        plate="6217",
+        plate_addresses=(189,),
+        plate_fingerprints=("17_v33",),
+    )
+
+    result = hybrid_one([target], 0)
+
+    assert result["hybrid_final_id"] == "17_v33"
     assert result["hybrid_changed"] is True

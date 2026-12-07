@@ -17,7 +17,10 @@ from app.ingest.database import get_connection
 _COLUMNS = (
     "region_id, photo_id, kind, crop_index, bbox_x, bbox_y, bbox_w, bbox_h, score, "
     "detector, crop_path, crop_width, crop_height, qwen_status, qwen_fields, "
-    "qwen_model, qwen_time_sec, qwen_error, created_at, updated_at"
+    "qwen_model, qwen_time_sec, qwen_error, created_at, updated_at, "
+    "plate_status, plate_number, plate_suffix, plate_text, plate_confidence, "
+    "plate_variants, plate_crop_path, plate_model, plate_time_sec, plate_error, "
+    "plate_finished_at, plate_attempt_status, plate_attempt_error, plate_attempt_at"
 )
 
 
@@ -43,6 +46,20 @@ def _row_to_dict(row) -> dict:
         "qwen_error": row[17],
         "created_at": row[18],
         "updated_at": row[19],
+        "plate_status": row[20],
+        "plate_number": row[21],
+        "plate_suffix": row[22],
+        "plate_text": row[23],
+        "plate_confidence": row[24],
+        "plate_variants": row[25],
+        "plate_crop_path": row[26],
+        "plate_model": row[27],
+        "plate_time_sec": row[28],
+        "plate_error": row[29],
+        "plate_finished_at": row[30],
+        "plate_attempt_status": row[31],
+        "plate_attempt_error": row[32],
+        "plate_attempt_at": row[33],
     }
 
 
@@ -262,3 +279,164 @@ def save_qwen_failure(region_id: int, error_message: str) -> None:
                 """,
                 (str(error_message), int(region_id)),
             )
+
+
+def mark_plate_running(region_id: int) -> None:
+    """Открывает попытку распознавания, не трогая последний успешный номер."""
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.photo_regions
+                SET plate_attempt_status = 'RUNNING',
+                    plate_attempt_error = NULL,
+                    plate_attempt_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE region_id = %s
+                """,
+                (int(region_id),),
+            )
+
+
+# ---------------------------------------------------------------------------
+# Сопоставление номера таблички с юридическим адресом (schema/064).
+# ---------------------------------------------------------------------------
+
+
+def map_number_to_address(number: str, address_ids: list[int]) -> int | None:
+    """
+    Адрес из выбранного пула, у которого сохранён этот номер конструкции.
+
+    Возвращает `None`, если номер не задан, пул пуст или номер встречается у
+    нескольких адресов: лучше не присвоить адрес, чем присвоить неверный.
+    """
+
+    value = "".join(ch for ch in str(number or "") if ch.isdigit())
+
+    if not value or not address_ids:
+        return None
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT DISTINCT address_id
+                FROM public.address_directory
+                WHERE active
+                  AND address_id = ANY(%s)
+                  AND btrim(number) = %s
+                """,
+                (list(address_ids), value),
+            )
+            rows = cur.fetchall()
+
+    if len(rows) != 1:
+        return None
+
+    return int(rows[0][0])
+
+
+def set_numbering_override(
+    photo_id: str, address_id: int, *, plate_number: str | None = None
+) -> bool:
+    """
+    Присвоить адрес по номеру, не перетирая ручную правку.
+
+    `photo_address_overrides` — та же таблица, что и ручной выбор адреса в
+    карточке фото; поэтому `ON CONFLICT DO NOTHING` сохраняет приоритет
+    человека над автоматикой. `source`/`plate_number` отличают автоматику
+    режима «только нумерация» от ручной правки.
+    """
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.photo_address_overrides
+                    (photo_id, address_id, source, plate_number)
+                VALUES (%s, %s, 'numbering', %s)
+                ON CONFLICT (photo_id) DO NOTHING
+                """,
+                (photo_id, int(address_id), plate_number),
+            )
+            return cur.rowcount > 0
+
+
+def save_plate_result(
+    region_id: int,
+    *,
+    status: str,
+    number: str | None = None,
+    suffix: str | None = None,
+    text: str | None = None,
+    confidence: float | None = None,
+    variants: dict | None = None,
+    crop_path: str | None = None,
+    model: str | None = None,
+    time_sec: float | None = None,
+    error: str | None = None,
+) -> None:
+    """
+    Persist one plate-OCR attempt and, on success, its last known result.
+
+    ``DONE``/``REVIEW`` — результат попытки: обновляет ``plate_status`` и
+    ``plate_number`` (у ``REVIEW`` номер может быть пустым). ``FAILED`` и
+    ``SKIPPED`` пишут только ``plate_attempt_*``: последний успешный номер
+    сохраняется, иначе неудачный повтор стирал бы хорошее чтение.
+
+    Номер не всегда есть — это нормальное состояние, а не ошибка.
+    """
+
+    success = str(status) in {"DONE", "REVIEW"}
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if success:
+                cur.execute(
+                    """
+                    UPDATE public.photo_regions
+                    SET plate_attempt_status = %s,
+                        plate_attempt_error = %s,
+                        plate_attempt_at = CURRENT_TIMESTAMP,
+                        plate_status = %s,
+                        plate_number = %s,
+                        plate_suffix = %s,
+                        plate_text = %s,
+                        plate_confidence = %s,
+                        plate_variants = %s,
+                        plate_crop_path = %s,
+                        plate_model = %s,
+                        plate_time_sec = %s,
+                        plate_error = NULL,
+                        plate_finished_at = CURRENT_TIMESTAMP,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE region_id = %s
+                    """,
+                    (
+                        str(status),
+                        error,
+                        str(status),
+                        number,
+                        suffix,
+                        text,
+                        confidence,
+                        Json(variants) if variants is not None else None,
+                        crop_path,
+                        model,
+                        time_sec,
+                        int(region_id),
+                    ),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE public.photo_regions
+                    SET plate_attempt_status = %s,
+                        plate_attempt_error = %s,
+                        plate_attempt_at = CURRENT_TIMESTAMP,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE region_id = %s
+                    """,
+                    (str(status), error, int(region_id)),
+                )

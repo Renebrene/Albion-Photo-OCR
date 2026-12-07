@@ -110,6 +110,83 @@ def hybrid_one(
         if candidate.get("id") is not None
     }
 
+    # Номер таблички важнее вердикта (владелец, 06.12.2026):
+    # 1) номер однозначно закреплён за одним адресом и его слепок есть среди
+    #    кандидатов -> берём этот слепок, даже если вердикт уверенный;
+    # 2) номер закреплён за двумя сторонами щита -> приоритет за уже
+    #    присвоенным адресом, номер ничего не меняет;
+    # 3) иначе (номер не сходится с вердиктом) -> усреднение по соседям ниже.
+    pinned_fps = [
+        fingerprint_id
+        for fingerprint_id in item.plate_address_fingerprints
+        if fingerprint_id in candidate_ids
+    ]
+    plate_addresses = item.plate_address_ids
+    plate_ambiguous = len(plate_addresses) >= 2
+
+    if len(plate_addresses) == 1 and pinned_fps:
+        best = max(pinned_fps, key=lambda fingerprint_id: scores.get(fingerprint_id, 0.0))
+        used_custom_rule = True
+    elif len(plate_addresses) == 1 and item.plate_address_fingerprints:
+        # Номер однозначен, но ни один слепок адреса не попал в кандидаты DINO.
+        # Номер важнее визуального сходства: берём слепок адреса. Если
+        # кандидатов владельца несколько, порядок детерминирован (score, id),
+        # а не порядком строк из БД.
+        best = max(
+            item.plate_address_fingerprints,
+            key=lambda fingerprint_id: (
+                scores.get(fingerprint_id, 0.0),
+                fingerprint_id,
+            ),
+        )
+        used_custom_rule = True
+    elif len(plate_addresses) >= 2 and pinned_fps:
+        # Номер общий (две стороны одного щита), но всё равно сужает выбор
+        # до владельцев номера. Сторону внутри владельцев выбирает DINO score.
+        best = max(pinned_fps, key=lambda fingerprint_id: scores.get(fingerprint_id, 0.0))
+        used_custom_rule = True
+    elif len(plate_addresses) >= 2 and item.plate_address_fingerprints:
+        # Общий номер, но слепки владельцев не попали в кандидаты DINO.
+        # Всё равно ограничиваем владельцами номера (номер приоритетнее).
+        best = max(
+            item.plate_address_fingerprints,
+            key=lambda fingerprint_id: (
+                scores.get(fingerprint_id, 0.0),
+                fingerprint_id,
+            ),
+        )
+        used_custom_rule = True
+    elif not item.plate_number:
+        # Адресное правило (06.12.2026): Космонавтов 15 (06_*) vs 15-17 (07_*).
+        # У 15-17 номер (1892) почти всегда виден; если номера нет и выбор
+        # между этими двумя адресами — предпочитаем Космонавтов 15.
+        best_is_1517 = str(best).startswith("07_")
+        has_15_candidate = any(str(fp).startswith("06_") for fp in scores)
+        if best_is_1517 and has_15_candidate:
+            best_15 = max(
+                (fp for fp in scores if str(fp).startswith("06_")),
+                key=lambda fingerprint_id: scores.get(fingerprint_id, 0.0),
+            )
+            # Применяем только при реальном конфликте (15 тоже рядом по score).
+            if scores.get(best_15, 0.0) >= scores.get(best, 0.0) - 0.05:
+                best = best_15
+                used_custom_rule = True
+
+    # Серия по табличке: одна табличка = один физический щит, поэтому
+    # согласие серии исправляет и уверенный выброс, а не только кадр без
+    # вердикта или с почти равным центроидом. Для серий по папке остаётся
+    # прежнее осторожное поведение (ниже). Если номер общий для двух сторон,
+    # серию не применяем: стороны перемешивались бы.
+    if (
+        not used_custom_rule
+        and not plate_ambiguous
+        and item.series_fp is not None
+        and item.series_fp in candidate_ids
+        and getattr(item, "plate_number", None)
+    ):
+        best = item.series_fp
+        used_custom_rule = True
+
     # Согласие соседей в окне (>=2 голоса за один слепок) перевешивает
     # почти равный центроид — серии однотипных кадров обычно надёжнее
     # одного сходства.
@@ -128,8 +205,14 @@ def hybrid_one(
     # then the best DINO candidate (rank 1). This is not a relaxation of the
     # confidence label; the read-time confidence/margin thresholds still decide
     # whether the verdict is shown as trusted or as "Требуют проверки".
-    if old is None:
-        if item.series_fp is not None and item.series_fp in candidate_ids:
+    if used_custom_rule:
+        pass
+    elif old is None:
+        if (
+            not plate_ambiguous
+            and item.series_fp is not None
+            and item.series_fp in candidate_ids
+        ):
             best = item.series_fp
         elif consensus_fp is not None and consensus_fp in candidate_ids:
             best = consensus_fp
@@ -148,7 +231,11 @@ def hybrid_one(
         item.dino_margin is not None
         and item.dino_margin < BEST_IMAGE_MARGIN
     ):
-        if item.series_fp is not None and item.series_fp in candidate_ids:
+        if (
+            not plate_ambiguous
+            and item.series_fp is not None
+            and item.series_fp in candidate_ids
+        ):
             best = item.series_fp
             used_custom_rule = True
         elif consensus_fp is not None and consensus_fp in candidate_ids:

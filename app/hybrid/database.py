@@ -23,6 +23,17 @@ class HybridWorkItem:
     source_dir: str | None = None
     previous_final_id: str | None = None
     series_fp: str | None = None
+    # Номер таблички «Разр. № …» (stage OCR_NUMBER). Не обязателен: без него
+    # серии собираются по времени и папке, как раньше.
+    plate_number: str | None = None
+    # Все DONE-номера фото (несколько кропов/регионов). Нужен, чтобы выбрать
+    # кроп, чей номер совпадает с адресом этого фото, а не случайный соседний.
+    plate_numbers: tuple[str, ...] = ()
+    # Адреса справочника, закреплённые за номером таблички. Один адрес —
+    # номер однозначен; два и больше — номер общий для сторон щита.
+    plate_address_ids: tuple[int, ...] = ()
+    # Активные слепки этих адресов: по ним номер подтверждает кандидата.
+    plate_address_fingerprints: tuple[str, ...] = ()
 
 
 def filter_active_candidates(
@@ -357,10 +368,22 @@ def get_run_items(
                     r.dino_status,
                     p.taken_at,
                     p.source_path,
-                    previous.hybrid_final_id
+                    previous.hybrid_final_id,
+                    plate.plate_number,
+                    COALESCE(plates.all_numbers, ARRAY[]::text[]) AS plate_numbers
                 FROM public.dino_runs AS r
                 JOIN public.photos AS p
                   ON p.photo_id = r.photo_id
+                LEFT JOIN public.photo_plate AS plate
+                  ON plate.photo_id = p.photo_id
+                LEFT JOIN LATERAL (
+                    SELECT array_agg(DISTINCT pr.plate_number ORDER BY pr.plate_number) AS all_numbers
+                    FROM public.photo_regions AS pr
+                    WHERE pr.photo_id = p.photo_id
+                      AND pr.kind = 'billboard'
+                      AND pr.plate_status = 'DONE'
+                      AND pr.plate_number IS NOT NULL
+                ) AS plates ON TRUE
                 LEFT JOIN LATERAL (
                     SELECT h.hybrid_final_id
                     FROM public.hybrid_results AS h
@@ -467,10 +490,124 @@ def get_run_items(
                             if run[10] is not None
                             else None
                         ),
+                        plate_number=(
+                            str(run[11])
+                            if run[11] is not None
+                            else None
+                        ),
+                        plate_numbers=tuple(str(value) for value in (run[12] or []) if value),
                     )
                 )
 
-            from app.hybrid.series import series_consensus
+            # Номер таблички -> адреса справочника и их активные слепки.
+            # Один номер может стоять у двух сторон одного щита.
+            cur.execute(
+                "SELECT btrim(number), address_id"
+                " FROM public.address_directory"
+                " WHERE active AND number IS NOT NULL AND btrim(number) <> ''"
+            )
+            plate_addresses: dict[str, set[int]] = {}
+            for number, address_id in cur.fetchall():
+                plate_addresses.setdefault(str(number), set()).add(int(address_id))
+
+            cur.execute(
+                "SELECT af.address_id, af.fingerprint_id"
+                " FROM public.address_fingerprints AS af"
+                " JOIN public.fingerprints AS f"
+                "   ON f.fingerprint_id = af.fingerprint_id AND f.active"
+                " WHERE af.active"
+                " ORDER BY af.address_id, af.fingerprint_id"
+            )
+            address_fingerprints: dict[int, list[str]] = {}
+            for address_id, fingerprint_id in cur.fetchall():
+                address_fingerprints.setdefault(int(address_id), []).append(
+                    str(fingerprint_id)
+                )
+
+            decorated: list[HybridWorkItem] = []
+            for item in items:
+                candidate_ids = {
+                    str(candidate["id"])
+                    for candidate in item.candidates
+                    if candidate.get("id") is not None
+                }
+                candidate_scores = {
+                    str(candidate["id"]): float(candidate.get("score") or 0.0)
+                    for candidate in item.candidates
+                    if candidate.get("id") is not None
+                }
+
+                def _plate_info(number: str | None) -> tuple[tuple[int, ...], tuple[str, ...]]:
+                    owner_ids = tuple(
+                        sorted(plate_addresses.get(str(number or ""), set()))
+                    )
+                    fps = tuple(
+                        fingerprint_id
+                        for address_id in owner_ids
+                        for fingerprint_id in address_fingerprints.get(address_id, [])
+                    )
+                    return owner_ids, fps
+
+                # Несколько кропов на фото могут дать номера разных щитов
+                # (например, Дачная-Вавилова и случайно попавшая Стачки-Зорге).
+                # Берём номер, чей владелец совпадает с кандидатом DINO —
+                # это «нужная» табличка, а не соседний щит в кадре.
+                chosen_number = item.plate_number
+                chosen_owner_ids, chosen_fps = _plate_info(chosen_number)
+
+                best_alt = None
+                for number in item.plate_numbers:
+                    owner_ids, fps = _plate_info(number)
+                    matched = [fp for fp in fps if fp in candidate_ids]
+                    if not matched:
+                        continue
+                    score = max(candidate_scores.get(fp, 0.0) for fp in matched)
+                    key = (1, score, -len(owner_ids), number)
+                    if best_alt is None or key > best_alt[0]:
+                        best_alt = (key, number, owner_ids, fps)
+
+                chosen_matches = any(fp in candidate_ids for fp in chosen_fps)
+                if best_alt is not None and not chosen_matches:
+                    _key, chosen_number, chosen_owner_ids, chosen_fps = best_alt
+
+                decorated.append(
+                    replace(
+                        item,
+                        plate_number=chosen_number,
+                        plate_address_ids=chosen_owner_ids,
+                        plate_address_fingerprints=chosen_fps,
+                    )
+                )
+            items = decorated
+
+            from app.hybrid.series import series_consensus, plate_series_corrections
+
+            corrections = plate_series_corrections(items)
+            if corrections:
+                corrected: list[HybridWorkItem] = []
+                for item in items:
+                    new_number = corrections.get(str(item.photo_id))
+                    if not new_number or new_number == item.plate_number:
+                        corrected.append(item)
+                        continue
+                    owner_ids = tuple(sorted(plate_addresses.get(str(new_number), set())))
+                    if len(owner_ids) != 1:
+                        corrected.append(item)
+                        continue
+                    fps = tuple(
+                        fingerprint_id
+                        for address_id in owner_ids
+                        for fingerprint_id in address_fingerprints.get(address_id, [])
+                    )
+                    corrected.append(
+                        replace(
+                            item,
+                            plate_number=new_number,
+                            plate_address_ids=owner_ids,
+                            plate_address_fingerprints=fps,
+                        )
+                    )
+                items = corrected
 
             consensus = series_consensus(items)
 

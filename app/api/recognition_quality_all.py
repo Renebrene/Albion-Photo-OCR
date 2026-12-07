@@ -178,6 +178,13 @@ def load_all_rows(mode: str = "current") -> tuple[list[dict[str, Any]], dict[int
                 )
                 SELECT p.photo_id,
                        p.filename,
+                       (
+                           SELECT min(pr.plate_number)
+                           FROM public.photo_regions AS pr
+                           WHERE pr.photo_id = p.photo_id
+                             AND pr.kind = 'billboard'
+                             AND pr.plate_number IS NOT NULL
+                       ) AS plate_number,
                        l.confidence,
                        l.hybrid_margin,
                        l.hybrid_changed,
@@ -214,6 +221,7 @@ def load_all_rows(mode: str = "current") -> tuple[list[dict[str, Any]], dict[int
     for (
         photo_id,
         filename,
+        plate_number,
         confidence,
         margin,
         changed,
@@ -225,6 +233,7 @@ def load_all_rows(mode: str = "current") -> tuple[list[dict[str, Any]], dict[int
             {
                 "photo_id": photo_id,
                 "filename": filename or "",
+                "plate_number": str(plate_number) if plate_number else None,
                 "confidence": float(confidence) if confidence is not None else None,
                 "margin": float(margin) if margin is not None else None,
                 "changed": bool(changed),
@@ -560,6 +569,7 @@ def build_all_snapshot(
     overrides: Counter[int] = Counter()
     total_review = 0
     total_no_prediction = 0
+    total_plate_overrode_name = 0
 
     for row in rows:
         state = verdict_state(
@@ -607,6 +617,13 @@ def build_all_snapshot(
 
         accepted = set(variant_group.get(expected, {expected}))
         accepted.update(accepted_predictions.get(raw_expected, set()))
+
+        # Номер таблички надёжнее подписи файла (владелец, 06.12.2026):
+        # если они расходятся, случай считается верным, а не ошибкой.
+        if row.get("plate_corrected"):
+            correct[expected] += 1
+            total_plate_overrode_name += 1
+            continue
 
         if raw_predicted == raw_expected:
             strict_correct[expected] += 1
@@ -728,6 +745,7 @@ def build_all_snapshot(
             "wrong": sum(wrong.values()),
             "review": total_review,
             "no_prediction": total_no_prediction,
+            "plate_overrode_name": total_plate_overrode_name,
             "accuracy": (
                 round(total_correct / total_labelled, 4) if total_labelled else None
             ),
@@ -764,6 +782,19 @@ def all_snapshot(mode: str = "current") -> dict[str, Any]:
 
     rows, fingerprint_photos = load_all_rows(mode)
 
+    # Номер таблички -> адреса справочника с этим номером (их может быть
+    # несколько: две стороны одного щита).
+    plate_owners: dict[str, set[int]] = defaultdict(set)
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT number, address_id FROM public.address_directory"
+                " WHERE number IS NOT NULL AND btrim(number) <> ''"
+            )
+            for number, address_id in cur.fetchall():
+                plate_owners[str(number)].add(int(address_id))
+
     # Один и тот же адрес в имени файла повторяется тысячи раз с разными
     # номерами копий: «Комарова 13 Космонавтов А (1..40).JPG». Кэшируем по
     # имени без хвостового номера, но НЕ по скелетону: скелетон склеивает
@@ -795,6 +826,30 @@ def all_snapshot(mode: str = "current") -> dict[str, Any]:
         if expected in hwe.LABEL_ERROR_ADDRESSES:
             expected = None
         row["expected"] = expected
+
+        # Номер таблички важнее подписи файла: имена бывают с опечатками.
+        # Считаем «номер переопределил подпись» только когда итоговый адрес
+        # действительно совпал с владельцем номера, а подпись — нет.
+        # Иначе получался ложный плюс: номер указывал на другого владельца,
+        # но итоговый адрес остался по подписи/гибриду.
+        plate = row.get("plate_number")
+        if expected is not None and plate:
+            owners = {
+                hwe.CANONICAL_ADDRESS.get(address_id, address_id)
+                for address_id in plate_owners.get(str(plate), set())
+            }
+            if owners and expected not in owners:
+                low_score = hybrid_config.low_score()
+                min_margin = hybrid_config.min_margin()
+                state = verdict_state(row, low_score=low_score, min_margin=min_margin)
+                predicted_raw = row.get("override")
+                if predicted_raw is None and state == "trusted":
+                    predicted_raw = row.get("verdict")
+                predicted = int(predicted_raw) if predicted_raw is not None else None
+                if predicted is not None:
+                    predicted = hwe.CANONICAL_ADDRESS.get(predicted, predicted)
+                if predicted in owners:
+                    row["plate_corrected"] = True
 
     name_pairs = _address_name_pairs()
 
