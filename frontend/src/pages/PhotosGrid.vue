@@ -4441,7 +4441,7 @@ function tagList(meta) {
                   <!-- Номер таблички + какому адресу он принадлежит (короткое
                        сохранённое имя). После QWEN, внизу карточки. -->
                   <div
-                    v-if="photo.plate_number"
+                    v-if="isAdmin && photo.plate_number"
                     class="ellipsis text-caption row items-center no-wrap q-mt-xs"
                   >
                     <q-icon name="numbers" size="14px" color="primary" class="q-mr-xs">
