@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 from app.preview.queue import enqueue_missing_previews
 
 STAGES: tuple[str, ...] = (
-    "INGEST", "PREVIEW", "DINO", "OCR", "HYBRID", "QWEN",
+    "INGEST", "PREVIEW", "DINO", "OCR", "HYBRID", "ARBITRATION", "QWEN",
 )
 
 # Глубина сканирования новых фото по умолчанию — неделя. Инспектор не обходит
@@ -1061,6 +1061,92 @@ def _stage_hybrid(run: dict, stage: dict) -> dict:
     }
 
 
+def _stage_arbitration(run: dict, stage: dict) -> dict:
+    """
+    ARBITRATION: финальный вердикт по номеру таблички + Гибрид (HYBRID → ARBITRATION → QWEN).
+
+    Стадия после Гибрида и перед «Описаниями» (QWEN): собирает уже готовые
+    вердикты HYBRID и номера OCR, применяет приоритет номера и проставляет
+    финальный адрес обратно в ``hybrid_results`` (он же — предсказание для
+    качества, грида и «Описаний»).
+
+    Этап чисто вычислительный: новых прогонов DINO/Гибрид/OCR не делает,
+    пересчитывает только финальное решение по готовым данным. Опциональный:
+    выключён галкой ``skip_arbitration`` в окне прогона или всегда.
+    """
+
+    if stage["status"] == "PENDING":
+        if (run.get("manifest") or {}).get("skip_arbitration"):
+            return {
+                "outcome": "SKIPPED",
+                "total_count": 0,
+                "done_count": 0,
+                "failed_count": 0,
+                "message": "Арбитраж: выключен",
+            }
+
+        hybrid_run_id = (stage.get("ref") or {}).get("hybrid_run_id")
+
+        if hybrid_run_id is None:
+            return {"outcome": "SKIPPED", "message": "нет HYBRID run"}
+
+        from app.hybrid import arbitration as arbitration_module
+
+        try:
+            summary = arbitration_module.arbitrate_run(int(hybrid_run_id))
+        except Exception as exc:  # noqa: BLE001 - стадия не должна валить прогон молча
+            return {
+                "outcome": "FAILED",
+                "total_count": 0,
+                "done_count": 0,
+                "failed_count": 0,
+                "message": f"Арбитраж: {type(exc).__name__}: {exc}",
+            }
+
+        decided = int(summary.get("decided") or 0)
+        changed = int(summary.get("changed") or 0)
+
+        _set_stage(
+            run["run_id"],
+            "ARBITRATION",
+            status="DONE",
+            started_at_sql=True,
+            ref={
+                "hybrid_run_id": int(hybrid_run_id),
+                "decided": decided,
+                "changed": changed,
+                "sources": summary.get("sources") or {},
+            },
+            total_count=decided,
+            done_count=decided,
+            failed_count=0,
+            message=f"Арбитраж: применено {changed} финальных вердиктов",
+        )
+
+        return {
+            "outcome": "DONE",
+            "total_count": decided,
+            "done_count": decided,
+            "failed_count": 0,
+            "message": f"Арбитраж: применено {changed} финальных вердиктов",
+        }
+
+    if stage["status"] == "FAILED":
+        return {"outcome": "FAILED", "message": "Арбитраж: предыдущая попытка не удалась"}
+
+    # DONE/FAILED после повторного входа: DONE — финальные вердикты уже
+    # проставлены, FAILED — завершён с ошибкой.
+    if stage["status"] == "DONE":
+        return {
+            "outcome": "DONE",
+            "total_count": int(stage.get("total_count") or 0),
+            "done_count": int(stage.get("done_count") or 0),
+            "failed_count": 0,
+        }
+
+    return {"outcome": "SKIPPED", "message": "Арбитраж: нет HYBRID run"}
+
+
 def _stage_qwen(run: dict, stage: dict) -> dict:
     # QWEN выключается двумя способами: разово галочкой в окне запуска
     # (`skip_qwen` в манифесте) или постоянно в настройках распознавания
@@ -1203,6 +1289,7 @@ _HANDLERS = {
     "DINO": _stage_dino,
     "OCR": _stage_ocr,
     "HYBRID": _stage_hybrid,
+    "ARBITRATION": _stage_arbitration,
     "QWEN": _stage_qwen,
 }
 

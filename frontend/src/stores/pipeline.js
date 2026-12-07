@@ -24,19 +24,30 @@ import { createPoller } from '../composables/usePoller'
 export const PIPELINE_POLL_MS = 10_000
 
 // Названия этапов в шапке — словами владельца: Инспекция → Превью →
-// Сортировка (Дино, Гибрид) → Описание → Уточнение.
+// Сортировка (Дино, Нумерация, Гибрид) → Описание → Уточнение.
 export const STAGE_LABELS = {
   INGEST: 'Инспекция',
   PREVIEW: 'Превью',
   DINO: 'Сортировка · Дино',
+  OCR: 'Нумерация',
   HYBRID: 'Сортировка · Гибрид',
+  ARBITRATION: 'Арбитраж',
   QWEN: 'Описание',
   REFINE: 'Уточнение',
 }
 
 // Порядок тот же, что у конвейера: даже если этапы идут параллельно (Дино и
 // Описание), строка читается сверху вниз по шагам.
-const STAGE_ORDER = ['INGEST', 'PREVIEW', 'DINO', 'HYBRID', 'QWEN', 'REFINE']
+const STAGE_ORDER = [
+  'INGEST',
+  'PREVIEW',
+  'DINO',
+  'OCR',
+  'HYBRID',
+  'ARBITRATION',
+  'QWEN',
+  'REFINE',
+]
 
 // Сколько чисел показывать в строке: «сделано / всего» плюс отдельно
 // «пропущено», если часть фото пропущена (битый файл, таймаут модели).
@@ -101,16 +112,22 @@ export const usePipelineStore = defineStore('pipeline', {
       return Boolean(state.active || this.qwenBusy || this.refineBusy)
     },
 
-    // Текущий ручной прогон DINO/HYBRID: «Сортировка DINO: 1200 / 57495».
+    // Текущая ручная работа: «Сортировка DINO: 1200 / 57495» или
+    // «Нумерация: 1300 / 44159».
     sortLine(state) {
       const sort = state.sort
       if (!sort) return ''
 
-      const name = sort.stage === 'hybrid' ? 'HYBRID' : 'DINO'
       const progress = sort.total
         ? `${sort.done} / ${sort.total}`
         : `${sort.done}`
       const paused = sort.status === 'PAUSED' ? ' · пауза' : ''
+
+      if (sort.stage === 'ocr') {
+        return `Нумерация: ${progress}${paused}`
+      }
+
+      const name = sort.stage === 'hybrid' ? 'HYBRID' : 'DINO'
 
       return `Сортировка ${name}: ${progress}${paused}`
     },
@@ -236,15 +253,22 @@ export const usePipelineStore = defineStore('pipeline', {
           this._clear()
         } else {
           this.active = true
-          this.label = activity.message || 'идёт обновление базы'
           this.stage = activity.active?.stage || ''
 
-          const isSort = activity.active?.kind === 'sort'
+          // Ручная сортировка и нумерация идут своими очередями, без
+          // pipeline_runs: их прогресс берём из задания/очереди.
+          const isQueueWork = ['sort', 'ocr'].includes(activity.active?.kind)
 
-          // При ручной сортировке старые стадии завершённого «Обновления
+          // Для очереди строка прогресса уже есть в sortLine («Нумерация:
+          // 2800 / 3567»), в label она не дублируется.
+          this.label = isQueueWork
+            ? ''
+            : (activity.message || 'идёт обновление базы')
+
+          // При ручной работе старые стадии завершённого «Обновления
           // базы» не показываем: иначе в шапке остаётся, например, «Описание»
           // с нулевым счётчиком, хотя описаний сейчас нет.
-          if (withMatched && !isSort) {
+          if (withMatched && !isQueueWork) {
             await this._loadProgress()
           } else {
             this.stages = []
@@ -257,7 +281,7 @@ export const usePipelineStore = defineStore('pipeline', {
           // отсутствует, но coordination отдаёт stage/done/total из
           // dino_batches/hybrid_runs. Это и есть текущий процесс в шапке.
           this.sort = null
-          if (withMatched && isSort) {
+          if (withMatched && isQueueWork) {
             if (activity.active?.job_id) {
               try {
                 const job = await fetchJob(activity.active.job_id)
@@ -274,7 +298,10 @@ export const usePipelineStore = defineStore('pipeline', {
               }
             } else if (activity.active?.total !== undefined) {
               this.sort = {
-                stage: String(activity.active.stage || 'dino').toLowerCase(),
+                stage:
+                  activity.active.kind === 'ocr'
+                    ? 'ocr'
+                    : String(activity.active.stage || 'dino').toLowerCase(),
                 done: Number(activity.active.done || 0),
                 total: Number(activity.active.total || 0),
                 status: activity.active.status || 'RUNNING',

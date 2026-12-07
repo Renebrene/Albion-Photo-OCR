@@ -50,9 +50,14 @@ requires_db = pytest.mark.skipif(
 
 
 def test_stage_order_is_fixed():
-    assert pipeline_runs.STAGES == ("INGEST", "PREVIEW", "DINO", "HYBRID", "QWEN")
+    assert pipeline_runs.STAGES == (
+        "INGEST", "PREVIEW", "DINO", "OCR", "HYBRID", "ARBITRATION", "QWEN",
+    )
     assert pipeline_runs._next_stage("INGEST") == "PREVIEW"
-    assert pipeline_runs._next_stage("HYBRID") == "QWEN"
+    assert pipeline_runs._next_stage("DINO") == "OCR"
+    assert pipeline_runs._next_stage("OCR") == "HYBRID"
+    assert pipeline_runs._next_stage("HYBRID") == "ARBITRATION"
+    assert pipeline_runs._next_stage("ARBITRATION") == "QWEN"
     assert pipeline_runs._next_stage("QWEN") is None
 
 
@@ -459,6 +464,191 @@ def test_dino_selector_needs_a_middle_preview(tmp_path):
                     "DELETE FROM public.dino_batches WHERE batch_id = %s",
                     (batch.batch_id,),
                 )
+
+
+# ---------------------------------------------------------------------------
+# Стадия OCR: номер таблички «Разр. № …» (опциональный этап Дино → OCR →
+# HYBRID)
+# ---------------------------------------------------------------------------
+
+
+def test_ocr_stage_is_skipped_when_disabled(monkeypatch):
+    from app.billboard import ocr_config as ocr_config_module
+
+    defaults = {
+        "enabled": ocr_config_module.DEFAULT_ENABLED,
+        "mode": ocr_config_module.DEFAULT_MODE,
+        "backend": ocr_config_module.DEFAULT_BACKEND,
+        "variants": list(ocr_config_module.DEFAULT_VARIANTS),
+        "workers": ocr_config_module.DEFAULT_WORKERS,
+        "gpu": ocr_config_module.DEFAULT_GPU,
+        "address_ids": list(ocr_config_module.DEFAULT_ADDRESS_IDS),
+        "run_after_sort": ocr_config_module.DEFAULT_RUN_AFTER_SORT,
+        "default_backend": ocr_config_module.DEFAULT_BACKEND,
+        "default_variants": list(ocr_config_module.DEFAULT_VARIANTS),
+        "modes": list(ocr_config_module.VALID_MODES),
+        "backends": list(ocr_config_module.VALID_BACKENDS),
+    }
+
+    monkeypatch.setattr(
+        ocr_config_module,
+        "resolve_settings",
+        lambda: {**defaults, "enabled": False},
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1}, {"status": "PENDING", "ref": {}, "total_count": 0}
+    )
+
+    assert result["outcome"] == "SKIPPED"
+    assert result["total_count"] == 0
+
+
+def test_ocr_stage_enqueues_photo_chunks_when_enabled(monkeypatch):
+    from app.billboard import ocr as ocr_module
+    from app.billboard import ocr_config as ocr_config_module
+
+    defaults = {
+        "enabled": ocr_config_module.DEFAULT_ENABLED,
+        "mode": ocr_config_module.DEFAULT_MODE,
+        "backend": ocr_config_module.DEFAULT_BACKEND,
+        "variants": list(ocr_config_module.DEFAULT_VARIANTS),
+        "workers": ocr_config_module.DEFAULT_WORKERS,
+        "gpu": ocr_config_module.DEFAULT_GPU,
+        "address_ids": list(ocr_config_module.DEFAULT_ADDRESS_IDS),
+        "run_after_sort": ocr_config_module.DEFAULT_RUN_AFTER_SORT,
+        "default_backend": ocr_config_module.DEFAULT_BACKEND,
+        "default_variants": list(ocr_config_module.DEFAULT_VARIANTS),
+        "modes": list(ocr_config_module.VALID_MODES),
+        "backends": list(ocr_config_module.VALID_BACKENDS),
+    }
+
+    monkeypatch.setattr(
+        ocr_config_module,
+        "resolve_settings",
+        lambda: {**defaults, "enabled": True, "mode": "all"},
+    )
+    monkeypatch.setattr(
+        ocr_module,
+        "select_photo_ids",
+        lambda *, mode, run=None, address_ids=None: [
+            f"PH_{index:024d}" for index in range(3)
+        ],
+    )
+    monkeypatch.setattr(pipeline_runs, "_set_stage", lambda *a, **k: None)
+    enqueued = []
+
+    def fake_enqueue(job_type, payload, **kwargs):
+        enqueued.append((job_type, payload))
+        return 77
+
+    monkeypatch.setattr(pipeline_runs.jobs_db, "enqueue", fake_enqueue)
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1}, {"status": "PENDING", "ref": {}, "total_count": 0}
+    )
+
+    assert result["outcome"] == "WAIT"
+    assert result["total_count"] == 3
+    assert enqueued and enqueued[0][0] == "OCR_NUMBER"
+    assert enqueued[0][1]["photo_ids"] == [
+        f"PH_{index:024d}" for index in range(3)
+    ]
+    assert enqueued[0][1]["mode"] == "all"
+
+
+def test_ocr_stage_waits_for_running_jobs(monkeypatch):
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db,
+        "get_job",
+        lambda job_id: {"status": "RUNNING"} if job_id == 77 else None,
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1},
+        {"status": "RUNNING", "ref": {"job_ids": [77]}, "total_count": 3},
+    )
+
+    assert result["outcome"] == "WAIT"
+
+
+def test_ocr_stage_degrades_when_jobs_failed(monkeypatch):
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db,
+        "get_job",
+        lambda job_id: {"status": "FAILED"} if job_id == 77 else None,
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1},
+        {"status": "RUNNING", "ref": {"job_ids": [77]}, "total_count": 3},
+    )
+
+    assert result["outcome"] == "SKIPPED"
+    assert result["failed_count"] == 1
+
+
+def test_arbitration_stage_is_skipped_when_no_hybrid_run(monkeypatch):
+    monkeypatch.setattr(pipeline_runs, "_set_stage", lambda *a, **k: None)
+
+    result = pipeline_runs._stage_arbitration(  # noqa: SLF001
+        {"run_id": 1}, {"status": "PENDING", "ref": {}, "total_count": 0}
+    )
+
+    assert result["outcome"] == "SKIPPED"
+
+
+def test_arbitration_stage_skips_when_disabled_in_manifest(monkeypatch):
+    monkeypatch.setattr(pipeline_runs, "_set_stage", lambda *a, **k: None)
+
+    result = pipeline_runs._stage_arbitration(  # noqa: SLF001
+        {"run_id": 1, "manifest": {"skip_arbitration": True}},
+        {"status": "PENDING", "ref": {"hybrid_run_id": 5}, "total_count": 0},
+    )
+
+    assert result["outcome"] == "SKIPPED"
+
+
+def test_arbitration_stage_applies_final_verdict(monkeypatch):
+    monkeypatch.setattr(
+        pipeline_runs, "_set_stage", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        "app.hybrid.arbitration.arbitrate_run",
+        lambda hybrid_run_id: {"decided": 2, "changed": 1, "sources": {"plate": 1}},
+    )
+
+    result = pipeline_runs._stage_arbitration(  # noqa: SLF001
+        {"run_id": 1},
+        {
+            "status": "PENDING",
+            "ref": {"hybrid_run_id": 5},
+            "total_count": 0,
+            "done_count": 0,
+            "failed_count": 0,
+        },
+    )
+
+    assert result["outcome"] == "DONE"
+    assert result["total_count"] == 2
+    assert result["done_count"] == 2
+    assert result["failed_count"] == 0
+
+
+def test_arbitration_stage_degrades_on_arbitration_error(monkeypatch):
+    monkeypatch.setattr(pipeline_runs, "_set_stage", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "app.hybrid.arbitration.arbitrate_run",
+        lambda hybrid_run_id: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+
+    result = pipeline_runs._stage_arbitration(  # noqa: SLF001
+        {"run_id": 1},
+        {"status": "PENDING", "ref": {"hybrid_run_id": 5}, "total_count": 0},
+    )
+
+    assert result["outcome"] == "FAILED"
+    assert "Арбитраж" in str(result.get("message"))
 
 
 # ---------------------------------------------------------------------------

@@ -391,6 +391,8 @@ class AddressCreate(BaseModel):
 
     legal_address: str | None = Field(default=None, max_length=300)
     simple_address: str | None = Field(default=None, max_length=300)
+    # Номер конструкции с таблички («Разр. № 2683 М» → «2683», schema/064).
+    number: str | None = Field(default=None, max_length=64)
     sort_order: int | None = None
     # Закладка справочника (schema/055): «Экраны» или «Остальное».
     scope: str | None = Field(default=None, pattern="^(screens|other)$")
@@ -401,6 +403,7 @@ class AddressUpdate(BaseModel):
 
     legal_address: str | None = Field(default=None, max_length=300)
     simple_address: str | None = Field(default=None, max_length=300)
+    number: str | None = Field(default=None, max_length=64)
     active: bool | None = None
     sort_order: int | None = None
 
@@ -561,6 +564,64 @@ class HybridSettingsUpdate(BaseModel):
     low_score: float | None = Field(default=None, ge=0, le=1)
     # 0 убирает критерий; None — «не менять».
     min_margin: float | None = Field(default=None, ge=0, le=1)
+
+
+class DinoSettingsUpdate(BaseModel):
+    """Устройство DINO-сортировки: CPU, GPU или оба."""
+
+    device: str | None = Field(default=None, pattern="^(cpu|gpu|both)$")
+    gpu_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class OcrNumberSettingsUpdate(BaseModel):
+    """Настройки этапа OCR номеров (stage OCR_NUMBER, без обязательности)."""
+
+    enabled: bool | None = None
+    mode: str | None = Field(
+        default=None, pattern="^(off|all|disputed|addresses)$"
+    )
+    backend: str | None = Field(
+        default=None, pattern="^(qwen|paddle|both)$"
+    )
+    variants: list[str] | None = Field(
+        default=None, min_length=1, max_length=3
+    )
+    workers: int | None = Field(default=None, ge=0, le=64)
+    gpu: bool | None = None
+    device: str | None = Field(default=None, pattern="^(cpu|gpu|both)$")
+    gpu_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    enhance: str | None = Field(default=None, pattern="^(off|auto|always)$")
+    address_ids: list[int] | None = Field(default=None, min_length=0, max_length=2000)
+    numbering_only_enabled: bool | None = None
+    numbering_only_address_ids: list[int] | None = Field(
+        default=None, min_length=0, max_length=2000
+    )
+    run_after_sort: bool | None = None
+    scan_only_new: bool | None = None
+
+
+class OcrNumberRunRequest(BaseModel):
+    """Ручной запуск OCR: либо конкретные фото, либо период/пул адресов."""
+
+    photo_ids: list[str] | None = Field(default=None, min_length=1, max_length=5000)
+    date_from: date | None = None
+    date_to: date | None = None
+    mode: str | None = Field(
+        default=None, pattern="^(off|all|disputed|addresses)$"
+    )
+    address_ids: list[int] | None = Field(default=None, min_length=0, max_length=2000)
+    backend: str | None = Field(default=None, pattern="^(qwen|paddle|both)$")
+    variants: list[str] | None = Field(default=None, min_length=1, max_length=3)
+    workers: int | None = Field(default=None, ge=0, le=64)
+    gpu: bool | None = None
+    device: str | None = Field(default=None, pattern="^(cpu|gpu|both)$")
+    gpu_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    enhance: str | None = Field(default=None, pattern="^(off|auto|always)$")
+    numbering_only_enabled: bool | None = None
+    numbering_only_address_ids: list[int] | None = Field(
+        default=None, min_length=0, max_length=2000
+    )
+    scan_only_new: bool | None = None
 
 
 class RefineSettingsUpdate(BaseModel):

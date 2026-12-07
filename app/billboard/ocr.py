@@ -630,6 +630,43 @@ def merge_numbering_pool(
     return sorted(set(photo_ids) | set(extra))
 
 
+def select_new_photos(photo_ids: list[str]) -> list[str]:
+    """
+    Только фото без успешного результата OCR (без billboard DONE-номера).
+
+    Флаг ``scan_only_new``: повторный прогон не трогает уже прочитанные
+    таблички, а сканирует только «новые» кадры.
+    """
+
+    if not photo_ids:
+        return []
+
+    from app.ingest.database import get_connection
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.photo_id
+                FROM public.photos AS p
+                WHERE p.photo_id = ANY(%s::uuid[])
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM public.photo_regions AS pr
+                      WHERE pr.photo_id = p.photo_id
+                        AND pr.kind = 'billboard'
+                        AND pr.plate_status = 'DONE'
+                        AND pr.plate_number IS NOT NULL
+                  )
+                """,
+                (photo_ids,),
+            )
+            rows = cur.fetchall()
+
+    found = {str(row[0]) for row in rows}
+    return [str(photo_id) for photo_id in photo_ids if str(photo_id) in found]
+
+
 def chunk_device(
     device: str, index: int, gpu_ratio: float = 0.5, total: int | None = None
 ) -> dict:

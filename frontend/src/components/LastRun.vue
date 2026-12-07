@@ -28,7 +28,9 @@ const STAGE_LABELS = {
   INGEST: 'Инспектирование',
   PREVIEW: 'Превью',
   DINO: 'DINO',
+  OCR: 'Нумерация',
   HYBRID: 'HYBRID',
+  ARBITRATION: 'Арбитраж',
   QWEN: 'QWEN',
 }
 

@@ -63,6 +63,7 @@ from app.api.schemas import (
     CollectionCreate,
     CollectionMembersRequest,
     DinoBatchRequest,
+    DinoSettingsUpdate,
     FingerprintAddressRequest,
     FingerprintBatchRequest,
     FingerprintBuildRequest,
@@ -72,6 +73,8 @@ from app.api.schemas import (
     LoginRequest,
     MediaLinkRequest,
     NlSearchRequest,
+    OcrNumberRunRequest,
+    OcrNumberSettingsUpdate,
     PhotoAddressRequest,
     PreviewBackfillRequest,
     QwenJobRequest,
@@ -178,6 +181,22 @@ def health() -> dict:
     return {"status": "ok", "version": "0.1.0"}
 
 
+def _service_address_value(value: object) -> bool:
+    """Служебная строка панели адресов: корзина или её подкорзина."""
+
+    text = str(value or "").strip().lower()
+
+    if not text.startswith("addr:"):
+        return False
+
+    suffix = text.split(":", 1)[1]
+
+    return (
+        suffix == repository.REVIEW_ADDRESS_ID
+        or suffix.split(":", 1)[0] == repository.UNRESOLVED_ADDRESS_ID
+    )
+
+
 @read_router.get("/v1/photos", response_model=None)
 def list_photos(
     limit: int = Query(50, ge=1, le=100),
@@ -255,10 +274,14 @@ def list_photos(
         }
 
         if address:
+            # Служебные корзины («Требуют проверки», «Нераспознанные» и их
+            # подкорзины) не адреса группы: их нельзя выбрасывать, иначе
+            # фильтр исчезает и грид показывает всё подряд.
             address = [
                 str(value).strip()
                 for value in address
                 if str(value).strip() in group_values
+                or _service_address_value(value)
             ]
 
         group_addresses = sorted(group_values) or ["addr:-1"]
@@ -654,6 +677,9 @@ def list_addresses(
         None, pattern="^(screens|small|rostov|roads|cities|unknown)$"
     ),
     collection_id: list[int] | None = Query(None, max_length=50),
+    # Тестовый режим: строка «Нераспознанные» с причинами. Только Администратор.
+    include_unresolved: bool = Query(False),
+    request: Request = None,
 ):
     """
     Адреса левой панели, сведённые к сторонам.
@@ -671,6 +697,19 @@ def list_addresses(
     # `period_count` repeats the count inside the caller's date range.
     # `client` narrows the list in client-priority mode.
     start, end = _date_params(date_from, date_to)
+
+    # «Нераспознанные» — тестовый режим администратора. Без права
+    # settings:write строка не добавляется, даже если флаг передан.
+    if include_unresolved:
+        from app.api import auth as auth_mod
+        from app.api.config import SESSION_COOKIE
+
+        principal = auth_mod.resolve_principal(
+            request.headers.get("authorization") if request else None,
+            request.cookies.get(SESSION_COOKIE) if request else None,
+        )
+        scopes = set((principal or {}).get("scopes") or set())
+        include_unresolved = not auth_mod.auth_enabled() or "*" in scopes or "settings:write" in scopes
 
     # Состав подборок: адреса проверяются по справочнику, клиенты — через
     # фотографии (существующий отбор `clients`), поэтому идут разными путями.
@@ -690,6 +729,7 @@ def list_addresses(
             date_mode,
             tuple(clients or []),
             group,
+            include_unresolved,
         ),
         lambda: repository.list_addresses(
             limit=limit,
@@ -698,6 +738,7 @@ def list_addresses(
             date_mode=date_mode,
             clients=clients,
             group=group,
+            include_unresolved=include_unresolved,
         ),
     ))
 
@@ -705,8 +746,10 @@ def list_addresses(
         items = [
             item
             for item in items
-            # Служебная строка «Требуют проверки» — не адрес, её не сужаем.
+            # Служебные строки «Требуют проверки» и «Нераспознанные» — не
+            # адреса, их не сужаем.
             if item.get("review")
+            or item.get("unresolved")
             or _address_in_values(item, member_addresses)
         ]
 
@@ -717,8 +760,9 @@ def list_addresses(
     order: list[tuple[str, str, str]] = []
 
     for item in items:
-        # «Требуют проверки» — служебная строка, её не сводим.
-        if item.get("review"):
+        # «Требуют проверки» и «Нераспознанные» — служебные строки, их не
+        # сводим к сторонам.
+        if item.get("review") or item.get("unresolved"):
             grouped.append(item)
             continue
 
@@ -940,10 +984,14 @@ def list_photo_dates(
         }
 
         if address:
+            # Служебные корзины («Требуют проверки», «Нераспознанные» и их
+            # подкорзины) не адреса группы: их нельзя выбрасывать, иначе
+            # фильтр исчезает и грид показывает всё подряд.
             address = [
                 str(value).strip()
                 for value in address
                 if str(value).strip() in group_values
+                or _service_address_value(value)
             ]
 
         group_addresses = sorted(group_values) or ["addr:-1"]
@@ -2145,6 +2193,46 @@ def resume_qwen_jobs():
 
 
 @jobs_router.post(
+    "/v1/jobs/ocr-number/stop",
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def stop_ocr_number_jobs():
+    """
+    Остановить OCR-номера: активные задания OCR_NUMBER уходят в CANCELLED.
+
+    Текущий запрос к модели доиграет, но результат не публикуется. Уже сделанные
+    номера остаются на месте (повторный прогон с ``scan_only_new`` не трогает
+    прочитанные таблички).
+    """
+
+    return {"cancelled": jobs_db.cancel_jobs("OCR_NUMBER")}
+
+
+@jobs_router.post(
+    "/v1/jobs/ocr-number/pause",
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def pause_ocr_number_jobs():
+    """
+    Пауза OCR-номера: ждущие задания уходят в PAUSED, текущее фото доигрывает.
+
+    Очередь OCR_NUMBER перестаёт брать новые фото после паузы.
+    """
+
+    return {"paused": jobs_db.pause_jobs("OCR_NUMBER")}
+
+
+@jobs_router.post(
+    "/v1/jobs/ocr-number/resume",
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def resume_ocr_number_jobs():
+    """Продолжить OCR-номера: приостановленные задания возвращаются в очередь."""
+
+    return {"resumed": jobs_db.resume_jobs("OCR_NUMBER")}
+
+
+@jobs_router.post(
     "/v1/jobs/qwen/stuck",
     dependencies=[Depends(require_scope("jobs:write"))],
 )
@@ -2539,6 +2627,10 @@ def get_media_search(job_id: int):
     if job is None or job.get("job_type") != "MEDIA_SEARCH":
         raise HTTPException(status_code=404, detail="media search not found")
 
+    # Без return FastAPI отдаёт `null` (response_model=None), и фронтенд
+    # падает на `job.status` вместо того, чтобы показать результат поиска.
+    return job
+
 
 # ---------------------------------------------------------------------------
 # Избранные фото (служебная фото-подборка пользователя) — источник:
@@ -2629,20 +2721,44 @@ def visual_search_status():
         raise _clip_error(exc) from exc
 
 
+def _visual_validate(
+    top_k: int | None, offset: int = 0, limit: int | None = None
+) -> None:
+    """Проверить страничные параметры выдачи похожих объявлений."""
+
+    maximum = clip_service.top_k_max()
+
+    for name, value in (("top_k", top_k), ("limit", limit)):
+        if value is not None and value > maximum:
+            raise HTTPException(
+                status_code=422, detail=f"{name} must be 1..{maximum}"
+            )
+
+    if offset > maximum:
+        raise HTTPException(
+            status_code=422, detail=f"offset must be 0..{maximum}"
+        )
+
+
 @searches_router.get(
     "/v1/search/visual",
     dependencies=[Depends(require_scope("read"))],
 )
 def visual_search(
-    top_k: int = 24,
+    top_k: int | None = Query(None, ge=1),
     region_id: int | None = None,
     photo_id: str | None = None,
     days: int = Query(0, ge=0, le=3650),
+    offset: int = Query(0, ge=0),
+    limit: int | None = Query(None, ge=1),
 ):
     """Похожие кропы для региона или фото (модель не нужна, ~20 мс).
 
     Ровно один из region_id / photo_id; для фото берётся его первый кроп.
     ``days`` сужает выдачу окном по дате съёмки (taken_at); 0 — всё время.
+    Без ``top_k`` берётся настройка `SCENE_VISUAL_TOP_K` (по умолчанию 200);
+    потолок — `SCENE_VISUAL_MAX_TOP_K` (по умолчанию 10000).
+    ``offset``/``limit`` — страница для ленивой подгрузки по скроллу.
     """
 
     if (region_id is None) == (photo_id is None):
@@ -2650,8 +2766,7 @@ def visual_search(
             status_code=422, detail="specify exactly one of region_id, photo_id"
         )
 
-    if not 1 <= top_k <= 50:
-        raise HTTPException(status_code=422, detail="top_k must be 1..50")
+    _visual_validate(top_k, offset, limit)
 
     if photo_id is not None:
         photo_id = _validate_photo_id(photo_id)
@@ -2659,10 +2774,18 @@ def visual_search(
     try:
         if region_id is not None:
             return clip_service.search_by_region(
-                region_id, top_k=top_k, days=days
+                region_id,
+                top_k=top_k,
+                days=days,
+                offset=offset,
+                limit=limit,
             )
         return clip_service.search_by_photo(
-            photo_id, top_k=top_k, days=days
+            photo_id,
+            top_k=top_k,
+            days=days,
+            offset=offset,
+            limit=limit,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=redact_paths(str(exc))) from exc
@@ -2678,7 +2801,9 @@ def visual_search(
 )
 async def visual_search_upload(
     file: UploadFile = File(...),
-    top_k: int = Form(default=24),
+    top_k: int | None = Form(default=None),
+    offset: int = Form(default=0, ge=0),
+    limit: int | None = Form(default=None, ge=1),
 ):
     """Похожие кропы для загруженного изображения (CLIP-кодирование, CPU).
 
@@ -2686,8 +2811,7 @@ async def visual_search_upload(
     (PIL), ограничен 10 МБ — как в поиске по медиа.
     """
 
-    if not 1 <= top_k <= 50:
-        raise HTTPException(status_code=422, detail="top_k must be 1..50")
+    _visual_validate(top_k, offset, limit)
 
     from PIL import Image
 
@@ -2708,7 +2832,9 @@ async def visual_search_upload(
     buffer.seek(0)
 
     try:
-        result = clip_service.search_by_image(buffer, top_k=top_k)
+        result = clip_service.search_by_image(
+            buffer, top_k=top_k, offset=offset, limit=limit
+        )
     except clip_service.ClipIndexUnavailable as exc:
         raise _clip_error(exc) from exc
     except Exception as exc:  # noqa: BLE001
@@ -3696,6 +3822,242 @@ def update_hybrid_settings(request: HybridSettingsUpdate):
     return hybrid_config.resolve_settings()
 
 
+@read_router.get("/v1/dino/settings", response_model=None)
+def dino_settings():
+    """Устройство DINO: cpu | gpu | both (без CUDA gpu/both работают на CPU)."""
+
+    from app.dino import config as dino_config
+
+    return dino_config.public_settings()
+
+
+@jobs_router.put(
+    "/v1/dino/settings",
+    dependencies=[Depends(require_scope("settings:write"))],
+)
+def update_dino_settings(request: DinoSettingsUpdate):
+    from app.dino import config as dino_config
+
+    try:
+        if request.device is not None:
+            dino_config.set_device(request.device)
+        if request.gpu_ratio is not None:
+            dino_config.set_gpu_ratio(request.gpu_ratio)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return dino_config.public_settings()
+
+
+@read_router.get("/v1/ocr-number/settings", response_model=None)
+def ocr_number_settings():
+    """Настройки этапа OCR номеров (off — пайплайн работает без него)."""
+
+    from app.billboard import ocr_config
+
+    return ocr_config.resolve_settings()
+
+
+@jobs_router.put(
+    "/v1/ocr-number/settings",
+    dependencies=[Depends(require_scope("settings:write"))],
+)
+def update_ocr_number_settings(request: OcrNumberSettingsUpdate):
+    from app.billboard import ocr_config
+
+    try:
+        if request.enabled is not None:
+            ocr_config.set_enabled(request.enabled)
+        if request.mode is not None:
+            ocr_config.set_mode(request.mode)
+        if request.backend is not None:
+            ocr_config.set_backend(request.backend)
+        if request.variants is not None:
+            ocr_config.set_variants(request.variants)
+        if request.workers is not None:
+            ocr_config.set_workers(request.workers)
+        if request.device is not None:
+            ocr_config.set_device(request.device)
+        if request.gpu is not None:
+            ocr_config.set_gpu(request.gpu)
+        if request.gpu_ratio is not None:
+            ocr_config.set_gpu_ratio(request.gpu_ratio)
+        if request.enhance is not None:
+            ocr_config.set_enhance(request.enhance)
+        if request.address_ids is not None:
+            ocr_config.set_address_ids(request.address_ids)
+        if request.numbering_only_enabled is not None:
+            ocr_config.set_numbering_only_enabled(request.numbering_only_enabled)
+        if request.numbering_only_address_ids is not None:
+            ocr_config.set_numbering_only_address_ids(
+                request.numbering_only_address_ids
+            )
+        if request.run_after_sort is not None:
+            ocr_config.set_run_after_sort(request.run_after_sort)
+        if request.scan_only_new is not None:
+            ocr_config.set_scan_only_new(request.scan_only_new)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return ocr_config.resolve_settings()
+
+
+@jobs_router.post(
+    "/v1/ocr-number/run",
+    status_code=202,
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def run_ocr_number(request: OcrNumberRunRequest):
+    """
+    Ручной запуск OCR номеров (после/вместо сортировки; этап не обязателен).
+
+    Пустой запрос без photo_ids и дат обрабатывает billboard-фото по текущим
+    настройкам режима. Этап работает как отдельная очередь-стадия: после Дино,
+    перед Гибридой (включено через `ocr_number_run_after_sort` в прогонах).
+    """
+
+    from app.billboard import ocr as ocr_module
+    from app.billboard import ocr_config
+
+    settings = ocr_config.resolve_settings()
+    mode = str(request.mode or settings.get("mode") or "off")
+
+    if mode not in ocr_config.VALID_MODES:
+        mode = "off"
+
+    address_ids = list(request.address_ids or settings.get("address_ids") or [])
+    numbering_enabled = bool(
+        request.numbering_only_enabled
+        if request.numbering_only_enabled is not None
+        else settings.get("numbering_only_enabled")
+    )
+    numbering_ids = list(
+        request.numbering_only_address_ids
+        if request.numbering_only_address_ids is not None
+        else settings.get("numbering_only_address_ids") or []
+    )
+
+    photo_ids: list[str] = []
+
+    if request.photo_ids:
+        photo_ids = [str(photo_id) for photo_id in request.photo_ids]
+    else:
+        pseudo_run = {
+            "manifest": {
+                "photo_since": str(request.date_from)[:10] if request.date_from else None,
+                "photo_cutoff": str(request.date_to)[:10] if request.date_to else None,
+            }
+        }
+
+        run = pseudo_run if (request.date_from or request.date_to) else None
+
+        photo_ids = ocr_module.select_photo_ids(
+            mode=mode,
+            run=run,
+            address_ids=address_ids,
+        )
+        photo_ids = ocr_module.merge_numbering_pool(
+            photo_ids,
+            run=run,
+            numbering_ids=numbering_ids if numbering_enabled else [],
+        )
+
+    if not photo_ids:
+        return {"photos": 0, "jobs": 0, "mode": mode}
+
+    scan_only_new = bool(
+        request.scan_only_new
+        if request.scan_only_new is not None
+        else ocr_config.resolve_scan_only_new()
+    )
+
+    if scan_only_new:
+        photo_ids = ocr_module.select_new_photos(photo_ids)
+
+    job_ids: list[int] = []
+
+    chunk_size = int(ocr_module.OCR_JOB_CHUNK)
+
+    device = str(
+        request.device
+        or (
+            "gpu"
+            if request.gpu
+            else "cpu"
+            if request.gpu is not None
+            else settings.get("device")
+        )
+        or "cpu"
+    )
+    if device not in {"cpu", "gpu", "both"}:
+        device = "cpu"
+
+    variants = [
+        str(variant)
+        for variant in (request.variants or settings.get("variants") or ["strip", "edges"])
+        if str(variant) in {"strip", "edges", "cv"}
+    ]
+
+    job_payload = {
+        "photo_ids": photo_ids,
+        "mode": mode,
+        "backend": str(request.backend or settings.get("backend") or "qwen"),
+        "variants": variants,
+        "workers": int(
+            request.workers
+            if request.workers is not None
+            else settings.get("workers") or ocr_config.default_workers()
+        ),
+        "device": device,
+        "gpu": device in {"gpu", "both"},
+        "enhance": ocr_config.resolve_enhance(
+            request.enhance if request.enhance is not None else settings.get("enhance")
+        ),
+        "numbering_only_enabled": numbering_enabled,
+        "numbering_only_address_ids": numbering_ids,
+    }
+
+    for index, start in enumerate(range(0, len(photo_ids), chunk_size)):
+        chunk = photo_ids[start : start + chunk_size]
+
+        # `both`: каждый job сам делит фото между GPU-потоком и CPU-пулом
+        # (доля `gpu_ratio`). Так оба устройства реально работают параллельно
+        # даже при одном OCR-воркере очереди.
+        if device == "both":
+            gpu_ratio = ocr_config.resolve_gpu_ratio(
+                request.gpu_ratio
+                if request.gpu_ratio is not None
+                else settings.get("gpu_ratio")
+            )
+            device_payload = {
+                "device": "both",
+                "gpu": True,
+                "gpu_ratio": gpu_ratio,
+            }
+        else:
+            device_payload = {
+                "device": device,
+                "gpu": device == "gpu",
+            }
+
+        job_id = jobs_db.enqueue(
+            "OCR_NUMBER",
+            {
+                **job_payload,
+                "photo_ids": chunk,
+                **device_payload,
+            },
+        )
+        job_ids.append(int(job_id))
+
+    return {
+        "photos": len(photo_ids),
+        "jobs": len(job_ids),
+        "job_ids": job_ids,
+        "mode": mode,
+    }
+
+
 @read_router.get("/v1/qwen/settings", response_model=None)
 def qwen_settings():
     """Active QWEN provider settings (api key masked)."""
@@ -4102,6 +4464,19 @@ def list_address_directory(scope: str | None = Query(None, pattern="^(screens|ot
     return {"items": directory_mod.list_addresses(scope=scope)}
 
 
+@read_router.get("/v1/addresses/rows")
+def list_address_picker_rows():
+    """
+    Лёгкий список активных адресов с номерами для выбора пула.
+
+    Отдаёт и плоский список, и готовые группы верхней панели справочника:
+    экран «Нумерация» выбирает группы целиком или отдельные адреса, не
+    загружая счётчики слепков и историю.
+    """
+
+    return directory_mod.list_address_rows_grouped()
+
+
 @read_router.get("/v1/addresses/directory/grouped")
 def list_address_sides(scope: str | None = Query(None, pattern="^(screens|other)$")):
     """
@@ -4202,6 +4577,7 @@ def create_address(request: AddressCreate):
         return directory_mod.create_address(
             legal_address=request.legal_address,
             simple_address=request.simple_address,
+            number=request.number,
             sort_order=request.sort_order,
             scope=request.scope or "other",
         )
@@ -4222,6 +4598,7 @@ def update_address(address_id: int, request: AddressUpdate):
             address_id,
             legal_address=request.legal_address,
             simple_address=request.simple_address,
+            number=request.number,
             active=request.active,
             sort_order=request.sort_order,
         )
@@ -4823,7 +5200,7 @@ def import_address_directory(
     scope: str = Query("other", pattern="^(screens|other)$"),
 ):
     """
-    Import legal addresses from a spreadsheet (.xlsx, .xlsm, .csv, .tsv).
+    Import legal addresses from a spreadsheet (.xls, .xlsx, .xlsm, .csv, .tsv).
 
     The header row is optional. Existing addresses are matched by the legal name
     and keep their id, so photos and fingerprints mapped to them stay mapped;

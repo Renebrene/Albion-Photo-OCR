@@ -576,6 +576,19 @@ export function resumeQwenJobs() {
   return postJson(`${BASE}/v1/jobs/qwen/resume`, {})
 }
 
+// --- Нумерация (stage OCR_NUMBER): stop / pause / resume -------------------
+export function stopOcrNumberJobs() {
+  return postJson(`${BASE}/v1/jobs/ocr-number/stop`, {})
+}
+
+export function pauseOcrNumberJobs() {
+  return postJson(`${BASE}/v1/jobs/ocr-number/pause`, {})
+}
+
+export function resumeOcrNumberJobs() {
+  return postJson(`${BASE}/v1/jobs/ocr-number/resume`, {})
+}
+
 /** Снять задания, зависшие в RUNNING дольше порога. */
 export function clearStuckQwenJobs(olderThanMinutes = 30) {
   return postJson(
@@ -799,16 +812,22 @@ export function fetchMediaSearchJob(jobId) {
 // Визуальный поиск (CLIP по кропам щитов) — docs/clip_search.txt.
 // По региону модель не нужна (~20 мс); по файлу — CLIP-кодирование на CPU.
 // days — окно по дате съёмки (0 = всё время).
-export function searchVisual(regionId, topK = 24, days = 0) {
-  return getJson(
-    `${BASE}/v1/search/visual?region_id=${regionId}&top_k=${topK}&days=${days}`,
-  )
+// topK=null — сервер берёт настройку SCENE_VISUAL_TOP_K (по умолчанию 200).
+// offset/limit — страница для ленивой подгрузки по скроллу.
+export function searchVisual(regionId, topK = null, days = 0, offset = 0, limit = null) {
+  const params = new URLSearchParams({ region_id: String(regionId), days: String(days) })
+  if (topK !== null && topK !== undefined) params.set('top_k', String(topK))
+  if (offset) params.set('offset', String(offset))
+  if (limit !== null && limit !== undefined) params.set('limit', String(limit))
+  return getJson(`${BASE}/v1/search/visual?${params}`)
 }
 
-export function searchVisualByPhoto(photoId, topK = 24, days = 0) {
-  return getJson(
-    `${BASE}/v1/search/visual?photo_id=${photoId}&top_k=${topK}&days=${days}`,
-  )
+export function searchVisualByPhoto(photoId, topK = null, days = 0, offset = 0, limit = null) {
+  const params = new URLSearchParams({ photo_id: photoId, days: String(days) })
+  if (topK !== null && topK !== undefined) params.set('top_k', String(topK))
+  if (offset) params.set('offset', String(offset))
+  if (limit !== null && limit !== undefined) params.set('limit', String(limit))
+  return getJson(`${BASE}/v1/search/visual?${params}`)
 }
 
 // Избранные фото (служебная фото-подборка пользователя).
@@ -828,10 +847,12 @@ export function searchVisualStatus() {
   return getJson(`${BASE}/v1/search/visual/status`)
 }
 
-export function searchVisualUpload(file, topK = 24) {
+export function searchVisualUpload(file, topK = null, offset = 0, limit = null) {
   const form = new FormData()
   form.append('file', file)
-  form.append('top_k', String(topK))
+  if (topK !== null && topK !== undefined) form.append('top_k', String(topK))
+  if (offset) form.append('offset', String(offset))
+  if (limit !== null && limit !== undefined) form.append('limit', String(limit))
 
   const response = fetch(`${BASE}/v1/search/visual`, {
     method: 'POST',
@@ -1148,6 +1169,31 @@ export function saveHybridSettings(payload) {
   return putJson(`${BASE}/v1/hybrid/settings`, payload)
 }
 
+// --- Нумерация (stage OCR_NUMBER) -------------------------------------------
+// Этап не обязателен: без `enabled` пайплайн работает без номера, Гибрид — без
+// plate-ключа. Режимы: off / all / disputed / addresses.
+
+// Устройство DINO-сортировки: cpu | gpu | both (без CUDA gpu/both → cpu).
+export function fetchDinoSettings() {
+  return getJson(`${BASE}/v1/dino/settings`)
+}
+
+export function saveDinoSettings(payload) {
+  return putJson(`${BASE}/v1/dino/settings`, payload)
+}
+
+export function fetchOcrNumberSettings() {
+  return getJson(`${BASE}/v1/ocr-number/settings`)
+}
+
+export function saveOcrNumberSettings(payload) {
+  return putJson(`${BASE}/v1/ocr-number/settings`, payload)
+}
+
+export function runOcrNumber(payload) {
+  return postJson(`${BASE}/v1/ocr-number/run`, payload)
+}
+
 // `scope` — закладка справочника: «Экраны» (screens) или «Остальное» (other).
 export function fetchAddressDirectory(scope = null) {
   const query = scope ? `?scope=${encodeURIComponent(scope)}` : ''
@@ -1158,6 +1204,12 @@ export function fetchAddressDirectory(scope = null) {
 export function fetchAddressSides(scope = null) {
   const query = scope ? `?scope=${encodeURIComponent(scope)}` : ''
   return getJson(`${BASE}/v1/addresses/directory/grouped${query}`)
+}
+
+// Лёгкий список активных адресов с номерами конструкций и группами верхней
+// панели — для выбора пула на вкладке «Нумерация» (без счётчиков слепков).
+export function fetchAddressPickerRows() {
+  return getJson(`${BASE}/v1/addresses/rows`)
 }
 
 // Ручное исправление юридического адреса одного фото (scope addresses:write).
@@ -1298,6 +1350,9 @@ export function fetchAddresses(options = {}) {
 
   // Группа верхней панели: панель показывает адреса той же закладки, что и грид.
   if (options.group) parts.push(`group=${encodeURIComponent(options.group)}`)
+
+  // Тестовый режим администратора: строка «Нераспознанные» с причинами.
+  if (options.includeUnresolved) parts.push('include_unresolved=true')
 
   // Активные подборки: список грузится в их составе (задание, 28.10.2026).
   for (const id of [].concat(options.collectionIds || []).filter(Boolean)) {

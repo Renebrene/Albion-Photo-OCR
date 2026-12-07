@@ -37,6 +37,7 @@ OCR_NUMBER_ADDRESS_IDS_KEY = "ocr_number_address_ids"
 OCR_NUMBER_RUN_AFTER_SORT_KEY = "ocr_number_run_after_sort"
 OCR_NUMBER_NUMBERING_ONLY_ENABLED_KEY = "ocr_number_numbering_only_enabled"
 OCR_NUMBER_NUMBERING_ONLY_ADDRESS_IDS_KEY = "ocr_number_numbering_only_address_ids"
+OCR_NUMBER_SCAN_ONLY_NEW_KEY = "ocr_number_scan_only_new"
 
 DEFAULT_ENABLED = False
 DEFAULT_MODE = "off"
@@ -54,6 +55,7 @@ DEFAULT_ADDRESS_IDS: list[int] = []
 DEFAULT_RUN_AFTER_SORT = True
 DEFAULT_NUMBERING_ONLY_ENABLED = False
 DEFAULT_NUMBERING_ONLY_ADDRESS_IDS: list[int] = []
+DEFAULT_SCAN_ONLY_NEW = False
 
 VALID_MODES = ("off", "all", "disputed", "addresses")
 VALID_BACKENDS = ("qwen", "paddle", "both")
@@ -270,6 +272,10 @@ def resolve_settings() -> dict:
             _setting(OCR_NUMBER_RUN_AFTER_SORT_KEY, DEFAULT_RUN_AFTER_SORT),
             DEFAULT_RUN_AFTER_SORT,
         ),
+        "scan_only_new": _to_bool(
+            _setting(OCR_NUMBER_SCAN_ONLY_NEW_KEY, DEFAULT_SCAN_ONLY_NEW),
+            DEFAULT_SCAN_ONLY_NEW,
+        ),
         "default_backend": DEFAULT_BACKEND,
         "default_variants": list(DEFAULT_VARIANTS),
         "default_device": DEFAULT_DEVICE,
@@ -368,6 +374,21 @@ def set_run_after_sort(enabled: object) -> bool:
     value = _to_bool(enabled, DEFAULT_RUN_AFTER_SORT)
     settings_store.set_value(OCR_NUMBER_RUN_AFTER_SORT_KEY, value)
     return value
+
+
+def set_scan_only_new(enabled: object) -> bool:
+    value = _to_bool(enabled, DEFAULT_SCAN_ONLY_NEW)
+    settings_store.set_value(OCR_NUMBER_SCAN_ONLY_NEW_KEY, value)
+    return value
+
+
+def resolve_scan_only_new() -> bool:
+    """Сканировать только фото без результата OCR (новые для стадии)."""
+
+    return _to_bool(
+        _setting(OCR_NUMBER_SCAN_ONLY_NEW_KEY, DEFAULT_SCAN_ONLY_NEW),
+        DEFAULT_SCAN_ONLY_NEW,
+    )
 
 
 def resolve_backend_config(
