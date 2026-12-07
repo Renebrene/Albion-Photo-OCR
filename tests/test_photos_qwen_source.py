@@ -38,6 +38,8 @@ def _row(*, source="crop", has_crop=True, extra_similarity=None):
         None,              # runner_up_score
         source,            # qwen_source
         has_crop,          # has_billboard_crop
+        None,              # plate_number
+        None,              # plate_address_name
     )
 
     if extra_similarity is not None:

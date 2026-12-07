@@ -57,6 +57,7 @@ from app.api.schemas import (
     AddressCreate,
     AddressFingerprintsRequest,
     AddressUpdate,
+    ArbitrationRunRequest,
     ArchiveRequest,
     AutomationUpdate,
     ClientAliasRequest,
@@ -5456,3 +5457,47 @@ def toggle_pca(request: dict):
         raise HTTPException(status_code=422, detail="ожидается поле active: bool")
 
     return pca_mod.set_active(flag)
+
+
+# ---------------------------------------------------------------------------
+# Этап «Арбитраж»: финальный вердикт по номеру + Гибрид + серии
+# ---------------------------------------------------------------------------
+
+
+@jobs_router.post(
+    "/v1/arbitration/run",
+    response_model=None,
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def run_arbitration(request: ArbitrationRunRequest | None = None):
+    """
+    Арбитраж по готовому HYBRID-прогону: финальный вердикт по номеру таблички,
+    Гибриду и сериям. Без `hybrid_run_id` берётся последний завершённый прогон.
+    """
+
+    from app.hybrid import arbitration as arbitration_module
+
+    hybrid_run_id = request.hybrid_run_id if request is not None else None
+
+    if hybrid_run_id is None:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT hybrid_run_id
+                    FROM public.hybrid_runs
+                    WHERE status = DONE
+                    ORDER BY hybrid_run_id DESC
+                    LIMIT 1
+                    """
+                )
+                row = cur.fetchone()
+
+        if row is None:
+            raise HTTPException(status_code=422, detail="нет завершённых HYBRID-прогонов")
+
+        hybrid_run_id = int(row[0])
+
+    summary = arbitration_module.arbitrate_run(int(hybrid_run_id))
+
+    return {"hybrid_run_id": int(hybrid_run_id), **summary}

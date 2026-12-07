@@ -279,7 +279,7 @@ def plate_series_corrections(
                 # Нормализация шума: применяем только когда misread явно выбивается
                 # (одиночка) или очень редкий относительно победителя.
                 current_votes = counts.get(str(current), 0)
-                if current_votes >= 2 and current_votes * 3 >= winner_count:
+                if current_votes >= 2 and current_votes * 3 >= votes:
                     continue
             corrections[str(item.photo_id)] = winner
 

@@ -62,6 +62,10 @@ class PhotoSummary(BaseModel):
     runner_up_address: str | None = None
     runner_up_score: float | None = None
 
+    # Номер таблички «Разр. № …» (OCR); какому адресу он принадлежит.
+    plate_number: str | None = None
+    plate_address_name: str | None = None
+
     # QWEN icon in the grid: status plus whether a description actually exists
     # (a failed re-run keeps the previous description row).
     qwen_status: str | None = None
@@ -760,3 +764,9 @@ class JobSummary(BaseModel):
 class JobPage(BaseModel):
     items: list[JobSummary]
     next_cursor: int | None = None
+
+
+class ArbitrationRunRequest(BaseModel):
+    """Запуск этапа «Арбитраж» по завершённому HYBRID-прогону."""
+
+    hybrid_run_id: int | None = Field(default=None, ge=1)

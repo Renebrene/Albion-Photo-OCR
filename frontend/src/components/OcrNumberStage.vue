@@ -278,8 +278,8 @@ const backendOptions = computed(() => [
 
 const deviceOptions = computed(() => [
   { label: 'CPU', value: 'cpu' },
-  { label: 'GPU (если доступен)', value: 'gpu' },
-  { label: 'CPU + GPU', value: 'both' },
+  // Нумерация — чисто GPU-процесс; CPU+GPU-разделение исключено.
+  { label: 'GPU (чисто GPU-процесс)', value: 'gpu' },
 ])
 
 const groupOptions = computed(() =>

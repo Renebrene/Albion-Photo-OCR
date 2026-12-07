@@ -1548,3 +1548,8 @@ export function runIngest(path = null, period = {}) {
     ...periodBody(period.dateFrom, period.dateTo, period.dateMode),
   })
 }
+
+/** Этап «Арбитраж»: финальный вердикт по HYBRID + номеру + сериям. */
+export function runArbitration(payload = {}) {
+  return postJson(`${BASE}/v1/arbitration/run`, payload)
+}

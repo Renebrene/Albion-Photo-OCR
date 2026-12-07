@@ -50,6 +50,153 @@ def _candidate_scores(item: HybridWorkItem) -> dict[str, float]:
     return scores
 
 
+def series_diagnostic(
+    items: list[HybridWorkItem],
+    finals: dict[str, str | None],
+) -> dict[str, dict[str, Any]]:
+    """
+    Попутные проверки по сериям для арбитража.
+
+    Сначала порядок смотрим так: **номер таблички + соседи** — если номер,
+    адреса соседних кадров укладываются в устойчивую серию без сбоев, это плюс.
+    Отдельно проверяем результаты Гибрида — серию адресов: она должна совпадать
+    с консенсусом серии.
+
+    Возвращает per-photo:
+
+    * ``series_fp`` — победитель консенсуса серии (или None);
+    * ``hybrid_series_match`` — verdict Гибрида совпадает с консенсусом;
+    * ``series_clean`` — в серии нет расходящихся вердиктов;
+    * ``plate_series_fit`` — номер + соседи в устойчивой серии, без сбоев;
+    * ``plate_series_checked`` — для фото есть устойчивая платовая серия;
+    * ``plate_series_conflict`` — прочитанный номер противоречит устойчивой
+      серии соседей;
+    * ``plate_series_number`` — мажоритарный номер в серии.
+    """
+
+    from collections import Counter
+    from dataclasses import replace
+
+    from app.hybrid import series as series_mod
+
+    empty: dict[str, Any] = {
+        "series_fp": None,
+        "hybrid_series_match": None,
+        "series_clean": None,
+        "plate_series_fit": None,
+        "plate_series_checked": None,
+        "plate_series_conflict": None,
+        "plate_series_number": None,
+    }
+
+    diagnostic: dict[str, dict[str, Any]] = {
+        str(item.photo_id): dict(empty) for item in items
+    }
+
+    enriched = [
+        replace(
+            item,
+            previous_final_id=(
+                finals.get(str(item.photo_id))
+                if finals.get(str(item.photo_id)) is not None
+                else item.previous_final_id
+            ),
+        )
+        for item in items
+    ]
+
+    usable = [
+        item
+        for item in enriched
+        if series_mod._as_datetime(getattr(item, "taken_at", None))
+        and getattr(item, "source_dir", None)
+    ]
+
+    if not usable:
+        return diagnostic
+
+    min_group = series_mod.DEFAULT_MIN_GROUP
+    share = series_mod.DEFAULT_SHARE
+    gap_seconds = series_mod.DEFAULT_GAP_SECONDS
+
+    # --- Серия адресов по Гибриду: консенсус и «без сбоев» --------------------
+    for group in series_mod._group(usable, series_mod._series_key, gap_seconds=gap_seconds):
+        voters = [
+            vote
+            for item in group
+            if (vote := series_mod._vote(item, "previous_final_id")) is not None
+        ]
+
+        counts = Counter(voters)
+
+        winner = series_mod._winner(
+            group, min_group=min_group, share=share, attr="previous_final_id"
+        )
+
+        series_clean = bool(winner) and len(counts) == 1
+
+        for item in group:
+            photo_id = str(item.photo_id)
+            current = series_mod._vote(item, "previous_final_id")
+
+            diagnostic[photo_id].update(
+                {
+                    "series_fp": winner,
+                    "hybrid_series_match": (current == winner) if winner else None,
+                    "series_clean": series_clean,
+                }
+            )
+
+    # --- Номер таблички + соседи: устойчивая серия без сбоев -------------------
+    for group in series_mod._group(usable, series_mod._folder_key, gap_seconds=gap_seconds):
+        numbers = [
+            str(item.plate_number)
+            for item in group
+            if getattr(item, "plate_number", None)
+            and len(getattr(item, "plate_address_ids", ()) or ()) == 1
+        ]
+
+        checked = len(numbers) >= min_group
+        stable = False
+        winner_number = None
+
+        if checked:
+            winner_number, votes = Counter(numbers).most_common(1)[0]
+            stable = votes / len(numbers) >= share
+
+        plate_series_checked = bool(checked and stable and winner_number)
+
+        for item in group:
+            photo_id = str(item.photo_id)
+            has_plate = bool(getattr(item, "plate_number", None))
+            current_number = str(item.plate_number) if has_plate else None
+            known_owner = len(getattr(item, "plate_address_ids", ()) or ()) == 1
+
+            if not plate_series_checked or not winner_number:
+                plate_fit = None
+                plate_conflict = None
+            elif current_number == winner_number:
+                plate_fit = True
+                plate_conflict = False
+            elif has_plate and known_owner:
+                plate_fit = False
+                plate_conflict = True
+            else:
+                plate_fit = False
+                plate_conflict = False
+
+            diagnostic[photo_id].update(
+                {
+                    "plate_series_fit": plate_fit,
+                    "plate_series_checked": plate_series_checked,
+                    "plate_series_conflict": plate_conflict,
+                    "plate_series_number": winner_number if plate_series_checked else None,
+                }
+            )
+
+    return diagnostic
+
+
 def arbitrate_final(
     item: HybridWorkItem,
     hybrid_final_id: str | None,
@@ -139,10 +286,23 @@ def arbitrate_run(hybrid_run_id: int) -> dict[str, Any]:
                 for row in cur.fetchall()
             }
 
-            verdicts = [
-                arbitrate_final(item, finals.get(str(item.photo_id)))
-                for item in items
-            ]
+            series_diag = series_diagnostic(items, finals)
+
+            verdicts = []
+            for item in items:
+                photo_id = str(item.photo_id)
+                verdict = arbitrate_final(item, finals.get(photo_id))
+
+                verdict.update(series_diag.get(photo_id) or {})
+
+                series_fp = verdict.get("series_fp")
+                verdict["series_match"] = (
+                    verdict.get("final_fingerprint_id") == series_fp
+                    if series_fp
+                    else None
+                )
+
+                verdicts.append(verdict)
 
             changed = 0
             for verdict in verdicts:
@@ -168,8 +328,24 @@ def arbitrate_run(hybrid_run_id: int) -> dict[str, Any]:
         source = str(verdict.get("source") or FINAL_SOURCE_NONE)
         sources[source] = sources.get(source, 0) + 1
 
+    def _count(flag: str, value: bool) -> int:
+        return sum(1 for verdict in verdicts if verdict.get(flag) is value)
+
+    def _checked(flag: str) -> int:
+        return sum(1 for verdict in verdicts if verdict.get(flag))
+
     return {
         "decided": len(verdicts),
         "changed": int(changed),
         "sources": sources,
+        # Серийные проверки: номер + соседи; серия адресов Гибрида vs серия.
+        "series_checked": _checked("series_fp"),
+        "series_match": _count("series_match", True),
+        "series_conflicts": _count("series_match", False),
+        "hybrid_series_match": _count("hybrid_series_match", True),
+        "hybrid_series_conflicts": _count("hybrid_series_match", False),
+        "series_clean": _count("series_clean", True),
+        "plate_series_fit": _count("plate_series_fit", True),
+        "plate_series_checked": _checked("plate_series_checked"),
+        "plate_series_conflicts": _count("plate_series_conflict", True),
     }

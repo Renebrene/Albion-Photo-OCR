@@ -4,6 +4,8 @@ import { computed, ref } from 'vue'
 import { useSessionStore } from '../stores/session'
 import Processing from './Processing.vue'
 import RefineStage from '../components/RefineStage.vue'
+import OcrNumberStage from '../components/OcrNumberStage.vue'
+import ArbitrationStage from '../components/ArbitrationStage.vue'
 import Settings from './Settings.vue'
 import BaseSettings from '../components/BaseSettings.vue'
 import UsersAdmin from '../components/UsersAdmin.vue'
@@ -53,6 +55,8 @@ const canEditClients = computed(() =>
       <span class="tab-sep" />
       <q-tab name="ingest" icon="folder_open" label="Инспектор" />
       <q-tab name="processing" icon="play_circle" label="Сортировка" />
+      <q-tab name="ocr_number" icon="qr_code" label="Нумерация" />
+      <q-tab name="arbitration" icon="gavel" label="Арбитраж" />
       <q-tab name="recognition_quality" icon="query_stats" label="Качество" />
       <q-tab name="qwen" icon="auto_awesome" label="Описание" />
       <q-tab name="refine" icon="tune" label="Уточнение" />
@@ -76,6 +80,14 @@ const canEditClients = computed(() =>
     <q-tab-panels v-model="tab" animated>
       <q-tab-panel name="processing">
         <Processing />
+      </q-tab-panel>
+
+      <q-tab-panel name="ocr_number">
+        <OcrNumberStage />
+      </q-tab-panel>
+
+      <q-tab-panel name="arbitration">
+        <ArbitrationStage />
       </q-tab-panel>
 
       <q-tab-panel name="last_run">

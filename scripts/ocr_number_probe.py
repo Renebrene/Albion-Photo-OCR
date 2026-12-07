@@ -362,10 +362,19 @@ def _parse_paddle_result(result, *, det: bool) -> list[dict]:
 class QwenBackend:
     name = "qwen"
 
-    def __init__(self, model: str, url: str, timeout: float) -> None:
+    def __init__(
+        self,
+        model: str,
+        url: str,
+        timeout: float,
+        num_gpu: int | None = None,
+    ) -> None:
         self.model = model
         self.url = url.rstrip("/")
         self.timeout = timeout
+        # num_gpu=0 → инференс на CPU; num_gpu=-1 → весь граф на GPU;
+        # None — устройство выбирает сам сервер Ollama.
+        self.num_gpu = num_gpu
 
     def read(self, image: Image.Image, *, det: bool = True) -> list[dict]:
         # Upscale small plates: the model loses digits below ~40 px height.
@@ -399,7 +408,15 @@ class QwenBackend:
                 "format": "json",
                 "think": False,
                 "keep_alive": "5m",
-                "options": {"temperature": 0, "num_predict": 60},
+                "options": {
+                    "temperature": 0,
+                    "num_predict": 60,
+                    **(
+                        {"num_gpu": int(self.num_gpu)}
+                        if self.num_gpu is not None
+                        else {}
+                    ),
+                },
             }
         ).encode("utf-8")
 

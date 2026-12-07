@@ -57,6 +57,17 @@ def unresolved_low_confidence() -> float:
     )
 
 
+def _unresolved_min_margin() -> float:
+    """Минимальный разрыв top-1/top-2 для «Нераспознанных» (0 — выключено)."""
+
+    from app.hybrid import config as hybrid_config
+
+    try:
+        return float(hybrid_config.min_margin())
+    except Exception:  # noqa: BLE001 - без базы остаётся умолчание
+        return 0.015
+
+
 def unresolved_very_low_confidence() -> float:
     return _threshold_from_env(
         "SCENE_UNRESOLVED_VERY_LOW_CONFIDENCE", UNRESOLVED_VERY_LOW_CONFIDENCE
@@ -596,9 +607,25 @@ _PHOTO_BASE = """
         """ + _latest_confidence_sql("p") + """ AS confidence,
         """ + _latest_margin_sql("p") + """ AS margin,
         """ + _runner_up_sql("p", "COALESCE(ad.simple_address, ad.legal_address)") + """ AS runner_up_address,
-        """ + _runner_up_sql("p", "c.score") + """ AS runner_up_score
+        """ + _runner_up_sql("p", "c.score") + """ AS runner_up_score,
+        -- Номер таблички «Разр. № …» (OCR): один лучший DONE-номер на фото.
+        pp.plate_number AS plate_number,
+        -- Какому адресу номер принадлежит по справочнику: короткое имя
+        -- (simple_address, иначе legal_address); несколько владельцев — через
+        -- запятую. NULL — номера нет или он не закреплён за адресом.
+        (
+            SELECT string_agg(
+                DISTINCT COALESCE(ad.simple_address, ad.legal_address),
+                ', ' ORDER BY COALESCE(ad.simple_address, ad.legal_address)
+            )
+            FROM public.address_directory AS ad
+            WHERE ad.active
+              AND pp.plate_number IS NOT NULL
+              AND btrim(COALESCE(ad.number, '')) = pp.plate_number
+        ) AS plate_address_name
     FROM public.photos AS p
     LEFT JOIN public.photo_qwen AS q ON q.photo_id = p.photo_id
+    LEFT JOIN public.photo_plate AS pp ON pp.photo_id = p.photo_id
     WHERE """ + _PREVIEW_READY_SQL + """
 """
 
@@ -645,7 +672,7 @@ _PHOTO_SELECT = (
     "address, client, brand, category, created_at, taken_at, size_bytes, source_path, "
     "legal_address, simple_address, qwen_status, qwen_described, confidence, "
     "suggested_fingerprint, suggested_address, margin, runner_up_address, runner_up_score, "
-    "qwen_source, has_billboard_crop "
+    "qwen_source, has_billboard_crop, plate_number, plate_address_name "
     "FROM (" + _PHOTO_DERIVED + ") AS t"
 )
 
@@ -757,11 +784,14 @@ def _photo_row(row) -> PhotoSummary:
         qwen_source=row[23],
         # Кроп щита есть — «Похожие» работает; нет — кнопка погашена.
         has_billboard_crop=bool(row[24]),
+        # Номер таблички «Разр. № …» (OCR); какому адресу он принадлежит.
+        plate_number=(str(row[25]) if len(row) > 25 and row[25] else None),
+        plate_address_name=(str(row[26]) if len(row) > 26 and row[26] else None),
         # Дополнительный столбец есть только у временной сортировки по
         # сходству с выбранным слепком; в остальных запросах его нет.
         similarity=(
-            float(row[25])
-            if len(row) > 25 and row[25] is not None
+            float(row[27])
+            if len(row) > 27 and row[27] is not None
             else None
         ),
     )
@@ -927,17 +957,38 @@ def _unresolved_filter_sql(address_ref: str, reason: str | None = None) -> str:
     )
     reason_part = f" AND ({reason_sql[reason]})" if reason else ""
 
+    confidence_sql = (
+        "(SELECT c.score FROM public.hybrid_results AS h"
+        " LEFT JOIN public.dino_candidates AS c"
+        "        ON c.run_id = h.dino_run_id AND c.rank = 1"
+        " WHERE h.photo_id = t.photo_id AND h.status = 'DONE'"
+        " ORDER BY h.finished_at DESC NULLS LAST, h.hybrid_run_id DESC"
+        " LIMIT 1)"
+    )
+    margin_sql = (
+        "(SELECT h.hybrid_margin FROM public.hybrid_results AS h"
+        " WHERE h.photo_id = t.photo_id AND h.status = 'DONE'"
+        " ORDER BY h.finished_at DESC NULLS LAST, h.hybrid_run_id DESC"
+        " LIMIT 1)"
+    )
+
+    # «Нет вероятного кандидата, изкая уверенность, малый разрыв между
+    # кандидатами» → «Нераспознанное» (если номер таблички не подтверждает
+    # адрес, см. `base`). Достаточно любого признака.
+    weakness = (
+        "("
+        + _latest_hybrid_final_sql("t") + " IS NULL"
+        + " OR COALESCE(" + confidence_sql + ", 0) < %s"
+        + " OR COALESCE(" + margin_sql + ", 0) < %s"
+        + ")"
+    )
+
     return (
         "("
         + _has_done_verdict_sql("t")
-        + " AND COALESCE(("
-        "  SELECT c.score FROM public.hybrid_results AS h"
-        "  LEFT JOIN public.dino_candidates AS c"
-        "         ON c.run_id = h.dino_run_id AND c.rank = 1"
-        "  WHERE h.photo_id = t.photo_id AND h.status = 'DONE'"
-        "  ORDER BY h.finished_at DESC NULLS LAST, h.hybrid_run_id DESC"
-        "  LIMIT 1), 0) < %s"
-        " AND "
+        + " AND "
+        + weakness
+        + " AND "
         + base
         + reason_part
         + ")"
@@ -1136,6 +1187,7 @@ def _photo_where(
                         _unresolved_filter_sql(address_ref, reason=reason)
                     )
                     address_params.append(unresolved_low_confidence())
+                    address_params.append(_unresolved_min_margin())
                     continue
 
                 if suffix.lower() == REVIEW_ADDRESS_ID:

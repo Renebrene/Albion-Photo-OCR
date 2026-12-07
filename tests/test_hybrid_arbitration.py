@@ -116,3 +116,89 @@ def test_unknown_plate_owner_falls_back_to_hybrid():
     assert verdict["source"] == "hybrid"
     assert verdict["final_fingerprint_id"] == "a"
     assert verdict["changed"] is False
+
+
+# ---------------------------------------------------------------------------
+# Серийные проверки арбитража (номер + соседи; серия адресов Гибрида)
+# ---------------------------------------------------------------------------
+
+from datetime import datetime, timedelta  # noqa: E402
+
+from dataclasses import replace  # noqa: E402
+
+from app.hybrid.arbitration import series_diagnostic  # noqa: E402
+
+
+def _series_item(
+    photo_id: str,
+    offset_seconds: int,
+    *,
+    plate_number: str | None = None,
+    plate_addresses: tuple[int, ...] = (),
+    source_dir: str = "/shots/series",
+) -> HybridWorkItem:
+    item = _item(
+        photo_id=photo_id,
+        plate_number=plate_number,
+        plate_addresses=plate_addresses,
+    )
+    return replace(
+        item,
+        taken_at=datetime(2026, 12, 4, 14, 0, 0) + timedelta(seconds=offset_seconds),
+        source_dir=source_dir,
+        previous_final_id=None,
+        series_fp=None,
+        plate_address_fingerprints=(),
+    )
+
+
+def test_series_diagnostic_clean_series_and_plate_fit():
+    items = [
+        _series_item("PH_1", 0, plate_number="6440", plate_addresses=(225,)),
+        _series_item("PH_2", 1, plate_number="6440", plate_addresses=(225,)),
+        _series_item("PH_3", 2, plate_number="6440", plate_addresses=(225,)),
+        _series_item("PH_4", 3, plate_number="6440", plate_addresses=(225,)),
+    ]
+    finals = {item.photo_id: "34_v33" for item in items}
+
+    diagnostic = series_diagnostic(items, finals)
+
+    for photo_id in finals:
+        verdict = diagnostic[photo_id]
+        assert verdict["series_fp"] == "34_v33"
+        assert verdict["hybrid_series_match"] is True
+        assert verdict["series_clean"] is True
+        assert verdict["plate_series_fit"] is True
+        assert verdict["plate_series_checked"] is True
+        assert verdict["plate_series_conflict"] is False
+        assert verdict["plate_series_number"] == "6440"
+
+
+def test_series_diagnostic_detects_hybrid_outlier():
+    items = [_series_item(f"PH_{n}", n) for n in range(4)]
+    finals = {"PH_0": "34_v33", "PH_1": "34_v33", "PH_2": "34_v33", "PH_3": "95_v33"}
+
+    diagnostic = series_diagnostic(items, finals)
+
+    assert diagnostic["PH_3"]["hybrid_series_match"] is False
+    assert diagnostic["PH_3"]["series_clean"] is False
+    assert diagnostic["PH_3"]["series_fp"] == "34_v33"
+    assert diagnostic["PH_0"]["hybrid_series_match"] is True
+    assert diagnostic["PH_3"]["series_clean"] is False
+
+
+def test_series_diagnostic_detects_plate_conflict_in_stable_series():
+    items = [
+        _series_item("PH_1", 0, plate_number="6440", plate_addresses=(225,)),
+        _series_item("PH_2", 1, plate_number="6440", plate_addresses=(225,)),
+        _series_item("PH_3", 2, plate_number="6440", plate_addresses=(225,)),
+        _series_item("PH_4", 3, plate_number="9999", plate_addresses=(147,)),
+    ]
+    finals = {item.photo_id: "34_v33" for item in items}
+
+    diagnostic = series_diagnostic(items, finals)
+
+    assert diagnostic["PH_4"]["plate_series_fit"] is False
+    assert diagnostic["PH_4"]["plate_series_conflict"] is True
+    assert diagnostic["PH_1"]["plate_series_fit"] is True
+    assert diagnostic["PH_1"]["plate_series_conflict"] is False

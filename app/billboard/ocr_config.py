@@ -59,7 +59,7 @@ DEFAULT_SCAN_ONLY_NEW = False
 
 VALID_MODES = ("off", "all", "disputed", "addresses")
 VALID_BACKENDS = ("qwen", "paddle", "both")
-VALID_DEVICES = ("cpu", "gpu", "both")
+VALID_DEVICES = ("cpu", "gpu")
 
 
 def default_workers() -> int:
@@ -132,7 +132,10 @@ def _to_list(value: object) -> list[str]:
 
 def resolve_device() -> str:
     """
-    Устройство OCR: ``cpu`` | ``gpu`` | ``both``.
+    Устройство OCR: ``cpu`` | ``gpu``.
+
+    Нумерация табличек — чисто GPU-процесс: разделение CPU + GPU (``both``)
+    исключено; устаревшее значение ``both`` нормализуется в ``gpu``.
 
     Совместимость: старый ключ ``ocr_number_gpu`` (bool) продолжает работать,
     пока устройство не задано явно. Без CUDA/драйвера выбор GPU не ломает
@@ -143,6 +146,8 @@ def resolve_device() -> str:
 
     if explicit is not None:
         value = str(explicit).strip().lower()
+        if value == "both":
+            return "gpu"
         return value if value in VALID_DEVICES else DEFAULT_DEVICE
 
     legacy_gpu = _raw_setting(OCR_NUMBER_GPU_KEY)
@@ -337,6 +342,9 @@ def set_gpu(gpu: object) -> bool:
 
 def set_device(device: object) -> str:
     value = str(device or DEFAULT_DEVICE).strip().lower()
+    # Чисто GPU-процесс: CPU+GPU-разделение (both) исключено.
+    if value == "both":
+        value = "gpu"
     if value not in VALID_DEVICES:
         raise ValueError(f"device must be one of: {', '.join(VALID_DEVICES)}")
     settings_store.set_value(OCR_NUMBER_DEVICE_KEY, value)

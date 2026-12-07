@@ -6,6 +6,11 @@ from types import SimpleNamespace
 
 from app.billboard import ocr, ocr_config
 
+try:
+    from PIL import Image
+except Exception:  # pragma: no cover
+    Image = None  # type: ignore[assignment]
+
 
 def _settings(**overrides) -> dict:
     settings = {
@@ -155,7 +160,8 @@ def test_explicit_device_wins_over_legacy_gpu(monkeypatch):
 
     monkeypatch.setattr(ocr_config, "_raw_setting", lambda key: values.get(key))
 
-    assert ocr_config.resolve_device() == "both"
+    # Чисто GPU-процесс: устаревшее `both` (CPU+GPU) нормализуется в `gpu`.
+    assert ocr_config.resolve_device() == "gpu"
 
 
 def test_chunk_device_alternates_cpu_and_gpu():
@@ -193,10 +199,8 @@ def test_merge_numbering_pool_is_noop_without_ids():
     assert ocr.merge_numbering_pool(["PH_A"], numbering_ids=[]) == ["PH_A"]
 
 
-def test_run_dual_device_splits_by_gpu_ratio(monkeypatch):
-    """`both` реально делит фото: 75% GPU-потоку, 25% CPU-пулу, параллельно."""
-
-    import concurrent.futures as cf
+def test_run_device_both_normalizes_to_pure_gpu(monkeypatch):
+    """CPU+GPU-разделение исключено: `both` → чисто GPU (device=gpu)."""
 
     monkeypatch.setattr(
         ocr_config,
@@ -212,29 +216,18 @@ def test_run_dual_device_splits_by_gpu_ratio(monkeypatch):
 
     def fake_pool(photo_id, **kwargs):
         calls["cpu"].append(photo_id)
-        assert kwargs["gpu"] is False
         return {"photo_id": photo_id, "status": "DONE", "regions": []}
-
-    class SyncExecutor:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def submit(self, fn, *args, **kwargs):
-            future = cf.Future()
-            future.set_result(fn(*args, **kwargs))
-            return future
 
     monkeypatch.setattr(ocr, "_process_photo_single", fake_single)
     monkeypatch.setattr(ocr, "_process_photo_pool", fake_pool)
-    monkeypatch.setattr(ocr, "_backend_list", lambda *a, **k: ["gpu-backend"])
-    monkeypatch.setattr(cf, "ProcessPoolExecutor", SyncExecutor)
-    monkeypatch.setattr(cf, "ThreadPoolExecutor", SyncExecutor)
+
+    captured = {}
+
+    def fake_backends(backend, *, gpu, workers, model=None):
+        captured["gpu"] = gpu
+        return ["gpu-backend"]
+
+    monkeypatch.setattr(ocr, "_backend_list", fake_backends)
 
     photo_ids = [f"PH_{index:02d}" for index in range(8)]
     result = ocr.run(
@@ -249,14 +242,15 @@ def test_run_dual_device_splits_by_gpu_ratio(monkeypatch):
         }
     )
 
-    assert len(calls["gpu"]) == 6  # 75% из 8
-    assert len(calls["cpu"]) == 2
-    assert set(calls["gpu"]) | set(calls["cpu"]) == set(photo_ids)
+    assert len(calls["gpu"]) == 8  # все фото — по GPU-потоку
+    assert calls["cpu"] == []  # CPU-пул не запускается
+    assert set(calls["gpu"]) == set(photo_ids)
+    assert captured["gpu"] is True
     assert result["processed"] == 8
 
 
-def test_run_dual_device_ratio_edges_fall_back_to_single_device(monkeypatch):
-    """0 и 1 — это чистый CPU/GPU, без пустого второго исполнителя."""
+def test_run_device_both_ratio_is_ignored_always_gpu(monkeypatch):
+    """Доля GPU при `both` не нужна: всё идёт через GPU."""
 
     monkeypatch.setattr(
         ocr_config,
@@ -275,7 +269,7 @@ def test_run_dual_device_ratio_edges_fall_back_to_single_device(monkeypatch):
         ),
     )
 
-    for ratio, expected_gpu in ((0.0, False), (1.0, True)):
+    for ratio in (0.0, 1.0, 0.75):
         calls.clear()
         ocr.run(
             {
@@ -288,7 +282,7 @@ def test_run_dual_device_ratio_edges_fall_back_to_single_device(monkeypatch):
                 "variants": ["strip"],
             }
         )
-        assert [gpu for _, gpu in calls] == [expected_gpu, expected_gpu]
+        assert [gpu for _, gpu in calls] == [True, True]
 
 
 def test_payload_model_wins_over_env(monkeypatch):
@@ -364,3 +358,92 @@ def test_ocr_args_expose_dump_crops_for_the_cv_variant():
     args = ocr._ocr_args(2400, 0.42, 5)
 
     assert args.dump_crops is False
+
+
+def test_select_new_photos_uses_text_ids_and_filters_read(monkeypatch):
+    recorded = []
+
+    class _Cursor:
+        def execute(self, sql, params=None):
+            recorded.append((" ".join(str(sql).split()), params))
+
+        def fetchall(self):
+            return [("PH_1",)]
+
+    class _CursorCM:
+        def __enter__(self):
+            return _Cursor()
+
+        def __exit__(self, *args):
+            return False
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _CursorCM()
+
+    import app.ingest.database as db
+
+    monkeypatch.setattr(db, "get_connection", lambda: _Conn())
+
+    out = ocr.select_new_photos(["PH_1", "PH_2"])
+
+    assert out == ["PH_1"]
+    sql, params = recorded[0]
+    assert "ANY(%s::text[])" in sql
+    assert "ANY(%s::uuid[])" not in sql
+    assert "plate_status = 'DONE'" in sql
+    assert "plate_number IS NOT NULL" in sql
+    assert params == (["PH_1", "PH_2"],)
+
+
+def test_qwen_backend_sends_num_gpu(monkeypatch):
+    import io
+    import json
+
+    import scripts.ocr_number_probe as probe
+
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return io.BytesIO(
+            json.dumps({"message": {"content": "{}"}}).encode("utf-8")
+        )
+
+    monkeypatch.setattr(probe.urllib.request, "urlopen", fake_urlopen)
+
+    backend = probe.QwenBackend("m", "http://x", 1.0, num_gpu=0)
+    backend.read(Image.new("RGB", (16, 16)))
+
+    options = captured["body"]["options"]
+    assert options["num_gpu"] == 0
+    assert options["temperature"] == 0
+    assert options["num_predict"] == 60
+
+
+def test_qwen_backend_omits_num_gpu_when_none(monkeypatch):
+    import io
+    import json
+
+    import scripts.ocr_number_probe as probe
+
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return io.BytesIO(
+            json.dumps({"message": {"content": "{}"}}).encode("utf-8")
+        )
+
+    monkeypatch.setattr(probe.urllib.request, "urlopen", fake_urlopen)
+
+    backend = probe.QwenBackend("m", "http://x", 1.0)
+    backend.read(Image.new("RGB", (16, 16)))
+
+    assert "num_gpu" not in captured["body"]["options"]

@@ -120,6 +120,12 @@ def _backend_list(
                 model=str(config["qwen"]["model"]),
                 url=str(config["qwen"]["url"]),
                 timeout=float(os.getenv("OCR_NUMBER_QWEN_TIMEOUT") or "120"),
+                # `device=cpu` → Ollama CPU-инференс; `device=gpu` →
+                # весь граф на GPU (чисто GPU-процесс; CPU+GPU-разделение
+                # `both` исключено). Флаг пробрасываем в per-request
+                # `options.num_gpu`, чтобы CPU/GPU реально
+                # использовались, а не решались только сервером Ollama.
+                num_gpu=-1 if bool(config["qwen"].get("gpu")) else 0,
             )
         )
 
@@ -355,6 +361,37 @@ def process_photo(
                     edge_fraction=edge_fraction,
                     max_candidates=max_candidates,
                 )
+
+                # Запасной проход по ВСЕМУ щиту. Обычно номер живёт под
+                # билбордом, но он может быть напечатан внутри щита, у краёв,
+                # а не под ним. Если полоса под щитом ничего не дала, читаем
+                # полный billboard-кроп теми же вариантами; никакие номера из
+                # первого прохода при этом не затираются (попадаем сюда только
+                # когда номера нет).
+                if not any(row.get("number") for row in results):
+                    billboard_image = source_image.crop(
+                        (
+                            int(region["bbox_x"]),
+                            int(region["bbox_y"]),
+                            int(region["bbox_x"]) + int(region["bbox_w"]),
+                            int(region["bbox_y"]) + int(region["bbox_h"]),
+                        )
+                    ).convert("RGB")
+                    try:
+                        billboard_image = enhance_zone(billboard_image, enhance)
+                        full_results = read_plate(
+                            billboard_image,
+                            region,
+                            variants=variants,
+                            backends=backends,
+                            strip_max_width=strip_max_width,
+                            edge_fraction=edge_fraction,
+                            max_candidates=max_candidates,
+                        )
+                        if any(row.get("number") for row in full_results):
+                            results = list(results) + list(full_results)
+                    finally:
+                        billboard_image.close()
 
                 outcome = read_region_result(results)
                 elapsed = time.perf_counter() - started
@@ -649,7 +686,7 @@ def select_new_photos(photo_ids: list[str]) -> list[str]:
                 """
                 SELECT p.photo_id
                 FROM public.photos AS p
-                WHERE p.photo_id = ANY(%s::uuid[])
+                WHERE p.photo_id = ANY(%s::text[])
                   AND NOT EXISTS (
                       SELECT 1
                       FROM public.photo_regions AS pr
@@ -759,7 +796,10 @@ def run(
     if enhance not in {"off", "auto", "always"}:
         enhance = "auto"
     device = str(payload.get("device") or settings.get("device") or "cpu").lower()
-    if device not in {"cpu", "gpu", "both"}:
+    if device == "both":
+        # Нумерация — чисто GPU-процесс; CPU+GPU-разделение исключено.
+        device = "gpu"
+    if device not in {"cpu", "gpu"}:
         device = "cpu"
     gpu = device in {"gpu", "both"}
     workers = int(
