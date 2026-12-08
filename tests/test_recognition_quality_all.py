@@ -316,3 +316,44 @@ def test_all_endpoint_returns_snapshot_and_requires_read_scope(monkeypatch):
         headers={"Authorization": "Bearer quality-reader"},
     )
     assert response.status_code == 403
+
+def test_compare_plate_dino_hybrid_filename_with_confusion_percentages():
+    """Number + known owner vs DINO / HYBRID / filename; percentages + confusion."""
+    p1 = _row("p1", expected=1, verdict=1, original=1)
+    p2 = _row("p2", expected=1, verdict=1, original=3, changed=True)
+    p3 = _row("p3", expected=1, verdict=2, original=1)
+    p4 = _row("p4", expected=1, verdict=3, original=1)
+
+    p1.update(
+        filename="Нагибина 19 А (1).JPG",
+        plate_number="48",
+        plate_address="Транспортная / Шило",
+        plate_corrected=True,
+    )
+    p2["filename"] = "Ошибочная подпись (2).JPG"
+    p3["filename"] = "Нагибина 19 А (3).JPG"
+    p4["filename"] = "Нагибина 19 А (4).JPG"
+
+    snapshot = _snapshot([p1, p2, p3, p4], fingerprint_photos={})
+    totals = snapshot["totals"]
+
+    assert totals["labelled"] == 4
+    assert totals["correct"] == 2
+    assert totals["wrong"] == 2
+    assert totals["accuracy"] == 0.5
+    assert totals["plate_overrode_name"] == 1
+
+    address1 = next(item for item in snapshot["addresses"] if item["address_id"] == 1)
+    assert address1["labelled"] == 4
+    assert address1["correct"] == 2
+    assert address1["wrong"] == 2
+    assert address1["accuracy"] == 0.5
+    assert address1["strict_accuracy"] == 0.25
+
+    confused = {item["name"]: item for item in address1["confused_with"]}
+    assert confused["Нагибина 21"]["count"] == 1
+    assert confused["Нагибина 21"]["pct_of_labelled"] == 0.25
+    assert confused["Нагибина 21"]["pct_of_errors"] == 0.5
+    assert confused["Ошибочная подпись"]["count"] == 1
+    assert confused["Ошибочная подпись"]["pct_of_labelled"] == 0.25
+    assert confused["Ошибочная подпись"]["pct_of_errors"] == 0.5
