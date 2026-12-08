@@ -67,6 +67,7 @@ def test_total_covers_all_photos_and_review_is_not_an_error():
         "wrong": 1,
         "review": 1,
         "no_prediction": 0,
+        "plate_overrode_name": 0,
         "accuracy": 0.5,
     }
 
