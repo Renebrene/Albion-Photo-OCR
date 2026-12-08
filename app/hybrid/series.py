@@ -268,6 +268,11 @@ def plate_series_corrections(
                 # устойчива и winner имеет известного владельца.
                 if len(owner_ids) == 1:
                     continue
+                if len(owner_ids) > 1:
+                    # Общий номер двух сторон щита — неоднозначный, серия не
+                    # должна его перетирать (docstring: «не трогаем неоднозначные
+                    # номера»).
+                    continue
                 winner_owner_ids: tuple[int, ...] = ()
                 for it in group:
                     if str(getattr(it, "plate_number", None) or "") == winner:
