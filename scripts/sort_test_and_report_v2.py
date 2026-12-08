@@ -14,7 +14,7 @@ import psutil
 
 PROJECT = Path(__file__).resolve().parent.parent
 
-INPUT_DIR = PROJECT / "data/input/test"
+INPUT_DIR = PROJECT / "data/samples/test"
 OUTPUT_DIR = PROJECT / "data/output/test_sorted_v2"
 
 FINGERPRINTS = [

@@ -8,7 +8,7 @@ from collections import Counter
 
 PROJECT = Path(__file__).resolve().parent.parent
 
-INPUT_DIR = PROJECT / "data/input/test"
+INPUT_DIR = PROJECT / "data/samples/test"
 SOURCE_JSON = PROJECT / "data/output/benchmark_v1/benchmark.json"
 
 OUTPUT_DIR = PROJECT / "output/neighbor_v35_benchmark"

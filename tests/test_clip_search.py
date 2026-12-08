@@ -280,12 +280,43 @@ def test_visual_endpoint_requires_exactly_one_query(clip_index):
     assert neither.status_code == 422
 
 
-def test_visual_endpoint_top_k_bounds(clip_index):
-    """top_k ограничен 1..50."""
+def test_visual_endpoint_top_k_bounds(clip_index, monkeypatch):
+    """Потолок top_k настраивается через SCENE_VISUAL_MAX_TOP_K."""
+
+    monkeypatch.setenv("SCENE_VISUAL_MAX_TOP_K", "50")
 
     response = client.get("/api/v1/search/visual", params={"region_id": 1, "top_k": 99})
 
     assert response.status_code == 422
+    assert "1..50" in response.json()["detail"]
+
+
+def test_visual_endpoint_uses_configured_default(clip_index, monkeypatch):
+    """Без top_k выдача равна SCENE_VISUAL_TOP_K, а не захардкоженным 24."""
+
+    monkeypatch.setenv("SCENE_VISUAL_TOP_K", "1")
+
+    response = client.get("/api/v1/search/visual", params={"region_id": 1})
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 1
+
+
+def test_visual_endpoint_paginates_for_lazy_loading(clip_index):
+    """offset/limit отдают страницы, has_more говорит о продолжении."""
+
+    first = client.get(
+        "/api/v1/search/visual", params={"region_id": 2, "limit": 1}
+    ).json()
+    second = client.get(
+        "/api/v1/search/visual",
+        params={"region_id": 2, "limit": 1, "offset": 1},
+    ).json()
+
+    assert first["count"] == 1
+    assert first["has_more"] is True
+    assert second["count"] == 1
+    assert second["matches"][0]["region_id"] != first["matches"][0]["region_id"]
 
 
 def test_visual_endpoint_unknown_region_is_404(clip_index):

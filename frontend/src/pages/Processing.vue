@@ -7,8 +7,10 @@ import { usePoller } from '../composables/usePoller'
 import {
   createDinoBatch,
   fetchAddresses,
+  fetchDinoSettings,
   fetchHybridSettings,
   previewHybridSettings,
+  saveDinoSettings,
   saveHybridSettings,
   createHybridRun,
   fetchDinoBatchRuns,
@@ -36,6 +38,14 @@ const minMargin = ref(0)
 const minMarginSaved = ref(0)
 const lowScoreBusy = ref(false)
 const reviewCount = ref(0)
+
+// Устройство DINO: CPU / GPU / оба. GPU опционален и без CUDA откатывается
+// на CPU; «оба» делит пачки между двумя раннерами.
+const dinoDevice = ref('cpu')
+const dinoDeviceSaved = ref('cpu')
+const dinoDevices = ref(['cpu', 'gpu', 'both'])
+const dinoCuda = ref(false)
+const dinoDeviceBusy = ref(false)
 // Предпросмотр: сколько фото попадёт в корзину при введённом значении.
 const previewCount = ref(null)
 const previewBusy = ref(false)
@@ -144,6 +154,40 @@ function schedulePreview() {
       if (request === previewRequest) previewBusy.value = false
     }
   }, 350)
+}
+
+async function loadDinoSettings() {
+  try {
+    const data = await fetchDinoSettings()
+    dinoDevice.value = data.device || 'cpu'
+    dinoDeviceSaved.value = data.device || 'cpu'
+    dinoDevices.value = data.devices || ['cpu', 'gpu', 'both']
+    dinoCuda.value = Boolean(data.cuda_available)
+  } catch {
+    // Настройка необязательная: без неё DINO работает на CPU.
+    dinoDevice.value = 'cpu'
+    dinoDeviceSaved.value = 'cpu'
+  }
+}
+
+async function saveDinoDevice() {
+  if (dinoDeviceBusy.value) return
+
+  dinoDeviceBusy.value = true
+  try {
+    const data = await saveDinoSettings({ device: dinoDevice.value })
+    dinoDevice.value = data.device
+    dinoDeviceSaved.value = data.device
+    dinoCuda.value = Boolean(data.cuda_available)
+    Notify.create({
+      type: 'positive',
+      message: `Устройство DINO сохранено: ${data.device}`,
+    })
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+  } finally {
+    dinoDeviceBusy.value = false
+  }
 }
 
 async function saveReviewSettings() {
@@ -578,6 +622,7 @@ async function loadActivity() {
 
 onMounted(() => {
   loadDino()
+  loadDinoSettings()
   loadReviewSettings()
   // Состояние сортировки: скрытая вкладка молчит, тики не накладываются,
   // уход со страницы останавливает опрос (usePoller). Раньше был свой
@@ -698,6 +743,44 @@ onBeforeUnmount(() => {
         Ошибка загрузки: {{ error }}
       </q-banner>
     </div>
+
+    <!-- Устройство DINO: CPU / GPU / оба. -->
+    <q-card flat bordered class="q-mb-md">
+      <q-card-section>
+        <div class="text-subtitle2 q-mb-xs">Устройство DINO</div>
+        <div class="row items-center q-gutter-md">
+          <q-select
+            v-model="dinoDevice"
+            :options="[
+              { label: 'CPU', value: 'cpu' },
+              { label: 'GPU (если доступен)', value: 'gpu' },
+              { label: 'CPU + GPU', value: 'both' },
+            ]"
+            dense
+            outlined
+            emit-value
+            map-options
+            label="Считать на"
+            style="max-width: 240px"
+          />
+          <q-btn
+            color="primary"
+            no-caps
+            label="Сохранить"
+            :loading="dinoDeviceBusy"
+            :disable="dinoDevice === dinoDeviceSaved"
+            @click="saveDinoDevice"
+          />
+          <div class="text-caption" :class="dinoCuda ? 'text-grey-8' : 'text-orange-8'">
+            {{ dinoCuda ? 'CUDA доступна' : 'CUDA не найдена: GPU и «оба» работают на CPU' }}
+          </div>
+        </div>
+        <div class="text-caption text-grey-7 q-mt-xs">
+          «CPU + GPU» делит пачки фото между двумя раннерами: чётные — GPU,
+          нечётные — CPU. Режим требует больше памяти и включается только явно.
+        </div>
+      </q-card-section>
+    </q-card>
 
     <!-- Сводка сортировки: первой, таблицы — ниже. -->
     <q-card flat bordered class="q-mb-md">

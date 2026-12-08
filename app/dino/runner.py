@@ -72,6 +72,31 @@ def resolve_workers(workers: int | None = None) -> int:
     return workers
 
 
+def resolve_device(device: str | None = None) -> str:
+    """
+    Resolve the DINO device: ``cpu`` | ``gpu`` | ``both``.
+
+    Explicit value wins; otherwise the settings store/env (``SCENE_DINO_DEVICE``)
+    is used. ``both`` without a working CUDA card degrades to ``cpu`` so an
+    opt-in experiment cannot break sorting on a CPU-only machine.
+    """
+
+    from app.dino import config as dino_config
+
+    if device is None:
+        device = dino_config.resolve_device()
+
+    value = str(device).strip().lower()
+
+    if value not in {"cpu", "gpu", "both"}:
+        raise ValueError("device must be one of: cpu, gpu, both")
+
+    if value in {"gpu", "both"} and not dino_config.cuda_available():
+        return "cpu"
+
+    return value
+
+
 def confidence_status(score: float, margin: float) -> tuple[str, str]:
     if score >= HIGH_SCORE and margin >= HIGH_MARGIN:
         return "HIGH", "CONFIDENT"
@@ -156,26 +181,48 @@ class DinoRunner:
     """
     DINO v3.3 batch execution point.
 
-    The current DINO execution is CPU-only.
+    Device is chosen by ``app.dino.config`` (``cpu`` by default). ``gpu`` is
+    opt-in and falls back to CPU when CUDA is unavailable; ``both`` is handled
+    by ``run_batch``, which splits the batch between one GPU and one CPU
+    runner.
 
     A batch is created separately and has fixed membership.
     Each completed photo is written to PostgreSQL immediately.
     """
 
-    def __init__(self, workers: int = 1):
+    def __init__(self, workers: int = 1, device: str | None = None):
         self.workers = max(1, int(workers))
 
-        # Settings is frozen, therefore create a separate CPU configuration.
-        self.cpu_settings = replace(settings, device="cpu")
+        from app.dino import config as dino_config
+
+        requested = str(device or dino_config.resolve_device()).strip().lower()
+
+        if requested == "both":
+            requested = "cpu"
+
+        if requested == "gpu" and not dino_config.cuda_available():
+            print("[DINO Runner] CUDA is not available; falling back to CPU")
+            requested = "cpu"
+
+        if requested not in {"cpu", "gpu"}:
+            requested = "cpu"
+
+        self.device = requested
+        # `gpu` — публичное имя режима; torch/device ожидает `cuda`.
+        settings_device = "cuda" if requested == "gpu" else requested
+        self.runner_settings = replace(settings, device=settings_device)
+        # Совместимость: старые скрипты/тесты обращаются к cpu_settings.
+        self.cpu_settings = self.runner_settings
 
         print(f"[DINO Runner] CPU workers={self.workers}")
-        print(f"[DINO Runner] device={self.cpu_settings.device}")
-        print(f"[DINO Runner] model={self.cpu_settings.model_name}")
+        print(f"[DINO Runner] device={self.device}")
+        print(f"[DINO Runner] torch_device={self.runner_settings.device}")
+        print(f"[DINO Runner] model={self.runner_settings.model_name}")
 
-        self.embedder = SceneEmbedder(self.cpu_settings)
+        self.embedder = SceneEmbedder(self.runner_settings)
 
         self.manager = FingerprintManager(
-            self.cpu_settings,
+            self.runner_settings,
             self.embedder,
         )
 
@@ -560,17 +607,155 @@ def _run_batched(
     return processed, failed
 
 
+def _execute_items(
+    runner: DinoRunner,
+    items: list[DinoWorkItem],
+    batch_size: int,
+    *,
+    control=None,
+) -> tuple[int, int]:
+    """Run one partition with one runner (shared by single/dual device paths)."""
+
+    processed = 0
+    failed = 0
+    total = len(items)
+
+    if runner.workers == 1 and batch_size > 1:
+        return _run_batched(runner, items, batch_size, control=control)
+
+    if runner.workers == 1:
+        for item in items:
+            if control is not None:
+                control(processed + failed, total, "dino")
+
+            try:
+                run_item, result = _process_item(runner, item)
+                processed += 1
+                print(
+                    f"[DINO Runner] DONE {processed}/{total} "
+                    f"{run_item.photo_id} score={result['score']:.4f} "
+                    f"time={result['time_sec']:.2f}s"
+                )
+            except Exception as exc:
+                failed += 1
+                print(f"[DINO Runner] FAILED {item.photo_id}: {exc}")
+
+            if control is not None:
+                control(processed + failed, total, "dino")
+
+        return processed, failed
+
+    worker = partial(_process_item, runner)
+
+    with ThreadPoolExecutor(max_workers=runner.workers) as executor:
+        # The bounded window caps post-cancel in-flight work at ~2x
+        # workers. The coordinator checks control as each future ends;
+        # no new future is submitted after a pause/cancel is observed.
+        for item, future in bounded_submit(
+            executor,
+            worker,
+            items,
+            window=default_window(runner.workers),
+        ):
+            try:
+                run_item, result = future.result()
+                processed += 1
+                print(
+                    f"[DINO Runner] DONE {processed}/{total} "
+                    f"{run_item.photo_id} score={result['score']:.4f} "
+                    f"time={result['time_sec']:.2f}s"
+                )
+            except Exception as exc:
+                failed += 1
+                print(f"[DINO Runner] FAILED {item.photo_id}: {exc}")
+
+            if control is not None:
+                control(processed + failed, total, "dino")
+
+    return processed, failed
+
+
+def _execute_dual_device(
+    items: list[DinoWorkItem],
+    *,
+    workers: int,
+    batch_size: int,
+    control=None,
+    gpu_ratio: float = 0.5,
+) -> tuple[int, int]:
+    """
+    CPU+GPU: доля кадров `gpu_ratio` — GPU, остальное — CPU, параллельно.
+
+    Оба раннера пишут результаты в БД независимо; прогресс складывается из
+    двух счётчиков, чтобы полоса не «прыгала» назад. `gpu_ratio=0.75` отдаёт
+    75% фото сразу GPU, `0.5` — равное деление.
+    """
+
+    import threading
+
+    ratio = max(0.0, min(1.0, float(gpu_ratio or 0.0)))
+    gpu_count = int(round(len(items) * ratio))
+    gpu_count = max(0, min(len(items), gpu_count))
+    gpu_items = items[:gpu_count]
+    cpu_items = items[gpu_count:]
+
+    gpu_runner = DinoRunner(workers=1, device="gpu")
+    cpu_runner = DinoRunner(workers=max(1, int(workers)), device="cpu")
+
+    progress = {"gpu": 0, "cpu": 0}
+    progress_lock = threading.Lock()
+
+    def partition_control(key: str):
+        def callback(done: int, _partition_total: int, stage: str) -> None:
+            with progress_lock:
+                progress[key] = max(progress[key], int(done))
+                current = min(len(items), progress["gpu"] + progress["cpu"])
+
+            if control is not None:
+                control(current, len(items), stage)
+
+        return callback
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        gpu_future = executor.submit(
+            _execute_items,
+            gpu_runner,
+            gpu_items,
+            batch_size,
+            control=partition_control("gpu"),
+        )
+        cpu_future = executor.submit(
+            _execute_items,
+            cpu_runner,
+            cpu_items,
+            batch_size,
+            control=partition_control("cpu"),
+        )
+
+        gpu_processed, gpu_failed = gpu_future.result()
+        cpu_processed, cpu_failed = cpu_future.result()
+
+    return gpu_processed + cpu_processed, gpu_failed + cpu_failed
+
+
 def run_batch(
     batch_id: int,
     workers: int | None = None,
     limit: int | None = None,
     batch_size: int | None = None,
     *,
+    device: str | None = None,
     control=None,
     recover_running: bool = False,
+    gpu_ratio: float | None = None,
 ):
     workers = resolve_workers(workers)
     batch_size = resolve_batch(batch_size)
+    device = resolve_device(device)
+
+    from app.dino import config as dino_config
+
+    resolved_gpu_ratio = dino_config.resolve_gpu_ratio(gpu_ratio)
 
     batch = get_batch(batch_id)
 
@@ -609,6 +794,8 @@ def run_batch(
     print(f"[DINO Runner] pending_selected={len(items)}")
     print(f"[DINO Runner] workers={max(1, int(workers))}")
     print(f"[DINO Runner] batch={batch_size}")
+    print(f"[DINO Runner] device={device}")
+    print(f"[DINO Runner] gpu_ratio={resolved_gpu_ratio if device == 'both' else None}")
     if limit is not None:
         print(f"[DINO Runner] limit={limit}")
     print("=" * 70)
@@ -622,61 +809,27 @@ def run_batch(
     total = len(items)
 
     try:
-        runner = DinoRunner(workers=workers)
-
         if control is not None:
             control(0, total, "dino")
 
-        if runner.workers == 1 and batch_size > 1:
-            processed, failed = _run_batched(
+        if device == "both":
+            processed, failed = _execute_dual_device(
+                items,
+                workers=workers,
+                batch_size=batch_size,
+                control=control,
+                gpu_ratio=resolved_gpu_ratio,
+            )
+        else:
+            # cpu — исторический путь без аргумента device: тесты и внешние
+            # обёртки подменяют DinoRunner(workers=...) старым конструктором.
+            if device == "cpu":
+                runner = DinoRunner(workers=workers)
+            else:
+                runner = DinoRunner(workers=workers, device=device)
+            processed, failed = _execute_items(
                 runner, items, batch_size, control=control
             )
-        elif runner.workers == 1:
-            for item in items:
-                if control is not None:
-                    control(processed + failed, total, "dino")
-
-                try:
-                    run_item, result = _process_item(runner, item)
-                    processed += 1
-                    print(
-                        f"[DINO Runner] DONE {processed}/{total} "
-                        f"{run_item.photo_id} score={result['score']:.4f} "
-                        f"time={result['time_sec']:.2f}s"
-                    )
-                except Exception as exc:
-                    failed += 1
-                    print(f"[DINO Runner] FAILED {item.photo_id}: {exc}")
-
-                if control is not None:
-                    control(processed + failed, total, "dino")
-        else:
-            worker = partial(_process_item, runner)
-
-            with ThreadPoolExecutor(max_workers=runner.workers) as executor:
-                # The bounded window caps post-cancel in-flight work at ~2x
-                # workers. The coordinator checks control as each future ends;
-                # no new future is submitted after a pause/cancel is observed.
-                for item, future in bounded_submit(
-                    executor,
-                    worker,
-                    items,
-                    window=default_window(runner.workers),
-                ):
-                    try:
-                        run_item, result = future.result()
-                        processed += 1
-                        print(
-                            f"[DINO Runner] DONE {processed}/{total} "
-                            f"{run_item.photo_id} score={result['score']:.4f} "
-                            f"time={result['time_sec']:.2f}s"
-                        )
-                    except Exception as exc:
-                        failed += 1
-                        print(f"[DINO Runner] FAILED {item.photo_id}: {exc}")
-
-                    if control is not None:
-                        control(processed + failed, total, "dino")
 
         if control is not None:
             control(processed + failed, total, "dino")
@@ -758,6 +911,20 @@ def main():
         help="images per DINO forward pass; default SCENE_DINO_BATCH (1)",
     )
 
+    parser.add_argument(
+        "--device",
+        default=None,
+        choices=("cpu", "gpu", "both"),
+        help="cpu (default), gpu, or both; gpu falls back to CPU without CUDA",
+    )
+
+    parser.add_argument(
+        "--gpu-ratio",
+        type=float,
+        default=None,
+        help="доля фото для GPU в режиме both (0..1, default 0.5; 0.75 = 75%% GPU)",
+    )
+
     args = parser.parse_args()
 
     run_batch(
@@ -765,6 +932,8 @@ def main():
         workers=args.workers,
         limit=args.limit,
         batch_size=args.batch,
+        device=args.device,
+        gpu_ratio=args.gpu_ratio,
     )
 
 

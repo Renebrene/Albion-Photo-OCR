@@ -178,6 +178,7 @@ def _address_in_values(item: dict, values: set[str]) -> bool:
 
 
 @public_router.get("/health")
+@public_router.get("/v1/health")
 def health() -> dict:
     return {"status": "ok", "version": "0.1.0"}
 
@@ -1212,15 +1213,16 @@ def _repoint_module():
 
 @jobs_router.post(
     "/v1/originals/repoint",
+    status_code=202,
     dependencies=[Depends(require_scope("jobs:write"))],
 )
 def repoint_originals(payload: dict) -> dict:
     """
-    Перевесить source_path/filename на найденные копии (переименование/перекладка).
+    Поставить перевеску source_path/filename заданием (не блокирует API).
 
-    По умолчанию dry-run (apply=false): только показывает, что изменится.
-    apply=true — обновляет только source_path и filename; photo_id/превью/DINO/
-    HYBRID/QWEN не меняются. Перед записью скрипт сохраняет отчёт в data/reports/.
+    По умолчанию dry-run (apply=false). apply=true — обновляет только source_path
+    и filename; photo_id/превью/DINO/HYBRID/QWEN не меняются. Результат/прогресс —
+    в job (GET /api/v1/jobs/{id}).
     """
     from pathlib import Path as _Path
 
@@ -1235,47 +1237,10 @@ def repoint_originals(payload: dict) -> dict:
     if not folder.is_dir():
         raise HTTPException(status_code=422, detail=f"folder not found: {folder}")
 
-    mod = _repoint_module()
-    rows = mod._rows(scope)
-    candidates = mod._candidates(str(folder))
-    result = mod.plan(rows, candidates)
-
-    report_path = None
-    updated = 0
-    if do_apply:
-        updated, rp = mod.apply(result["repairable"])
-        report_path = str(rp) if rp else None
-        # пересчитать после применения
-        rows2 = mod._rows(scope)
-        result2 = mod.plan(rows2, candidates)
-        result = result2
-
-    repairable = result.get("repairable") or []
-    ambiguous = result.get("ambiguous") or []
-    outside_roots = result.get("outside_roots") or []
-    broken = result.get("broken")
-    broken_count = len(broken) if isinstance(broken, list) else int(broken or 0)
-    return {
-        "checked": result.get("checked", 0),
-        "already_ok": result.get("already_ok", 0),
-        "broken": broken_count,
-        "repairable": [
-            {
-                "photo_id": x["photo_id"],
-                "old_path": x["old_path"],
-                "old_filename": x["old_filename"],
-                "new_path": x["new_path"],
-                "new_filename": x["new_filename"],
-            }
-            for x in repairable[:200]
-        ],
-        "repairable_count": len(repairable),
-        "ambiguous_count": len(ambiguous) if isinstance(ambiguous, list) else int(ambiguous or 0),
-        "outside_roots_count": len(outside_roots) if isinstance(outside_roots, list) else int(outside_roots or 0),
-        "applied": do_apply,
-        "updated": updated,
-        "report_path": report_path,
-    }
+    job_id = jobs_db.enqueue_repoint_originals(
+        from_folder=str(folder), scope=scope, apply=do_apply
+    )
+    return {"job_id": job_id, "applied": do_apply, "from_folder": str(folder)}
 
 
 @read_router.get("/v1/originals/health")

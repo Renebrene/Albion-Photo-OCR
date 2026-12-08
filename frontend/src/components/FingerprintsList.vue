@@ -861,7 +861,7 @@ async function loadBatchDirs(path) {
     if (result.path) display.rememberFolder('batch', result.path)
     batchParentPath.value = result.parent || ''
     // Every sub-folder is listed: folders without photos in them must stay
-    // visible, otherwise there is no way down to data/input/78.
+    // visible, otherwise there is no way down to data/samples/78.
     batchDirs.value = result.dirs || []
     // Готовые ID сразу видны в полях: транслит имени папки, без совпадений между
     // папками списка и с уже существующими слепками.
@@ -1574,7 +1574,7 @@ function day(value) {
             dense
             outlined
             label="Папка-источник эталонных фото"
-            hint="например data/input/78"
+            hint="например data/samples/78"
           />
 
           <div>
@@ -2080,7 +2080,7 @@ function day(value) {
           </div>
           <!-- Подсказка вне строки: внутри она поднимала кнопки над полем. -->
           <div class="text-caption text-grey-7 q-mt-xs">
-            например data/input — вложенные папки станут слепками
+            например data/samples — вложенные папки станут слепками
           </div>
 
           <div class="row items-center q-gutter-sm q-mt-sm">
@@ -2167,7 +2167,7 @@ function day(value) {
             </q-item>
             <q-item v-if="!batchDirs.length">
               <q-item-section class="text-caption text-grey">
-                Пусто. Укажите папку с подпапками адресов (например data/input)
+                Пусто. Укажите папку с подпапками адресов (например data/samples)
                 и нажмите «Показать подпапки», либо откройте системный диалог.
               </q-item-section>
             </q-item>

@@ -51,6 +51,7 @@ function runOnSurface(row, action, label) {
   const surfaces = (row.surfaces || []).map((item) => ({
     ...item,
     simple_address: item.simple_address || row.simple || '',
+    number: item.number || row.number || '',
     format: row.format,
     city: row.city,
     scope: row.scope,
@@ -79,6 +80,13 @@ const loading = ref(false)
 // "new address" form
 const newLegal = ref('')
 const newSimple = ref('')
+const newNumber = ref('')
+
+// number edit dialog (schema/064) — номер таблички «Разр. № …»
+const numberOpen = ref(false)
+const numberTarget = ref(null)
+const numberDraft = ref('')
+const numberBusy = ref(false)
 
 // edit dialog
 const editOpen = ref(false)
@@ -97,6 +105,16 @@ const importing = ref(false)
 // Выбранный файл можно сначала «примерить»: выгрузка каталога на 1500 строк
 // иначе сразу добавляет полторы тысячи адресов.
 const importDryRun = ref(false)
+// Диалог поиска/загрузки: выбор файла, предпросмотр и импорт номеров.
+const importOpen = ref(false)
+const importResult = ref(null)
+const importFileName = ref('')
+
+function openImportDialog() {
+  importResult.value = null
+  importFileName.value = ''
+  importOpen.value = true
+}
 
 function pickImportFile() {
   importDryRun.value = false
@@ -108,6 +126,12 @@ function pickPreviewFile() {
   importInput.value?.click()
 }
 
+function chooseImport(dryRun) {
+  importDryRun.value = dryRun
+  importOpen.value = true
+  importInput.value?.click()
+}
+
 async function onImportFileChosen(event) {
   const [file] = Array.from(event.target.files || [])
   event.target.value = ''
@@ -115,11 +139,13 @@ async function onImportFileChosen(event) {
   if (!file) return
 
   const dryRun = importDryRun.value
+  importFileName.value = file.name
 
   importing.value = true
 
   try {
     const result = await importAddresses(file, { dryRun, scope: scope.value })
+    importResult.value = result
     Notify.create({
       type: dryRun ? 'info' : 'positive',
       message:
@@ -131,7 +157,10 @@ async function onImportFileChosen(event) {
     })
 
     // Предпросмотр ничего не меняет — перечитывать справочник незачем.
-    if (!dryRun) await load()
+    if (!dryRun) {
+      importOpen.value = false
+      await load()
+    }
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
   } finally {
@@ -167,6 +196,9 @@ function sideInactiveFingerprints(row) {
 const columns = [
   { name: 'num', label: '№', field: 'row_number', align: 'left' },
   { name: 'base', label: 'Адрес', field: 'base', align: 'left' },
+  // Номер конструкции с таблички «Разр. № …» (schema/064). Редактируется в
+  // ячейке; по нему OCR/Нумерация присваивает адрес напрямую.
+  { name: 'number', label: 'Номер', field: 'number', align: 'left' },
   // Приходит из XLS (колонка «Формат»); на «Экранах» — всегда «Видеоэкран».
   { name: 'format', label: 'Формат', field: 'format', align: 'left' },
   { name: 'city', label: 'Город', field: 'city', align: 'left' },
@@ -219,11 +251,13 @@ async function addAddress() {
     await createAddress({
       legal_address: legal || null,
       simple_address: simple || null,
+      number: newNumber.value.trim() || null,
       // Новый адрес попадает в открытую закладку.
       scope: scope.value,
     })
     newLegal.value = ''
     newSimple.value = ''
+    newNumber.value = ''
     Notify.create({ type: 'positive', message: 'Адрес добавлен' })
     await load()
   } catch (err) {
@@ -236,6 +270,34 @@ function openEdit(item) {
   editOpen.value = true
 }
 
+// Номер таблички: у стороны может быть несколько поверхностей — сначала
+// выбираем поверхность (runOnSurface), затем правим её номер.
+function editNumber(row) {
+  runOnSurface(row, (item) => {
+    numberTarget.value = item
+    numberDraft.value = item.number || ''
+    numberOpen.value = true
+  }, 'Изменить номер')
+}
+
+async function saveNumber() {
+  if (!numberTarget.value || numberBusy.value) return
+
+  numberBusy.value = true
+  try {
+    await updateAddress(numberTarget.value.address_id, {
+      number: numberDraft.value.trim(),
+    })
+    numberOpen.value = false
+    Notify.create({ type: 'positive', message: 'Номер сохранён' })
+    await load()
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+  } finally {
+    numberBusy.value = false
+  }
+}
+
 async function saveEdit() {
   const target = editTarget.value
 
@@ -244,6 +306,7 @@ async function saveEdit() {
     await updateAddress(target.address_id, {
       legal_address: target.legal_address,
       simple_address: target.simple_address,
+      number: target.number,
       active: target.active,
     })
     editOpen.value = false
@@ -346,7 +409,7 @@ async function saveMap() {
       <q-card-section>
         <div class="text-subtitle2 q-mb-sm">Новый адрес</div>
         <div class="row q-col-gutter-sm">
-          <div class="col-12 col-sm-5">
+          <div class="col-12 col-sm-4">
             <q-input
               v-model="newLegal"
               dense
@@ -355,12 +418,22 @@ async function saveMap() {
               @keyup.enter="addAddress"
             />
           </div>
-          <div class="col-12 col-sm-4">
+          <div class="col-12 col-sm-3">
             <q-input
               v-model="newSimple"
               dense
               outlined
               label="Упрощённое (alias)"
+              @keyup.enter="addAddress"
+            />
+          </div>
+          <div class="col-12 col-sm-2">
+            <q-input
+              v-model="newNumber"
+              dense
+              outlined
+              label="Номер"
+              hint="Разр. №"
               @keyup.enter="addAddress"
             />
           </div>
@@ -375,34 +448,26 @@ async function saveMap() {
           </div>
         </div>
         <div class="text-caption text-grey q-mt-sm">
-          Хотя бы одно из двух названий обязательно; юридическое — уникально.
-          Существующий адрес можно загрузить файлом .xlsx/.csv — сопоставление
-          идёт по юридическому названию, id адреса сохраняется.
+          Хотя бы одно из названий обязательно; юридическое — уникально.
+          «Номер» — цифры с таблички «Разр. № …»: по ним этап «Нумерация»
+          сопоставляет фото с адресом. Существующий адрес можно загрузить
+          файлом .xls/.xlsx/.csv — сопоставление идёт по юридическому названию,
+          alias или номеру, id адреса сохраняется.
         </div>
 
         <div class="row q-mt-sm">
           <q-btn
             dense
             flat
-            icon="upload_file"
-            label="Импорт из XLSX / CSV"
+            icon="search"
+            label="Найти файл с адресами и номерами…"
             :loading="importing"
-            @click="pickImportFile"
+            @click="openImportDialog"
           />
-          <q-btn
-            dense
-            flat
-            icon="visibility"
-            label="Предпросмотр"
-            :loading="importing"
-            @click="pickPreviewFile"
-          >
-            <q-tooltip>Посчитать, что изменится, и ничего не записать</q-tooltip>
-          </q-btn>
           <input
             ref="importInput"
             type="file"
-            accept=".xlsx,.xlsm,.csv,.tsv"
+            accept=".xls,.xlsx,.xlsm,.csv,.tsv"
             class="hidden-input"
             @change="onImportFileChosen"
           />
@@ -446,6 +511,22 @@ async function saveMap() {
             {{ addressLine(props.row) }}
             <div v-if="props.row.simple" class="text-caption text-grey">
               {{ props.row.simple }}
+            </div>
+          </q-td>
+        </template>
+        <template #body-cell-number="props">
+          <q-td :props="props">
+            <div class="row items-center no-wrap">
+              <span>{{ props.row.number || '—' }}</span>
+              <q-btn
+                dense
+                flat
+                size="sm"
+                icon="edit"
+                @click="editNumber(props.row)"
+              >
+                <q-tooltip>Изменить номер конструкции</q-tooltip>
+              </q-btn>
             </div>
           </q-td>
         </template>
@@ -556,10 +637,107 @@ async function saveMap() {
             outlined
             label="Упрощённое (alias)"
           />
+          <q-input
+            v-model="editTarget.number"
+            dense
+            outlined
+            label="Номер (Разр. №)"
+          />
         </q-card-section>
         <q-card-actions align="right">
           <q-btn flat label="Отмена" v-close-popup />
           <q-btn color="primary" label="Сохранить" :loading="editBusy" @click="saveEdit" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
+    <!-- file search/upload: адреса и номера из XLSX/CSV -->
+    <q-dialog v-model="importOpen">
+      <q-card style="min-width: 480px; max-width: 720px">
+        <q-card-section class="text-subtitle1">
+          Файл справочника: адреса и номера
+        </q-card-section>
+        <q-separator />
+        <q-card-section class="q-gutter-sm">
+          <div class="text-body2">
+            Поддерживаются .xls, .xlsx, .xlsm, .csv, .tsv. Колонки распознаются по
+            шапке: юридическое название, alias/упрощённое, «Номер» / «Разр. №»,
+            формат, город. Строка сопоставляется по точному названию, alias или
+            номеру; при уверенном сходстве названий обновляется существующий
+            адрес, а не создаётся дубль.
+          </div>
+          <div class="text-caption text-grey-7">
+            Новые адреса попадут в открытую закладку:
+            <b>{{ scope === 'screens' ? 'Экраны' : 'Остальное' }}</b>.
+            Пустая ячейка номера уже сохранённый номер не стирает.
+          </div>
+          <div v-if="importFileName" class="text-caption">
+            Файл: <b>{{ importFileName }}</b>
+          </div>
+          <div v-if="importResult" class="import-result q-pa-sm">
+            <div>
+              {{ importResult.dry_run ? 'Предпросмотр (ничего не записано)' : 'Импорт выполнен' }}:
+              строк {{ importResult.rows }}, добавлено {{ importResult.created }},
+              обновлено {{ importResult.updated }},
+              без изменений {{ importResult.skipped }}
+              <template v-if="importResult.renamed">
+                , переименовано слепков {{ importResult.renamed }}
+              </template>
+            </div>
+            <div v-if="importResult.errors?.length" class="text-negative q-mt-xs">
+              Ошибки ({{ importResult.errors.length }}):
+              {{ importResult.errors.slice(0, 5).join('; ') }}
+            </div>
+          </div>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat label="Закрыть" v-close-popup />
+          <q-btn
+            flat
+            color="primary"
+            label="Проверить без записи"
+            :loading="importing"
+            @click="chooseImport(true)"
+          />
+          <q-btn
+            color="primary"
+            label="Импортировать"
+            :loading="importing"
+            @click="chooseImport(false)"
+          />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
+    <!-- number edit (schema/064) -->
+    <q-dialog v-model="numberOpen">
+      <q-card style="min-width: 360px">
+        <q-card-section class="text-subtitle1">
+          Номер конструкции
+        </q-card-section>
+        <q-separator />
+        <q-card-section class="q-gutter-sm">
+          <div class="text-caption text-grey">
+            {{ numberTarget?.legal_address }}
+          </div>
+          <q-input
+            v-model="numberDraft"
+            dense
+            outlined
+            autofocus
+            label="Номер (только цифры)"
+            hint="Например, «Разр. № 2683 М» → 2683"
+            @keyup.enter="saveNumber"
+          />
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat label="Отмена" v-close-popup />
+          <q-btn
+            color="primary"
+            label="Сохранить"
+            :loading="numberBusy"
+            @click="saveNumber"
+          />
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -598,6 +776,16 @@ async function saveMap() {
 <style scoped>
 .hidden-input {
   display: none;
+}
+
+.import-result {
+  background: #f5f5f5;
+  border-radius: 6px;
+  font-size: 0.85rem;
+}
+
+:global(body.body--dark) .import-result {
+  background: #1e1e1e;
 }
 
 /* Закладки справочника остаются на месте при прокрутке таблицы. */

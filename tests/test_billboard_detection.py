@@ -151,6 +151,77 @@ def _settings():
     }
 
 
+def test_detect_uses_decoded_image_without_reading_file(monkeypatch, tmp_path):
+    from app.billboard import detector
+
+    class FakeBox:
+        xyxy = [(10.0, 20.0, 110.0, 70.0)]
+        conf = 0.9
+        cls = 0
+
+    class FakeModel:
+        def predict(self, image, conf=None, verbose=None):
+            seen["shape"] = image.shape
+            return [
+                SimpleNamespace(boxes=[FakeBox()], names={0: "billboard"})
+            ]
+
+    seen = {}
+    monkeypatch.setattr(detector, "_load_model", lambda *a, **k: FakeModel())
+
+    regions = detector.detect_billboards(
+        tmp_path / "missing.jpg",
+        config=_settings(),
+        image=Image.new("RGB", (200, 100), (10, 20, 30)),
+    )
+
+    assert seen["shape"] == (100, 200, 3)
+    assert regions == [
+        {
+            "bbox_x": 10,
+            "bbox_y": 20,
+            "bbox_w": 100,
+            "bbox_h": 50,
+            "score": 0.9,
+            "label": "billboard",
+        }
+    ]
+
+
+def test_plate_zone_expands_below_billboard_and_clamps():
+    from app.billboard.source_image import plate_zone_bbox
+
+    zone = plate_zone_bbox(_region(100, 100, 200, 100, 0.8), 1000, 500)
+
+    assert zone == {
+        "bbox_x": 70,
+        "bbox_y": 188,
+        "bbox_w": 260,
+        "bbox_h": 47,
+    }
+
+    edge = plate_zone_bbox(_region(0, 0, 100, 100, 0.8), 100, 100)
+
+    assert edge == {
+        "bbox_x": 0,
+        "bbox_y": 88,
+        "bbox_w": 100,
+        "bbox_h": 12,
+    }
+
+
+def test_crop_plate_zone_writes_crop_from_decoded_image(tmp_path):
+    from app.billboard.source_image import crop_plate_zone
+
+    image = Image.new("RGB", (400, 300), (10, 20, 30))
+    output = tmp_path / "plate_01.jpg"
+
+    size = crop_plate_zone(image, _region(100, 100, 100, 50, 0.8), output)
+
+    assert size == (130, 24)
+    assert output.is_file()
+
+
 def test_run_detect_writes_region(monkeypatch, tmp_path):
     photo_id = "PH_" + "12" * 12
     source = tmp_path / "source.jpg"
@@ -164,7 +235,7 @@ def test_run_detect_writes_region(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "CROPS_ROOT", tmp_path / "crops")
     monkeypatch.setattr(
         pipeline, "detect_billboards",
-        lambda path, config=None: [_region(100, 50, 200, 100, 0.8)],
+        lambda path, config=None, image=None: [_region(100, 50, 200, 100, 0.8)],
     )
 
     saved = []
@@ -201,7 +272,7 @@ def test_run_detect_writes_two_crops_for_two_billboards(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "CROPS_ROOT", tmp_path / "crops")
     monkeypatch.setattr(
         pipeline, "detect_billboards",
-        lambda path, config=None: [
+        lambda path, config=None, image=None: [
             _region(10, 50, 300, 200, 0.9),
             _region(400, 50, 280, 200, 0.8),
         ],
@@ -224,6 +295,54 @@ def test_run_detect_writes_two_crops_for_two_billboards(monkeypatch, tmp_path):
     assert (directory / pipeline.CROPS_MARKER).is_file()
 
 
+def test_run_detect_decodes_source_once_for_all_crops(monkeypatch, tmp_path):
+    """Детекция и все кропы используют одно декодирование оригинала."""
+
+    photo_id = "PH_" + "1b" * 12
+    source = tmp_path / "source.jpg"
+    Image.new("RGB", (800, 300), (10, 20, 30)).save(source)
+    decoded = Image.new("RGB", (800, 300), (10, 20, 30))
+
+    decode_calls = []
+
+    def fake_load(path):
+        decode_calls.append(path)
+        return decoded
+
+    from app.billboard import source_image
+
+    monkeypatch.setattr(source_image, "load_source_image", fake_load)
+    monkeypatch.setattr(
+        pipeline, "get_registered_photo",
+        lambda pid: SimpleNamespace(source_path=str(source)),
+    )
+    monkeypatch.setattr(pipeline, "resolve_settings", _settings)
+    monkeypatch.setattr(pipeline, "CROPS_ROOT", tmp_path / "crops")
+
+    seen = {}
+
+    def fake_detect(path, config=None, image=None):
+        seen["image"] = image
+        return [
+            _region(10, 50, 300, 200, 0.9),
+            _region(400, 50, 280, 200, 0.8),
+        ]
+
+    monkeypatch.setattr(pipeline, "detect_billboards", fake_detect)
+    monkeypatch.setattr(
+        billboard_db, "replace_regions",
+        lambda pid, rows: [7 + index for index in range(len(rows))],
+    )
+
+    result = pipeline.run_detect(photo_id)
+
+    assert result["regions"] == 2
+    assert decode_calls == [str(source)]
+    assert seen["image"] is decoded
+    assert (tmp_path / "crops" / photo_id / "crop_01.jpg").is_file()
+    assert (tmp_path / "crops" / photo_id / "crop_02.jpg").is_file()
+
+
 def test_run_detect_clears_regions_when_nothing_found(monkeypatch, tmp_path):
     photo_id = "PH_" + "13" * 12
     source = tmp_path / "source.jpg"
@@ -234,7 +353,7 @@ def test_run_detect_clears_regions_when_nothing_found(monkeypatch, tmp_path):
         lambda pid: SimpleNamespace(source_path=str(source)),
     )
     monkeypatch.setattr(pipeline, "resolve_settings", _settings)
-    monkeypatch.setattr(pipeline, "detect_billboards", lambda path, config=None: [])
+    monkeypatch.setattr(pipeline, "detect_billboards", lambda path, config=None, image=None: [])
 
     calls = []
     monkeypatch.setattr(

@@ -177,13 +177,13 @@ def test_rename_describe_archive_round_trip(probe_fingerprints):
         fingerprint_id,
         display_name="Комарова 13",
         description="Слепок для проверки",
-        source_folder="data/input/78",
+        source_folder="data/samples/78",
         active=False,
     )
 
     assert updated["display_name"] == "Комарова 13"
     assert updated["description"] == "Слепок для проверки"
-    assert updated["source_folder"] == "data/input/78"
+    assert updated["source_folder"] == "data/samples/78"
     assert updated["active"] is False
 
     # An unknown id is reported as missing, not as a validation error.

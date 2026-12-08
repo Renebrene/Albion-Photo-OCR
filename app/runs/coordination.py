@@ -199,6 +199,50 @@ def active_operation() -> dict | None:
                         "started_at": row[3],
                     }
 
+            # Нумерация (OCR_NUMBER) идёт своей очередью и вне прогона
+            # «Обновление базы»: шапка должна показать её прогресс так же,
+            # как ручную сортировку. Задания одного прогона ставятся в очередь
+            # одной пачкой, поэтому граница прогона — минута постановки самого
+            # раннего ещё активного задания (иначе выполненные задания
+            # выпадали бы из счёта и «просчитано» всегда было бы 0).
+            if has_queue is not None:
+                cur.execute(
+                    """
+                    WITH active AS (
+                        SELECT date_trunc('minute', min(created_at)) AS since
+                        FROM public.job_queue
+                        WHERE job_type = 'OCR_NUMBER'
+                          AND status IN ('PENDING', 'RUNNING', 'PAUSED')
+                    )
+                    SELECT
+                        coalesce(sum(
+                            jsonb_array_length(j.payload->'photo_ids')
+                        ) FILTER (
+                            WHERE j.status IN ('DONE', 'FAILED', 'CANCELLED')
+                        ), 0) AS done,
+                        coalesce(sum(
+                            jsonb_array_length(j.payload->'photo_ids')
+                        ), 0) AS total,
+                        count(*) FILTER (WHERE j.status = 'RUNNING') AS running,
+                        min(j.started_at) AS started_at
+                    FROM public.job_queue AS j, active AS a
+                    WHERE j.job_type = 'OCR_NUMBER'
+                      AND j.created_at >= a.since
+                    """
+                )
+                row = cur.fetchone()
+                if row is not None and int(row[1] or 0) > 0:
+                    done, total, running, started_at = row
+                    return {
+                        "kind": "ocr",
+                        "stage": "OCR",
+                        "job_type": "OCR_NUMBER",
+                        "status": "RUNNING" if int(running or 0) else "PENDING",
+                        "done": int(done or 0),
+                        "total": int(total or 0),
+                        "started_at": started_at,
+                    }
+
     return None
 
 
@@ -218,4 +262,10 @@ def busy_message(operation: dict) -> str:
         if total:
             return f"идёт сортировка {stage}: {done} / {total}"
         return f"идёт сортировка {stage}"
+    if kind == "ocr":
+        total = int(operation.get("total") or 0)
+        done = int(operation.get("done") or 0)
+        if total:
+            return f"идёт нумерация: {done} / {total}"
+        return "идёт нумерация"
     return "идёт другая операция"

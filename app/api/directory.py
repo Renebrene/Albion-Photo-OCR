@@ -16,6 +16,7 @@ All queries are parameterised; nothing here reads image files.
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 
 from app.api.fingerprints import address_label
 from app.ingest.database import get_connection
@@ -80,6 +81,7 @@ def list_addresses(scope: str | None = None) -> list[dict]:
                     d.address_id,
                     d.legal_address,
                     d.simple_address,
+                    d.number,
                     d.format,
                     d.city,
                     d.scope,
@@ -121,13 +123,14 @@ def list_addresses(scope: str | None = None) -> list[dict]:
             "address_id": int(row[0]),
             "legal_address": row[1],
             "simple_address": row[2],
-            "format": row[3] or "",
-            "city": row[4] or "",
-            "scope": row[5],
-            "active": bool(row[6]),
-            "sort_order": int(row[7]),
-            "fingerprints": list(row[8]),
-            "inactive_fingerprints": list(row[9]),
+            "number": row[3] or "",
+            "format": row[4] or "",
+            "city": row[5] or "",
+            "scope": row[6],
+            "active": bool(row[7]),
+            "sort_order": int(row[8]),
+            "fingerprints": list(row[9]),
+            "inactive_fingerprints": list(row[10]),
         }
         for row in rows
     ]
@@ -206,11 +209,11 @@ def list_address_rows() -> list[dict]:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT address_id, legal_address, simple_address, format, city,
-                       scope, panel_group
+                SELECT address_id, legal_address, simple_address, number, format,
+                       city, scope, panel_group
                 FROM public.address_directory
                 WHERE active
-                ORDER BY address_id
+                ORDER BY sort_order, address_id
                 """
             )
             rows = cur.fetchall()
@@ -220,13 +223,53 @@ def list_address_rows() -> list[dict]:
             "address_id": int(row[0]),
             "legal_address": row[1],
             "simple_address": row[2],
-            "format": row[3] or "",
-            "city": row[4] or "",
-            "scope": row[5],
-            "panel_group": row[6],
+            "number": row[3] or "",
+            "format": row[4] or "",
+            "city": row[5] or "",
+            "scope": row[6],
+            "panel_group": row[7],
         }
         for row in rows
     ]
+
+
+def list_address_rows_grouped() -> dict:
+    """
+    Активные адреса для выбора пула (OCR / Нумерация), разложенные по группам.
+
+    `panel_group` — та же закладка, что у кнопок верхней панели. Возвращаем и
+    плоский список, и готовые группы, чтобы интерфейс не повторял правило
+    раскладки и мог одним кликом выбрать всю группу.
+    """
+
+    items = list_address_rows()
+    buckets: dict[str, list[dict]] = {}
+
+    for item in items:
+        buckets.setdefault(str(item.get("panel_group") or TAB_UNKNOWN), []).append(item)
+
+    groups = [
+        {
+            "key": key,
+            "label": TAB_LABELS.get(key, key),
+            "count": len(buckets[key]),
+            "items": buckets[key],
+        }
+        for key in TAB_LABELS
+        if key in buckets
+    ]
+
+    # Незнакомые закладки (например, старая строка) не теряем.
+    for key, values in buckets.items():
+        if key not in TAB_LABELS:
+            groups.append({
+                "key": key,
+                "label": key,
+                "count": len(values),
+                "items": values,
+            })
+
+    return {"items": items, "groups": groups}
 
 
 def address_ids_for_tab(tab: str) -> list[int]:
@@ -367,6 +410,7 @@ def create_address(
     *,
     legal_address: object = None,
     simple_address: object = None,
+    number: object = None,
     sort_order: object = 0,
     scope: object = "other",
 ) -> dict:
@@ -374,6 +418,7 @@ def create_address(
 
     legal = _clean_name(legal_address, field="legal_address")
     simple = _clean_name(simple_address, field="simple_address")
+    value_number = normalize_plate_number(number)
 
     if scope not in {"screens", "other"}:
         raise DirectoryError("scope must be 'screens' or 'other'")
@@ -399,11 +444,12 @@ def create_address(
                 cur.execute(
                     """
                     INSERT INTO public.address_directory
-                        (legal_address, simple_address, sort_order, scope, panel_group)
-                    VALUES (%s, %s, %s, %s, %s)
+                        (legal_address, simple_address, number, sort_order, scope,
+                         panel_group)
+                    VALUES (%s, %s, %s, %s, %s, %s)
                     RETURNING address_id
                     """,
-                    (legal, simple, order, scope, panel_group),
+                    (legal, simple, value_number, order, scope, panel_group),
                 )
             except Exception as exc:
                 message = str(exc)
@@ -425,6 +471,7 @@ def update_address(
     *,
     legal_address: object = None,
     simple_address: object = None,
+    number: object = None,
     active: object = None,
     sort_order: object = None,
 ) -> dict | None:
@@ -440,6 +487,10 @@ def update_address(
     if simple_address is not None:
         assignments.append("simple_address = %s")
         params.append(_clean_name(simple_address, field="simple_address"))
+
+    if number is not None:
+        assignments.append("number = %s")
+        params.append(normalize_plate_number(number))
 
     if active is not None:
         assignments.append("active = %s")
@@ -641,6 +692,67 @@ _CITY_HEADERS = {
     "населенный пункт 1",
 }
 
+# Номер конструкции (schema/064). В выгрузках его подписывают по-разному:
+# «Номер», «Номер конструкции», «Разр. №», «Разрешение». Значение приводим к
+# цифрам: OCR и XLS должны сравниваться одним ключом.
+_NUMBER_HEADERS = {
+    "номер",
+    "номер конструкции",
+    "номер щита",
+    "номер таблички",
+    "номер разрешения",
+    "разрешение",
+    "разр",
+    "разр №",
+    "plate",
+    "plate number",
+    "permit",
+    "permit number",
+    "number",
+}
+
+
+def normalize_plate_number(value: object) -> str:
+    """
+    Канонический номер таблички: только цифры.
+
+    «Разр. № 2683 М», «2683» и «№ 2683» дают один и тот же ключ «2683»;
+    длинный госномер «61-21-002-2025» — «61210022025». Пустое значение — "".
+    """
+
+    if value is None:
+        return ""
+
+    return "".join(re.findall(r"\d+", str(value)))
+
+
+def _normalize_address(value: object) -> str:
+    """
+    Строка для сравнения адресов: регистр, ё, кавычки и пунктуация не важны.
+
+    «ООО «Ромашка», ул. Мира, 1» и «ооо ромашка ул мира 1» совпадают.
+    """
+
+    text = " ".join(str(value or "").replace("\xa0", " ").split()).lower()
+    text = text.replace("ё", "е")
+    text = re.sub(r"[^\w\s]", " ", text)
+    return " ".join(text.split())
+
+
+def _address_similarity(left: object, right: object) -> float:
+    """Похожесть двух названий адреса (0…1); нужна для алиасов из XLS."""
+
+    first = _normalize_address(left)
+    second = _normalize_address(right)
+
+    if not first or not second:
+        return 0.0
+
+    if first == second:
+        return 1.0
+
+    return SequenceMatcher(None, first, second).ratio()
+
 # Шапка не обязана быть первой строкой: в выгрузках перед ней идут заголовок
 # отчёта, легенда и пустые строки. Ищем её в первых строках, как «Локатор».
 MAX_HEADER_SCAN_ROWS = 100
@@ -663,6 +775,8 @@ def _header_kind(title: str) -> str | None:
         return "city"
     if norm in _FORMAT_HEADERS or "формат" in norm:
         return "format"
+    if norm in _NUMBER_HEADERS or norm.startswith("номер") or "разр" in norm:
+        return "number"
     if norm in _SIMPLE_HEADERS or "упрощ" in norm:
         return "simple"
     if norm in _LEGAL_HEADERS or "юридическ" in norm or norm.startswith("наименован"):
@@ -697,7 +811,7 @@ def _cell(value: object) -> str:
 
 
 def _rows_from_bytes(content: bytes, filename: str) -> list[list[str]]:
-    """Raw rows from an .xlsx (openpyxl) or a text table (.csv/.tsv/.txt)."""
+    """Raw rows from an .xls (xlrd) / .xlsx (openpyxl) or a text table."""
 
     name = (filename or "").lower()
 
@@ -729,8 +843,28 @@ def _rows_from_bytes(content: bytes, filename: str) -> list[list[str]]:
 
         return rows
 
+    if name.endswith(".xls"):
+        # Старый бинарный Excel (.xls) — xlrd; .xlsx/.xlsm — openpyxl.
+        import xlrd
+
+        try:
+            book = xlrd.open_workbook(file_contents=content)
+        except Exception as exc:  # noqa: BLE001 - reported to the caller
+            raise DirectoryError("файл не читается как XLS") from exc
+
+        sheet = book.sheet_by_index(0)
+        rows = []
+
+        for row_index in range(sheet.nrows):
+            rows.append([_cell(cell) for cell in sheet.row_values(row_index)])
+
+            if len(rows) > MAX_IMPORT_ROWS:
+                break
+
+        return rows
+
     if not name.endswith((".xlsx", ".xlsm")):
-        raise DirectoryError("поддерживаются файлы .xlsx, .xlsm, .csv, .tsv")
+        raise DirectoryError("поддерживаются файлы .xls, .xlsx, .xlsm, .csv, .tsv")
 
     import io as _io
 
@@ -782,12 +916,14 @@ def parse_address_table(content: bytes, filename: str = "") -> list[dict]:
         simple_index: int | None = 1 if len(rows[0]) > 1 else None
         format_index = None
         city_index = None
+        number_index = None
         body = rows
     else:
         legal_index = mapping.get("legal")
         simple_index = mapping.get("simple")
         format_index = mapping.get("format")
         city_index = mapping.get("city")
+        number_index = mapping.get("number")
 
         if legal_index is None:
             legal_index = 0 if simple_index != 0 else None
@@ -813,12 +949,17 @@ def parse_address_table(content: bytes, filename: str = "") -> list[dict]:
             if city_index is not None and city_index < len(row)
             else ""
         )
+        value_number = normalize_plate_number(
+            row[number_index]
+            if number_index is not None and number_index < len(row)
+            else ""
+        )
 
         if not legal and not simple:
             continue
 
-        # Ключи «format» и «city» появляются только когда колонки есть в файле:
-        # старые выгрузки и тесты не обрастают пустыми полями.
+        # Ключи «format», «city» и «number» появляются только когда колонки
+        # есть в файле: старые выгрузки и тесты не обрастают пустыми полями.
         item = {"legal_address": legal, "simple_address": simple}
 
         if value_format:
@@ -827,9 +968,136 @@ def parse_address_table(content: bytes, filename: str = "") -> list[dict]:
         if value_city:
             item["city"] = value_city
 
+        if value_number:
+            item["number"] = value_number
+
         items.append(item)
 
     return items
+
+
+def _unpack_address_row(row):
+    """
+    Привести строку справочника к 8 полям.
+
+    Старые тесты/вызовы отдают 7 полей без `number`; schema/064 добавляет
+    `number` (4-е поле). Поддерживаем оба вида, чтобы импорт не падал.
+    """
+
+    if row is None:
+        return None
+
+    values = tuple(row)
+
+    if len(values) == 7:
+        return (*values[:3], "", *values[3:])
+
+    return values
+
+
+def _find_existing_address(
+    cur, legal: str, simple: str, number: str, candidates: list | None = None
+):
+    """
+    Найти существующий адрес для строки XLS.
+
+    Порядок: точное юридическое название → точный alias (`simple_address`) →
+    точный номер конструкции → похожесть названий (>= 0.90). Последний шаг
+    нужен, когда в файле название записано иначе («ООО Ромашка» / «Ромашка»),
+    но не должен склеивать разные адреса: берём только уверенное совпадение.
+    """
+
+    if legal:
+        cur.execute(
+            """
+            SELECT address_id, simple_address, legal_address, number, format, city,
+                   scope, panel_group
+            FROM public.address_directory
+            WHERE lower(btrim(legal_address)) = lower(btrim(%s))
+            """,
+            (legal,),
+        )
+        row = cur.fetchone()
+
+        if row is not None:
+            return _unpack_address_row(row)
+
+    if simple:
+        cur.execute(
+            """
+            SELECT address_id, simple_address, legal_address, number, format, city,
+                   scope, panel_group
+            FROM public.address_directory
+            WHERE lower(btrim(simple_address)) = lower(btrim(%s))
+            ORDER BY active DESC, address_id
+            LIMIT 1
+            """,
+            (simple,),
+        )
+        row = cur.fetchone()
+
+        if row is not None:
+            return _unpack_address_row(row)
+
+    if number:
+        cur.execute(
+            """
+            SELECT address_id, simple_address, legal_address, number, format, city,
+                   scope, panel_group
+            FROM public.address_directory
+            WHERE btrim(number) = %s
+            ORDER BY active DESC, address_id
+            LIMIT 1
+            """,
+            (number,),
+        )
+        row = cur.fetchone()
+
+        if row is not None:
+            return _unpack_address_row(row)
+
+    # Похожесть считаем в Python: справочник небольшой (сотни-тысячи строк),
+    # а pg_trgm на целевой базе может быть не установлен. Кандидатов можно
+    # передать заранее (`candidates`); иначе читаем один раз здесь.
+    if candidates is None:
+        try:
+            cur.execute(
+                """
+                SELECT address_id, simple_address, legal_address, number, format, city,
+                       scope, panel_group
+                FROM public.address_directory
+                WHERE btrim(legal_address) <> '' OR btrim(simple_address) <> ''
+                """
+            )
+            candidates = cur.fetchall()
+        except Exception:  # noqa: BLE001 - без списка остаётся exact
+            return None
+
+    best = None
+    best_score = 0.0
+    second_score = 0.0
+
+    for candidate in candidates:
+        if not isinstance(candidate, (tuple, list)) or len(candidate) < 3:
+            continue
+
+        candidate = _unpack_address_row(candidate)
+        score = max(
+            _address_similarity(legal, candidate[2]),
+            _address_similarity(legal, candidate[1]),
+        )
+
+        if score > best_score:
+            second_score = best_score
+            best_score = score
+            best = candidate
+        elif score > second_score:
+            second_score = score
+
+    if best is not None and best_score >= 0.90 and best_score - second_score >= 0.02:
+        return best
+
+    return None
 
 
 def import_addresses(
@@ -879,25 +1147,27 @@ def import_addresses(
                     errors.append(str(exc))
                     continue
 
-                if not legal and not simple:
+                value_number = normalize_plate_number(item.get("number"))
+
+                if not legal and not simple and not value_number:
                     skipped += 1
                     continue
 
-                existing = None
-
-                if legal:
-                    cur.execute(
-                        """
-                        SELECT address_id, simple_address, legal_address, format, city,
-                               scope, panel_group
-                        FROM public.address_directory
-                        WHERE lower(btrim(legal_address)) = lower(btrim(%s))
-                        """,
-                        (legal,),
-                    )
-                    existing = cur.fetchone()
+                # Умное сопоставление: точное юридическое имя → алиас → номер
+                # конструкции → уверенная похожесть названий. Так строка XLS
+                # с другим написанием обновляет существующий адрес, а не
+                # создаёт дубль (номера в файле и базе совпадают по цифрам).
+                existing = _find_existing_address(
+                    cur, legal, simple, value_number
+                )
 
                 if existing is None:
+                    # Номер без названия не создаёт адрес: CHECK
+                    # address_directory_named требует хотя бы одно имя.
+                    if not legal and not simple:
+                        skipped += 1
+                        continue
+
                     # Закладка кнопки верхней панели считается при разборе файла:
                     # списки меняются редко, а собирать их на каждый запрос незачем
                     # (задание, 28.10.2026; schema/056).
@@ -907,12 +1177,12 @@ def import_addresses(
                         cur.execute(
                             """
                             INSERT INTO public.address_directory
-                                (legal_address, simple_address, format, city, scope,
-                                 panel_group)
-                            VALUES (%s, %s, %s, %s, %s, %s)
+                                (legal_address, simple_address, number, format, city,
+                                 scope, panel_group)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s)
                             """,
-                            (legal, simple, value_format, value_city, scope,
-                             group_of_row),
+                            (legal, simple, value_number, value_format, value_city,
+                             scope, group_of_row),
                         )
                     created += 1
                     continue
@@ -921,6 +1191,7 @@ def import_addresses(
                     address_id,
                     current_simple,
                     current_legal,
+                    current_number,
                     current_format,
                     current_city,
                     current_scope,
@@ -968,6 +1239,21 @@ def import_addresses(
                             )
                             renamed += cur.rowcount
 
+                    updated_row = True
+
+                # Номер конструкции — графа из того же XLS. Пустая ячейка уже
+                # записанный номер не стирает: файл может быть частичной
+                # выгрузкой, а номер нужен OCR-маппингу.
+                if value_number and value_number != (current_number or ""):
+                    if not dry_run:
+                        cur.execute(
+                            """
+                            UPDATE public.address_directory
+                            SET number = %s, updated_at = CURRENT_TIMESTAMP
+                            WHERE address_id = %s
+                            """,
+                            (value_number, address_id),
+                        )
                     updated_row = True
 
                 # Формат — такая же графа файла: обновляем, когда он есть и

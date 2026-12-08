@@ -55,18 +55,26 @@ GPU не используется: скрипт требует CUDA_VISIBLE_DEVI
 4. API (scope read; searches_router)
 
   GET  /v1/search/visual/status
-       {available, vectors, dim, model, built_at, db_regions, stale, pending}
+       {available, vectors, dim, model, built_at, db_regions, top_k_default,
+        top_k_max, stale, pending}
        stale=True — в БД больше регионов, чем в индексе (ждёт ребилда);
        pending — векторы, поглощённые в память, но ещё не сброшенные на диск.
 
-  GET  /v1/search/visual?region_id=123&top_k=24
-  GET  /v1/search/visual?photo_id=PH_xxx&top_k=24&days=30
+  GET  /v1/search/visual?region_id=123
+  GET  /v1/search/visual?photo_id=PH_xxx&days=30
+       top_k необязателен: без него берётся SCENE_VISUAL_TOP_K (по умолчанию
+       200, раньше было захардкожено 24); потолок — SCENE_VISUAL_MAX_TOP_K
+       (по умолчанию 10000). Явно переданное top_k выше потолка даёт 422.
        Ровно один из region_id / photo_id (для фото — его первый кроп).
        days — окно по дате съёмки (photos.taken_at): 0 = всё время, иначе
        выдача режется диапазоном «сегодня − days». Совпадения с фото запроса
        исключаются. Ответ: matches[{region_id, photo_id, crop_path, score,
        crop_index, address_id, address, brand, client, taken_at,
-       created_at}], count. Ошибки: 404 (нет региона/фото в индексе), 503
+       created_at}], count, offset, has_more.
+       offset/limit — страница для ленивой подгрузки по скроллу: UI берёт
+       первые 60, затем догружает следующие порции; has_more показывает,
+       есть ли продолжение. Без limit используется top_k/настройка.
+       Ошибки: 404 (нет региона/фото в индексе), 503
        (индекс не собран/рассогласован), 422 (параметры).
 
   POST /v1/search/visual  (multipart: file, top_k)

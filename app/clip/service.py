@@ -47,7 +47,48 @@ PERSIST_INTERVAL_SEC = 600
 # Пул кандидатов при дата-фильтре: ближайшие top_k могут не попасть в
 # диапазон, поэтому ищем с запасом и режем после фильтрации.
 DAYS_POOL_MULTIPLIER = 4
-DAYS_POOL_MAX = 200
+# При глубокой пагинации пул должен расти вместе со смещением, иначе
+# страница за датами оборвётся раньше настоящего конца выдачи.
+DAYS_POOL_HARD_CAP = 100000
+
+
+def top_k_max() -> int:
+    """Жёсткий потолок выдачи; поднимается той же настройкой при необходимости."""
+
+    try:
+        return max(1, int(os.getenv("SCENE_VISUAL_MAX_TOP_K", "10000")))
+    except ValueError:
+        return 10000
+
+
+def top_k_default() -> int:
+    """Сколько похожих объявлений показывать по умолчанию."""
+
+    try:
+        default = max(1, int(os.getenv("SCENE_VISUAL_TOP_K", "200")))
+    except ValueError:
+        default = 200
+
+    return min(default, top_k_max())
+
+
+def resolve_top_k(value: int | None = None) -> int:
+    """Значение top_k из запроса или настройки, ограниченное потолком."""
+
+    if value is None:
+        return top_k_default()
+
+    return min(max(1, int(value)), top_k_max())
+
+
+def _page_params(
+    top_k: int | None, limit: int | None, offset: int
+) -> tuple[int, int]:
+    """Размер страницы и смещение для ленивой подгрузки по скроллу."""
+
+    return max(0, int(offset or 0)), resolve_top_k(
+        limit if limit is not None else top_k
+    )
 
 
 class ClipIndexUnavailable(RuntimeError):
@@ -551,7 +592,12 @@ def _filter_by_days(
 
 
 def search_by_region(
-    region_id: int, *, top_k: int = 24, days: int = 0
+    region_id: int,
+    *,
+    top_k: int | None = None,
+    days: int = 0,
+    offset: int = 0,
+    limit: int | None = None,
 ) -> dict:
     """Похожие кропы для сохранённого региона: модель не нужна."""
 
@@ -564,7 +610,12 @@ def search_by_region(
         raise KeyError(f"region {region_id} отсутствует в CLIP-индексе")
 
     return _similar_for_row(
-        position, top_k, days=days, query_region_id=int(region_id)
+        position,
+        top_k,
+        days=days,
+        offset=offset,
+        limit=limit,
+        query_region_id=int(region_id),
     )
 
 
@@ -636,7 +687,12 @@ def _photo_query_position(photo_id: str, positions: list[int]) -> int:
 
 
 def search_by_photo(
-    photo_id: str, *, top_k: int = 24, days: int = 0
+    photo_id: str,
+    *,
+    top_k: int | None = None,
+    days: int = 0,
+    offset: int = 0,
+    limit: int | None = None,
 ) -> dict:
     """
     Похожие кропы для фото.
@@ -658,12 +714,23 @@ def search_by_photo(
     position = _photo_query_position(str(photo_id), positions)
 
     return _similar_for_row(
-        position, top_k, days=days, query_photo_id=str(photo_id)
+        position,
+        top_k,
+        days=days,
+        offset=offset,
+        limit=limit,
+        query_photo_id=str(photo_id),
     )
 
 
 def _similar_for_row(
-    position: int, top_k: int, *, days: int = 0, **query_id
+    position: int,
+    top_k: int | None,
+    *,
+    days: int = 0,
+    offset: int = 0,
+    limit: int | None = None,
+    **query_id,
 ) -> dict:
     """Вектор строки из индекса → поиск с исключением самого фото."""
 
@@ -673,10 +740,16 @@ def _similar_for_row(
         vector = _state.index.reconstruct(int(position))
 
     photo_id = str(_state.rows[position]["photo_id"])
-    # С дата-фильтром ищем с запасом: ближайшие top_k могут не попасть
-    # в диапазон съёмки.
-    pool = top_k if days <= 0 else min(
-        DAYS_POOL_MAX, max(top_k, top_k * DAYS_POOL_MULTIPLIER)
+    offset, size = _page_params(top_k, limit, offset)
+    total = offset + size
+    # +1 кандидат, чтобы отличить «конец выдачи» от полной страницы.
+    requested = total + 1
+    # С дата-фильтром ищем с запасом: ближайшие total могут не попасть
+    # в диапазон съёмки. Пул растёт вместе с запрошенной страницей.
+    pool = (
+        requested
+        if days <= 0
+        else min(requested * DAYS_POOL_MULTIPLIER, DAYS_POOL_HARD_CAP)
     )
     matches = _search(
         np.asarray(vector, dtype="float32"),
@@ -685,31 +758,47 @@ def _similar_for_row(
         # «Похожие»: исключаем всё фото запроса.
         exclude_photo_id=photo_id,
     )
-    matches = _filter_by_days(_enrich(matches), days, top_k=top_k)
+    all_matches = _filter_by_days(_enrich(matches), days, top_k=requested)
+    page = all_matches[offset : offset + size]
     result = {
-        "matches": matches,
-        "count": len(matches),
+        "matches": page,
+        "count": len(page),
+        "offset": offset,
+        "has_more": len(all_matches) > offset + size,
         **query_id,
     }
     return result
 
 
 def search_by_image(
-    path: str | Path, *, top_k: int = 24, days: int = 0
+    path: str | Path,
+    *,
+    top_k: int | None = None,
+    days: int = 0,
+    offset: int = 0,
+    limit: int | None = None,
 ) -> dict:
     """Похожие кропы для загруженного изображения (кодирование на CPU)."""
 
     _absorb_pending()
     vector = embed_image(path)
-    pool = top_k if days <= 0 else min(
-        DAYS_POOL_MAX, max(top_k, top_k * DAYS_POOL_MULTIPLIER)
+    offset, size = _page_params(top_k, limit, offset)
+    total = offset + size
+    requested = total + 1
+    pool = (
+        requested
+        if days <= 0
+        else min(requested * DAYS_POOL_MULTIPLIER, DAYS_POOL_HARD_CAP)
     )
     matches = _search(vector, pool)
-    matches = _filter_by_days(_enrich(matches), days, top_k=top_k)
+    all_matches = _filter_by_days(_enrich(matches), days, top_k=requested)
+    page = all_matches[offset : offset + size]
     return {
         "query_image": str(path),
-        "matches": matches,
-        "count": len(matches),
+        "matches": page,
+        "count": len(page),
+        "offset": offset,
+        "has_more": len(all_matches) > offset + size,
     }
 
 
@@ -739,6 +828,8 @@ def status() -> dict:
         "model": _state.info.get("model", MODEL_ID),
         "built_at": _state.info.get("built_at"),
         "db_regions": db_regions,
+        "top_k_default": top_k_default(),
+        "top_k_max": top_k_max(),
         "stale": db_regions > len(_state.rows),
         # Поглощено из pending и ещё не сброшено на диск (наблюдаемость).
         "pending": _state.pending_absorbed,

@@ -11,7 +11,7 @@ from sklearn.cluster import AgglomerativeClustering
 PROJECT = Path(__file__).resolve().parent.parent
 
 FINGERPRINT_DIR = PROJECT / "data/fingerprints"
-INPUT_DIR = PROJECT / "data/input"
+INPUT_DIR = PROJECT / "data/samples"
 
 OUTPUT_DIR = PROJECT / "output/subclusters"
 
@@ -33,7 +33,7 @@ MAX_CLUSTERS = 3
 def find_image(img_name, fp_name):
 
     # основной вариант:
-    # data/input/89/89_01.JPG
+    # data/samples/89/89_01.JPG
     candidates = [
         INPUT_DIR / fp_name.split("_")[0] / img_name,
         INPUT_DIR / fp_name / img_name,

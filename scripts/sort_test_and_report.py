@@ -8,7 +8,7 @@ from pathlib import Path
 from collections import Counter, defaultdict
 from datetime import datetime
 
-INPUT_DIR = Path("data/input/test")
+INPUT_DIR = Path("data/samples/test")
 RECOGNITION_JSON = Path("/tmp/recognize_test.json")
 
 OUTPUT_DIR = Path("data/output_test")

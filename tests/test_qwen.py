@@ -1085,7 +1085,7 @@ def test_run_photo_drops_forbidden_words_from_the_card(monkeypatch, tmp_path):
     monkeypatch.setattr(
         processor,
         "analyze_image",
-        lambda path, config=None: (
+        lambda path, config=None, image=None: (
             {
                 "description": "Реклама щита, мат и акция",
                 "client": "МАТ",

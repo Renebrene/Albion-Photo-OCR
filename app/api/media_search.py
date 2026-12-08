@@ -29,9 +29,8 @@ from app.api.nl_search import MAX_TOTAL, PAGE_SIZE
 from app.clip import service as clip_service
 
 MAX_PER_TERM = PAGE_SIZE
-# Сколько CLIP-совпадений берём с кадра: визуальный источник — про кампании,
-# глубокий хвост одинаковых по вёрстке щитов не нужен.
-VISUAL_TOP_K = 24
+# CLIP-совпадения с кадра ограничены общей настройкой похожих объявлений
+# `SCENE_VISUAL_TOP_K` (см. app/clip/service.py).
 
 # The raw answer may still carry a literal <think> block; it is not a search
 # phrase, so it is dropped before the fallback text is used.
@@ -704,9 +703,7 @@ def run(
         visual_found = None
         if mode == "auto":
             try:
-                visual_found = clip_service.search_by_image(
-                    source["path"], top_k=VISUAL_TOP_K
-                )
+                visual_found = clip_service.search_by_image(source["path"])
             except Exception as exc:  # noqa: BLE001 - деградация вместо ошибки
                 visual_error = str(exc)
         if visual_found is not None:

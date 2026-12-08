@@ -5,12 +5,12 @@ Backfill image names + capture dates into existing fingerprint metadata.
 Fingerprints built before schema/024 have metadata.json with `image_names` but
 neither `image_meta` (name + capture date per photo) nor `source_folder`. The
 measurement window needs both, and the sources are still on disk under
-data/input/, so they can be filled in now - once the originals are gone, the
+data/samples/, so they can be filled in now - once the originals are gone, the
 information is lost.
 
 What it does, per fingerprint that lacks image_meta:
 
-  1. matches every `image_names` entry to a file under data/input/ (the folder
+  1. matches every `image_names` entry to a file under data/samples/ (the folder
      named after the fingerprint's address is preferred);
   2. reads the capture date (EXIF DateTimeOriginal, best-effort) of each match;
   3. rewrites metadata.json atomically, adding `image_meta` and `source_folder`

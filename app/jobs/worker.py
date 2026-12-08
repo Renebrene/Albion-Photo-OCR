@@ -132,6 +132,7 @@ def _execute(job: dict) -> dict:
         batch_id = int(payload["batch_id"])
         final = run_batch(
             batch_id,
+            device=(str(payload["device"]) if payload.get("device") else None),
             control=job_control(int(job["id"])),
             recover_running=int(job.get("attempts") or 1) > 1,
         )
@@ -260,6 +261,14 @@ def _execute(job: dict) -> dict:
         from app.billboard.pipeline import run_detect
 
         return run_detect(str(payload["photo_id"]))
+
+    if job_type == "OCR_NUMBER":
+        from app.billboard import ocr as ocr_module
+
+        return ocr_module.run(
+            payload,
+            control=job_control(int(job["id"])),
+        )
 
     if job_type == "FINGERPRINT_BUILD":
         from app.pipeline.build import build_fingerprint
@@ -432,6 +441,16 @@ def _execute(job: dict) -> dict:
         return originals_check.run(
             control=job_control(int(job["id"])),
             decode=bool(payload.get("decode")),
+        )
+
+    if job_type == "REPOINT_ORIGINALS":
+        from app.originals import repoint as originals_repoint
+
+        return originals_repoint.run(
+            from_folder=str(payload.get("from_folder") or ""),
+            scope=(str(payload["scope"]).strip() or None) if payload.get("scope") is not None else None,
+            apply=bool(payload.get("apply")),
+            control=job_control(int(job["id"])),
         )
 
     raise ValueError(f"Unsupported job type: {job_type}")

@@ -451,3 +451,24 @@ def test_review_count_matches_the_threshold(corpus):
     assert repository.review_count(0.60) == len({no_match})
     # 0/0 выключает оба порога, но не выдумывает адрес там, где его нет.
     assert repository.review_count(0, 0) == len({no_match})
+
+
+def test_unresolved_filter_is_recognised():
+    assert repository.UNRESOLVED_ADDRESS_ID == "unresolved"
+    assert repository.UNRESOLVED_ADDRESS_VALUE == "addr:unresolved"
+
+
+def test_unresolved_bucket_bypasses_recognized_only():
+    """
+    «Нераспознанные» — это фото НЕ распознанные, поэтому recognized_only
+    должен уступать корзине. Регрессия: грид по подкорзине был пуст, хотя
+    панель показывала 5 фото.
+    """
+
+    where, _params = repository._photo_where(
+        addresses=["addr:unresolved:number_not_in_pool"],
+        recognized_only=True,
+    )
+
+    assert repository._recognized_sql("t") not in where
+    assert "public.hybrid_results" in where

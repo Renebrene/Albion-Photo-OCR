@@ -94,6 +94,7 @@ function addressPanelParams(state) {
     dateTo: state.dateTo,
     dateMode: state.dateMode,
     group: state.group || null,
+    includeUnresolved: Boolean(state.includeUnresolved),
     collectionIds: [
       ...state.addressCollectionIds,
       ...state.clientCollectionIds,
@@ -175,6 +176,10 @@ export const usePhotosStore = defineStore('photos', {
     // Группа верхней панели (задание, п. 7): грид показывает только адреса
     // этой закладки. Пусто — без ограничения (для старых ссылок и тестов).
     group: null,
+
+    // Тестовый режим администратора: в панели адресов строка
+    // «Нераспознанные» (низкая уверенность + номер таблички не помог).
+    includeUnresolved: false,
 
     // active filters (addresses/clients are multi-select arrays)
     query: '',

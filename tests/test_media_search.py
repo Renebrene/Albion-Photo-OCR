@@ -510,6 +510,27 @@ def test_media_search_endpoint_enqueues_a_job(query_dir):
     jobs_db.mark_cancelled(job_id)
 
 
+def test_media_search_job_lookup_returns_job_json(monkeypatch):
+    """Регрессия: роут без `return` отдавал `null`, и фронтенд падал."""
+
+    from app.jobs import database as jobs_db
+
+    fake = {
+        "id": 42,
+        "job_type": "MEDIA_SEARCH",
+        "status": "DONE",
+        "result": {"count": 1},
+    }
+    monkeypatch.setattr(
+        jobs_db, "get_job", lambda job_id: fake if job_id == 42 else None
+    )
+
+    response = client.get("/api/v1/jobs/media-search/42")
+
+    assert response.status_code == 200
+    assert response.json() == fake
+
+
 @requires_db
 def test_media_search_job_lookup_rejects_other_job_types():
     response = client.get("/api/v1/jobs/media-search/999999999")

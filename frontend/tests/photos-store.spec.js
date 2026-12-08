@@ -144,6 +144,24 @@ describe('photos store', () => {
     expect(url).toContain('client=%D0%9C%D0%B0%D1%80%D0%BA%D0%B5%D1%82')
   })
 
+  it('filters the grid by unresolved sub-buckets', async () => {
+    const store = usePhotosStore()
+    store.selectedAddresses = [
+      'addr:unresolved',
+      'addr:unresolved:no_number',
+      'addr:unresolved:number_mismatch',
+    ]
+
+    await store.refresh()
+
+    const url = lastPhotosUrl()
+    // Подкорзины едут теми же повторяющимися address=..., что и адреса:
+    // сервер объединяет их по OR.
+    expect(url).toContain('address=addr%3Aunresolved&')
+    expect(url).toContain('address=addr%3Aunresolved%3Ano_number')
+    expect(url).toContain('address=addr%3Aunresolved%3Anumber_mismatch')
+  })
+
   it('toggles and clears the selection', () => {
     const store = usePhotosStore()
     store.toggleSelected('PH_a')

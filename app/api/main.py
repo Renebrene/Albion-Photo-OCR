@@ -15,11 +15,17 @@ app/api/auth.py). Set SCENE_AUTH_REQUIRED=0 only for trusted local development.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
 from app.api.auth import validate_token_config
@@ -63,6 +69,27 @@ SPA_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 # не нужен, а `<img src="/api/v1/photos/…/previews/small">` авторизуется
 # кукой (её сервер ставит при входе и принимает для GET/HEAD).
 MOBILE_DIST = Path(__file__).resolve().parents[2] / "mobile"
+
+# Android Chrome отказывается устанавливать корень `/`: это десктопная SPA
+# без web-app manifest, и `Page.getInstallabilityErrors` возвращает
+# `no-manifest`. Само мобильное приложение живёт на `/mobile/` и
+# устанавливается без ошибок, поэтому смартфон с корня уводим туда.
+# `?desktop=1` оставляет возможность открыть полную версию на планшете.
+_MOBILE_UA_RE = re.compile(
+    r"(Android|iPhone|iPad|iPod|Mobile|Windows Phone|Opera Mini|IEMobile)",
+    re.IGNORECASE,
+)
+
+
+def _wants_mobile(request: Request) -> bool:
+    """Мобильный браузер, которому нужен установимый PWA-адрес."""
+
+    if request.query_params.get("desktop", "").lower() in {"1", "true", "yes"}:
+        return False
+
+    user_agent = request.headers.get("user-agent", "")
+
+    return bool(_MOBILE_UA_RE.search(user_agent))
 
 
 def create_app() -> FastAPI:
@@ -148,6 +175,33 @@ def create_app() -> FastAPI:
             response.headers.setdefault("Vary", "Accept-Encoding")
 
         return response
+
+    @app.middleware("http")
+    async def _mobile_root_to_pwa(request: Request, call_next):
+        """
+        С Android/iOS корень ведёт на устанавливаемый `/mobile/`.
+
+        У корня нет manifest, поэтому Chrome показывает «приложение нельзя
+        установить». У `/mobile/` манифест, иконки и service worker полные —
+        проверено через CDP `Page.getInstallabilityErrors` (пустой список).
+        """
+
+        if (
+            request.method in {"GET", "HEAD"}
+            and request.url.path in {"/", "/index.html"}
+            and _wants_mobile(request)
+            and MOBILE_DIST.is_dir()
+        ):
+            query = request.url.query
+            target = "/mobile/" + (f"?{query}" if query else "")
+
+            return RedirectResponse(
+                target,
+                status_code=302,
+                headers={"Vary": "User-Agent"},
+            )
+
+        return await call_next(request)
 
     app.include_router(public_router, prefix="/api")
     app.include_router(read_router, prefix="/api")

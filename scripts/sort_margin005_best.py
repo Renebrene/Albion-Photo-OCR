@@ -13,7 +13,7 @@ INPUT_CSV = (
     / "output/benchmark_components/full_analysis/margin_best.csv"
 )
 
-SOURCE_DIR = PROJECT / "data/input/test"
+SOURCE_DIR = PROJECT / "data/samples/test"
 
 OUTPUT_DIR = PROJECT / "output/visual_check_margin005"
 

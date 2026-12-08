@@ -37,6 +37,10 @@ JOB_TYPES = {
     # Полный обход оригиналов (57 тыс. stat) — тяжёлая диагностика из
     # технического раздела, поэтому тоже заданием, а не в HTTP.
     "ORIGINALS_CHECK",
+    # Перевеска путей/имён на найденные копии (переименование/перекладка).
+    "REPOINT_ORIGINALS",
+    # Распознавание номеров табличек под щитами (OCR_NUMBER).
+    "OCR_NUMBER",
 }
 
 _JOB_COLUMNS = (
@@ -348,6 +352,55 @@ def enqueue_originals_check(*, decode: bool = False) -> int | None:
             )
             row = cur.fetchone()
 
+            return int(row[0]) if row is not None else None
+
+
+def enqueue_repoint_originals(
+    *, from_folder: str, scope: str | None = None, apply: bool = False
+) -> int | None:
+    """
+    Поставить перевеску путей/имён на найденные копии.
+
+    Дедуп: пока такой же job (тот же from_folder/scope/apply) в очереди/в работе —
+    возвращаем его id.
+    """
+    payload = {
+        "from_folder": str(from_folder),
+        "scope": (str(scope).strip() or None) if scope is not None else None,
+        "apply": bool(apply),
+    }
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.job_queue (job_type, payload, status)
+                SELECT 'REPOINT_ORIGINALS', %s, 'PENDING'
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM public.job_queue
+                    WHERE job_type = 'REPOINT_ORIGINALS'
+                      AND status IN ('PENDING', 'RUNNING')
+                      AND payload = %s
+                )
+                RETURNING id
+                """,
+                (Json(payload), Json(payload)),
+            )
+            row = cur.fetchone()
+            if row is not None:
+                return int(row[0])
+
+            cur.execute(
+                """
+                SELECT id FROM public.job_queue
+                WHERE job_type = 'REPOINT_ORIGINALS'
+                  AND status IN ('PENDING', 'RUNNING')
+                  AND payload = %s
+                ORDER BY id
+                LIMIT 1
+                """,
+                (Json(payload),),
+            )
+            row = cur.fetchone()
             return int(row[0]) if row is not None else None
 
 

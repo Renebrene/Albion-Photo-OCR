@@ -1,8 +1,8 @@
 """
 Сцены в папках со снимками: отчёт о выборке 20–30 кадров.
 
-    python scripts/scene_clusters.py --root data/input
-    python scripts/scene_clusters.py --root data/input --json data/output/scenes.json
+    python scripts/scene_clusters.py --root data/samples
+    python scripts/scene_clusters.py --root data/samples --json data/output/scenes.json
 
 Сам отбор живёт в `app/core/scene_select.py` — его же использует сборка слепка
 и замерный стенд, чтобы правила не разъезжались. Здесь только обход папок и
@@ -70,7 +70,7 @@ def print_k_curve(result: dict, tail: int = 8) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="сцены в папках со снимками")
-    parser.add_argument("--root", type=Path, default=Path("data/input"))
+    parser.add_argument("--root", type=Path, default=Path("data/samples"))
     parser.add_argument(
         "--workers",
         type=int,

@@ -177,12 +177,17 @@ describe('AddressDirectory.vue', () => {
 
     global.fetch.mockClear()
 
-    const preview = wrapper
+    await wrapper
       .findAll('button')
-      .find((button) => button.text().includes('Предпросмотр'))
+      .find((button) => button.text().includes('Найти файл'))
+      .trigger('click')
+    await flushPromises()
+
+    const preview = [...document.body.querySelectorAll('button')]
+      .find((button) => button.textContent.includes('Проверить без записи'))
 
     expect(preview).toBeTruthy()
-    await preview.trigger('click')
+    preview.click()
     await chooseFile(wrapper)
 
     expect(importCalls).toHaveLength(1)
@@ -206,11 +211,16 @@ describe('AddressDirectory.vue', () => {
 
     global.fetch.mockClear()
 
-    const button = wrapper
+    await wrapper
       .findAll('button')
-      .find((element) => element.text().includes('Импорт из XLSX / CSV'))
+      .find((element) => element.text().includes('Найти файл'))
+      .trigger('click')
+    await flushPromises()
 
-    await button.trigger('click')
+    const button = [...document.body.querySelectorAll('button')]
+      .find((element) => element.textContent.includes('Импортировать'))
+
+    button.click()
     await chooseFile(wrapper)
 
     expect(importCalls).toHaveLength(1)
@@ -257,6 +267,7 @@ describe('AddressDirectory.vue', () => {
       {
         legal_address: 'ООО «Тюльпан», ул. Садовая, 7',
         simple_address: 'Садовая 7',
+        number: null,
         // Новый адрес попадает в открытую закладку («Экраны» по умолчанию).
         scope: 'screens',
       },

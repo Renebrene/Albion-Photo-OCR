@@ -28,10 +28,10 @@
    равномерно добирается по папке), больше 30 — схлопываем.
 5. **Кадр на сцену.** Из каждого кластера берётся медоид — ближайший к центру.
 
-## Сколько сцен в папках (20 папок `data/input`)
+## Сколько сцен в папках (20 папок `data/samples`)
 
 ```
-python scripts/scene_clusters.py --root data/input --json data/output/scenes.json
+python scripts/scene_clusters.py --root data/samples --json data/output/scenes.json
 ```
 
 | Сцен нашлось | Папки |
@@ -98,7 +98,7 @@ python scripts/fingerprint_size_experiment.py --select scene --scene-sets v34,v3
 
 ```bash
 # отчёт по папкам: сколько серий, сцен, что выбрано
-.venv/bin/python scripts/scene_clusters.py --root data/input --json data/output/scenes.json
+.venv/bin/python scripts/scene_clusters.py --root data/samples --json data/output/scenes.json
 
 # слепки по новым правилам + прогон корпуса + сравнение
 .venv/bin/python scripts/fingerprint_size_experiment.py --select scene --scene-sets v34,v34nd

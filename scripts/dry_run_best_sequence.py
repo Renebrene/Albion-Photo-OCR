@@ -12,7 +12,7 @@ CSV_PATH = (
     / "output/benchmark_components/full_analysis/margin_best.csv"
 )
 
-INPUT_DIR = PROJECT / "data/input/test"
+INPUT_DIR = PROJECT / "data/samples/test"
 
 # Смотрим немного шире старого порога 0.005.
 MARGIN_LIMIT = 0.020

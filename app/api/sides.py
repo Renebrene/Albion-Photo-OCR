@@ -117,6 +117,9 @@ def group_surfaces(rows: list[dict]) -> list[dict]:
                 "side": parent_side(side, item.get("format")),
                 "city": item.get("city") or "",
                 "scope": item.get("scope") or "",
+                # Номер конструкции (schema/064): у стороны берём первый
+                # заполненный; на поверхности номер остаётся своим.
+                "number": item.get("number") or "",
                 # Короткое имя берём с первой поверхности, где оно заполнено:
                 # это подпись адреса, а не отдельной поверхности.
                 "simple": "",
@@ -128,11 +131,15 @@ def group_surfaces(rows: list[dict]) -> list[dict]:
         if not group["simple"] and item.get("simple_address"):
             group["simple"] = item["simple_address"]
 
+        if not group.get("number") and item.get("number"):
+            group["number"] = item["number"]
+
         group["surfaces"].append(
             {
                 "address_id": item.get("address_id"),
                 "legal_address": item.get("legal_address"),
                 "simple_address": item.get("simple_address") or "",
+                "number": item.get("number") or "",
                 "side": side,
                 "fingerprints": list(item.get("fingerprints") or []),
                 # Архивные слепки показываются серым, но не выбираются.

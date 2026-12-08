@@ -349,23 +349,38 @@ async function repointOriginalsAction(apply) {
   repointBusy.value = apply ? 'apply' : 'check'
   repointError.value = ''
   try {
-    const result = await repointOriginalsApi({ from_folder: fromFolder, apply })
-    repointResult.value = result
-    if (apply) {
-      Notify.create({
-        type: result.updated ? 'positive' : 'info',
-        message: result.updated
-          ? `Перевешено записей: ${result.updated}`
-          : 'Нечего перевешивать (совпадений не найдено)',
-      })
-      loadPreviews()
-    } else {
-      Notify.create({
-        type: result.repairable_count ? 'info' : 'positive',
-        message: result.repairable_count
-          ? `Найдены копии для ${result.repairable_count} записей (без файла: ${result.broken})`
-          : `Совпадений нет (без файла: ${result.broken}, на месте: ${result.already_ok})`,
-      })
+    const queued = await repointOriginalsApi({ from_folder: fromFolder, apply })
+    const jobId = queued?.job_id
+    if (!jobId) throw new Error('Не удалось поставить задание перевески')
+    // Poll job (scan can take minutes on full folder).
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500))
+      const j = await fetchJob(jobId)
+      if (j.status === 'DONE') {
+        const result = j.result || {}
+        repointResult.value = result
+        if (apply) {
+          Notify.create({
+            type: result.updated ? 'positive' : 'info',
+            message: result.updated
+              ? `Перевешено записей: ${result.updated}`
+              : 'Нечего перевешивать (совпадений не найдено)',
+          })
+          loadPreviews()
+        } else {
+          Notify.create({
+            type: result.repairable_count ? 'info' : 'positive',
+            message: result.repairable_count
+              ? `Найдены копии для ${result.repairable_count} записей (без файла: ${result.broken})`
+              : `Совпадений нет (без файла: ${result.broken}, на месте: ${result.already_ok})`,
+          })
+        }
+        return
+      }
+      if (j.status === 'FAILED' || j.status === 'CANCELLED') {
+        throw new Error(j.error_message || `Задание ${j.status}`)
+      }
+      // RUNNING/PENDING — keep polling
     }
   } catch (err) {
     repointError.value = err.message

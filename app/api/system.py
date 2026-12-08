@@ -266,7 +266,10 @@ def build_alerts(
     rate = network.get("rate_mbps")
     file_jobs = sum(
         count for job_type, count in active_jobs.items()
-        if job_type in {"INGEST_DIR", "PHOTO_PREVIEW", "BILLBOARD_DETECT", "QWEN_PHOTO"}
+        if job_type in {
+            "INGEST_DIR", "PHOTO_PREVIEW", "BILLBOARD_DETECT", "QWEN_PHOTO",
+            "OCR_NUMBER",
+        }
     )
 
     if rate is not None and file_jobs and rate < ALERT_NETWORK_MBPS:

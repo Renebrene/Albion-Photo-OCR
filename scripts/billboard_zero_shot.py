@@ -113,7 +113,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", nargs="*", help="пути к фото")
     parser.add_argument("--corpus", type=int, metavar="N",
-                        help="прогнать первые N фото из data/input/")
+                        help="прогнать первые N фото из data/samples/")
     parser.add_argument("--min-score", type=float, default=SCORE_MIN)
     args = parser.parse_args()
 
@@ -121,7 +121,7 @@ def main() -> int:
 
     paths: list[Path] = [Path(p) for p in args.images]
     if args.corpus:
-        roots = [REPO_ROOT / "data/input"]
+        roots = [REPO_ROOT / "data/samples"]
         corpus = sorted(
             p for root in roots for p in root.rglob("*")
             if p.suffix.lower() in {".jpg", ".jpeg", ".png"}

@@ -112,10 +112,10 @@ def measure(callable_):
 
 
 def pick_photos(limit: int) -> list[Path]:
-    root = REPO / "data/input"
+    root = REPO / "data/samples"
 
     if not root.is_dir():
-        raise SystemExit("data/input is missing")
+        raise SystemExit("data/samples is missing")
 
     best: list[Path] = []
 
@@ -129,7 +129,7 @@ def pick_photos(limit: int) -> list[Path]:
             best = photos
 
     if not best:
-        raise SystemExit("no photos found under data/input")
+        raise SystemExit("no photos found under data/samples")
 
     return best[:limit]
 

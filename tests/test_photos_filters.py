@@ -177,6 +177,7 @@ def test_addresses_pass_the_selected_period(monkeypatch):
         "date_mode": "capture",
         "clients": None,
         "group": None,
+        "include_unresolved": False,
     }
 
 
@@ -608,3 +609,62 @@ def test_qwen_stats_report_the_queue_separately(monkeypatch):
     assert body["queue"] == {"PENDING": 7}
     # Статусы строк остаются в ответе: по ним карточка показывает корпус.
     assert body["counts"]["RUNNING"] == 2
+
+
+def test_service_address_values_survive_the_group_scope():
+    """Корзины и подкорзины не адреса группы: их нельзя выбрасывать."""
+
+    from app.api import routes
+
+    for value in (
+        "addr:review",
+        "addr:unresolved",
+        "addr:unresolved:no_number",
+        "addr:unresolved:number_not_in_pool",
+    ):
+        assert routes._service_address_value(value) is True
+
+    for value in ("addr:51", "51_v33", "", None):
+        assert routes._service_address_value(value) is False
+
+
+def test_group_scope_keeps_unresolved_sub_bucket(monkeypatch):
+    """Регрессия: с активной группой фильтр по подкорзине исчезал."""
+
+    from app.api import routes
+
+    seen: dict = {}
+
+    def fake_list(**kwargs):
+        seen.update(kwargs)
+        return [], None
+
+    monkeypatch.setattr(routes.repository, "list_photos", fake_list)
+    monkeypatch.setattr(routes.repository, "count_photos", lambda **kwargs: 0)
+    monkeypatch.setattr(routes.directory_mod, "address_ids_for_tab", lambda _tab: [140])
+    monkeypatch.setattr(routes.cache, "cached", lambda _key, load: load())
+
+    routes.list_photos(
+        limit=50,
+        cursor=None,
+        q=None,
+        address=["addr:unresolved:no_number"],
+        client=None,
+        brand=None,
+        tag=None,
+        category=None,
+        date_from=None,
+        date_to=None,
+        date_mode="upload",
+        combine="union",
+        collection_id=None,
+        ids=None,
+        nl_job_id=None,
+        group="screens",
+        count=False,
+        principal=None,
+        sort="photo_id",
+        order="asc",
+    )
+
+    assert seen["addresses"] == ["addr:unresolved:no_number"]

@@ -167,3 +167,25 @@ def test_scheduler_returns_launch_busy_when_gate_is_taken(monkeypatch):
     monkeypatch.setattr(coordination, "launch_guard", busy_guard)
 
     assert automation.run_tick() == {"skipped": "launch_busy"}
+
+
+def test_activity_endpoint_reports_numbering(monkeypatch):
+    monkeypatch.setattr(
+        coordination,
+        "active_operation",
+        lambda: {
+            "kind": "ocr",
+            "stage": "OCR",
+            "done": 1300,
+            "total": 44159,
+            "status": "RUNNING",
+        },
+    )
+
+    response = client.get("/api/v1/runs/activity")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["active"]["kind"] == "ocr"
+    assert "нумерация" in body["message"]
+    assert "1300 / 44159" in body["message"]

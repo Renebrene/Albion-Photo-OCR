@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parent.parent
 OUT_DIR = REPO / "data/output/qwen_model_compare"
 OLLAMA = "http://127.0.0.1:11434"
 
-DEFAULT_MODELS = ["qwen3-vl:4b-instruct", "qwen2.5vl:7b"]
+DEFAULT_MODELS = ["qwen3-vl:4b-instruct", "qwen3-vl:8b"]
 
 PROMPT = (
     "Ты анализируешь вырезанный рекламный щит (баннер). "

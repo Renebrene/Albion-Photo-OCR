@@ -11,7 +11,7 @@ import psutil
 
 
 PROJECT = Path(__file__).resolve().parent.parent
-TEST_DIR = PROJECT / "data/input/test"
+TEST_DIR = PROJECT / "data/samples/test"
 OUT_DIR = PROJECT / "data/output/benchmark_v1"
 
 FINGERPRINTS = [f"{i}_v33" for i in range(78, 96)]

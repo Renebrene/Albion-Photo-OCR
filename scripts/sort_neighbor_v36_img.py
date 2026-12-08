@@ -7,7 +7,7 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
 
-INPUT_DIR = PROJECT / "data/input/test_img"
+INPUT_DIR = PROJECT / "data/samples/test_img"
 SOURCE_JSON = PROJECT / "data/output/benchmark_img/benchmark.json"
 
 OUTPUT_DIR = PROJECT / "output/neighbor_v36_img"

@@ -23,7 +23,7 @@ def page():
         with ui.tab_panel(create_tab):
             ui.label("Новый визуальный слепок").classes("text-2xl")
             fp_id = ui.input("ID локации / конструкции", placeholder="78").classes("w-96")
-            folder = ui.input("Папка эталонных фотографий", value="data/input/78").classes("w-full")
+            folder = ui.input("Папка эталонных фотографий", value="data/samples/78").classes("w-full")
             info = ui.label("")
 
             def create():
@@ -37,7 +37,7 @@ def page():
 
         with ui.tab_panel(recognize_tab):
             ui.label("Распознавание папки").classes("text-2xl")
-            folder2 = ui.input("Папка", value="data/input/new").classes("w-full")
+            folder2 = ui.input("Папка", value="data/samples/new").classes("w-full")
             topk = ui.number("Top-K", value=5, min=1, max=20).classes("w-32")
             threshold = ui.number("Порог", value=0.65, min=0, max=1, step=0.01).classes("w-32")
             results_box = ui.column().classes("w-full")
