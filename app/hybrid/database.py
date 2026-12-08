@@ -582,7 +582,10 @@ def get_run_items(
 
             from app.hybrid.series import series_consensus, plate_series_corrections
 
-            corrections = plate_series_corrections(items)
+            corrections = plate_series_corrections(
+                items,
+                known_plates=set(plate_addresses.keys()),
+            )
             if corrections:
                 corrected: list[HybridWorkItem] = []
                 for item in items:
