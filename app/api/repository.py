@@ -461,8 +461,20 @@ def _verdict_source_sql(
         + f", (CASE WHEN {threshold} THEN {alias}.final_id END) AS addr_fp "
         + f", COALESCE({alias}.has_verdict, FALSE) AS has_verdict "
         + f", {alias}.confidence AS confidence "
-        + f", (SELECT pp.plate_number FROM public.photo_plate AS pp "
-        + f"   WHERE pp.photo_id = {photo_ref}.photo_id) AS plate_number "
+        + ", (SELECT pr.plate_number FROM public.photo_regions pr"
+        + f" WHERE pr.photo_id = {photo_ref}.photo_id"
+        + "   AND pr.kind = 'billboard' AND pr.plate_status = 'DONE' AND pr.plate_number IS NOT NULL"
+        + " GROUP BY pr.plate_number"
+        + " ORDER BY"
+        + "   CASE WHEN (SELECT count(DISTINCT pr2.plate_number) FROM public.photo_regions pr2"
+        + f"              WHERE pr2.photo_id = {photo_ref}.photo_id AND pr2.kind='billboard'"
+        + "                AND pr2.plate_status='DONE' AND pr2.plate_number IS NOT NULL) > 1"
+        + "        THEN max(pr.bbox_x + COALESCE(pr.bbox_w, 0)) END DESC NULLS LAST,"
+        + "   max(COALESCE(pr.plate_confidence, 0.0)) DESC,"
+        + "   count(*) DESC,"
+        + "   max(pr.bbox_x + COALESCE(pr.bbox_w, 0)) DESC NULLS LAST,"
+        + "   min(pr.region_id) ASC"
+        + " LIMIT 1) AS plate_number "
         + f"FROM public.photos AS {photo_ref} "
         + _latest_verdict_lateral_sql(photo_ref, alias)
         + " "
@@ -625,7 +637,43 @@ _PHOTO_BASE = """
         ) AS plate_address_name
     FROM public.photos AS p
     LEFT JOIN public.photo_qwen AS q ON q.photo_id = p.photo_id
-    LEFT JOIN public.photo_plate AS pp ON pp.photo_id = p.photo_id
+    LEFT JOIN LATERAL (
+        WITH aggregated AS (
+            SELECT pr.photo_id,
+                   pr.plate_number,
+                   max(COALESCE(pr.plate_confidence, 0.0)) AS plate_confidence,
+                   count(*) AS region_count,
+                   max(pr.bbox_x + COALESCE(pr.bbox_w, 0)) AS right_edge,
+                   min(pr.region_id) AS first_region_id
+            FROM public.photo_regions AS pr
+            WHERE pr.photo_id = p.photo_id
+              AND pr.kind = 'billboard'
+              AND pr.plate_status = 'DONE'
+              AND pr.plate_number IS NOT NULL
+            GROUP BY pr.photo_id, pr.plate_number
+        ),
+        counts AS (
+            SELECT photo_id, count(DISTINCT plate_number) AS plate_options
+            FROM aggregated
+            GROUP BY photo_id
+        ),
+        ranked AS (
+            SELECT a.photo_id,
+                   a.plate_number,
+                   row_number() OVER (
+                       PARTITION BY a.photo_id
+                       ORDER BY
+                           CASE WHEN c.plate_options > 1 THEN a.right_edge END DESC NULLS LAST,
+                           a.plate_confidence DESC,
+                           a.region_count DESC,
+                           a.right_edge DESC NULLS LAST,
+                           a.first_region_id ASC
+                   ) AS rank
+            FROM aggregated AS a
+            JOIN counts AS c USING (photo_id)
+        )
+        SELECT plate_number FROM ranked WHERE rank = 1
+    ) AS pp ON TRUE
     WHERE """ + _PREVIEW_READY_SQL + """
 """
 
