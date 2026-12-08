@@ -1046,6 +1046,12 @@ export function fetchOriginalsCheckLatest() {
   return getJson(`${BASE}/v1/originals/check/latest`)
 }
 
+// Перевеска source_path/filename на найденные копии (переименование/перекладка).
+// Скан папки может занять >30с, поэтому таймаут увеличен.
+export function repointOriginals(payload) {
+  return requestJson(`${BASE}/v1/originals/repoint`, { method: 'POST', body: payload, timeoutMs: 300000 })
+}
+
 // --- Бэкапы (технический раздел → Данные) ------------------------------------
 // Читать может любой вошедший, запускать и восстанавливать — только
 // Администратор: это scope settings:write.

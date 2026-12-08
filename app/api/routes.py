@@ -1198,6 +1198,81 @@ def get_original_status(photo_id: str) -> dict:
     }
 
 
+def _repoint_module():
+    import importlib.util
+    from pathlib import Path as _Path
+
+    script = _Path(__file__).resolve().parents[2] / "scripts" / "repair_missing_originals.py"
+    spec = importlib.util.spec_from_file_location("repair_missing_originals", script)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@jobs_router.post(
+    "/v1/originals/repoint",
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def repoint_originals(payload: dict) -> dict:
+    """
+    Перевесить source_path/filename на найденные копии (переименование/перекладка).
+
+    По умолчанию dry-run (apply=false): только показывает, что изменится.
+    apply=true — обновляет только source_path и filename; photo_id/превью/DINO/
+    HYBRID/QWEN не меняются. Перед записью скрипт сохраняет отчёт в data/reports/.
+    """
+    from pathlib import Path as _Path
+
+    from_folder = str((payload or {}).get("from_folder") or "").strip()
+    scope = (payload or {}).get("scope")
+    scope = str(scope).strip() or None if scope is not None else None
+    do_apply = bool((payload or {}).get("apply"))
+
+    if not from_folder:
+        raise HTTPException(status_code=422, detail="from_folder is required")
+    folder = _Path(from_folder).expanduser()
+    if not folder.is_dir():
+        raise HTTPException(status_code=422, detail=f"folder not found: {folder}")
+
+    mod = _repoint_module()
+    rows = mod._rows(scope)
+    candidates = mod.scan_folder(folder)
+    result = mod.plan(rows, candidates)
+
+    report_path = None
+    updated = 0
+    if do_apply:
+        updated, rp = mod.apply(result["repairable"])
+        report_path = str(rp) if rp else None
+        # пересчитать после применения
+        rows2 = mod._rows(scope)
+        result2 = mod.plan(rows2, candidates)
+        result = result2
+
+    return {
+        "checked": result["checked"],
+        "already_ok": result["already_ok"],
+        "broken": len(result["broken"]),
+        "repairable": [
+            {
+                "photo_id": x["photo_id"],
+                "old_path": x["old_path"],
+                "old_filename": x["old_filename"],
+                "new_path": x["new_path"],
+                "new_filename": x["new_filename"],
+            }
+            for x in result["repairable"][:200]
+        ],
+        "repairable_count": len(result["repairable"]),
+        "ambiguous_count": len(result["ambiguous"]),
+        "outside_roots_count": len(result["outside_roots"]),
+        "applied": do_apply,
+        "updated": updated,
+        "report_path": report_path,
+    }
+
+
 @read_router.get("/v1/originals/health")
 def get_originals_health() -> dict:
     """

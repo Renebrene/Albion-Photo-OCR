@@ -13,6 +13,7 @@ import {
   fetchPreviewsInventory,
   pickFolderNative,
   purgeOrphanPreviews,
+  repointOriginals as repointOriginalsApi,
   runIngest,
   saveIngestFolder,
   scanIngestFolder,
@@ -332,6 +333,60 @@ async function rebuildPreviews() {
     // превью — вырасти: пересчитываем сводку.
     loadPreviews()
   }
+}
+
+const repointPath = ref('/media/alexice/TEST/новаябазафото')
+const repointBusy = ref('') // '' | 'check' | 'apply'
+const repointResult = ref(null)
+const repointError = ref('')
+
+async function repointOriginalsAction(apply) {
+  const fromFolder = (repointPath.value || path.value || '').trim()
+  if (!fromFolder) {
+    Notify.create({ type: 'warning', message: 'Укажите папку для перевески путей' })
+    return
+  }
+  repointBusy.value = apply ? 'apply' : 'check'
+  repointError.value = ''
+  try {
+    const result = await repointOriginalsApi({ from_folder: fromFolder, apply })
+    repointResult.value = result
+    if (apply) {
+      Notify.create({
+        type: result.updated ? 'positive' : 'info',
+        message: result.updated
+          ? `Перевешено записей: ${result.updated}`
+          : 'Нечего перевешивать (совпадений не найдено)',
+      })
+      loadPreviews()
+    } else {
+      Notify.create({
+        type: result.repairable_count ? 'info' : 'positive',
+        message: result.repairable_count
+          ? `Найдены копии для ${result.repairable_count} записей (без файла: ${result.broken})`
+          : `Совпадений нет (без файла: ${result.broken}, на месте: ${result.already_ok})`,
+      })
+    }
+  } catch (err) {
+    repointError.value = err.message
+    Notify.create({ type: 'negative', message: err.message })
+  } finally {
+    repointBusy.value = ''
+  }
+}
+
+async function confirmRepoint() {
+  const n = repointResult.value?.repairable_count || 0
+  if (!n) return
+  const ok = await confirmDialog({
+    title: 'Перевесить пути/названия?',
+    message: `Будет обновлено записей: ${n}. Меняются только source_path и filename (photo_id/превью/DINO/HYBRID/QWEN не трогаются). Перед записью сохраняется отчёт.`,
+    okLabel: 'Перевесить',
+    cancelLabel: 'Отмена',
+    okColor: 'warning',
+  })
+  if (!ok) return
+  await repointOriginalsAction(true)
 }
 
 async function loadPreviews() {
@@ -658,6 +713,52 @@ onMounted(() => {
         <div class="text-caption text-grey-7 q-mt-sm">
           Фоновый вотчер не подключён: обход запускается кнопкой или командой
           <code>scene-fingerprint ingest &lt;папка&gt;</code>.
+        </div>
+
+        <div class="q-mt-sm">
+          <div class="text-caption text-grey-7 q-mb-xs">
+            Перевеска путей/названий после переименования, перекладки или удаления файлов
+            (меняются только source_path и filename; photo_id/превью/DINO/HYBRID/QWEN не трогаются).
+          </div>
+          <div class="row q-gutter-sm items-center">
+            <q-input
+              v-model="repointPath"
+              dense
+              outlined
+              label="Папка для поиска копий"
+              style="min-width: 420px; max-width: 100%"
+              clearable
+            />
+            <q-btn
+              dense
+              outline
+              color="primary"
+              icon="search"
+              label="Проверить"
+              :loading="repointBusy === 'check'"
+              :disable="repointBusy === 'apply'"
+              @click="repointOriginalsAction(false)"
+            />
+            <q-btn
+              dense
+              outline
+              color="warning"
+              icon="swap_horiz"
+              label="Перевесить"
+              :loading="repointBusy === 'apply'"
+              :disable="repointBusy === 'check' || !repointResult || !repointResult.repairable_count"
+              @click="confirmRepoint"
+            />
+          </div>
+          <div v-if="repointResult" class="text-caption q-mt-xs" :class="repointResult.repairable_count ? 'text-primary' : 'text-grey-7'">
+            Проверено: <b>{{ repointResult.checked }}</b>, на месте: {{ repointResult.already_ok }},
+            без файла: {{ repointResult.broken }},
+            найдены копии: <b>{{ repointResult.repairable_count }}</b>
+            <template v-if="repointResult.ambiguous_count">, неоднозначные: {{ repointResult.ambiguous_count }}</template>
+            <template v-if="repointResult.outside_roots_count">, вне разрешённых корней: {{ repointResult.outside_roots_count }}</template>
+            <template v-if="repointResult.applied">, обновлено: <b>{{ repointResult.updated }}</b></template>
+          </div>
+          <div v-if="repointError" class="text-caption text-negative q-mt-xs">{{ repointError }}</div>
         </div>
 
         <div class="row q-gutter-sm q-mt-sm items-center">
