@@ -1250,10 +1250,15 @@ def repoint_originals(payload: dict) -> dict:
         result2 = mod.plan(rows2, candidates)
         result = result2
 
+    repairable = result.get("repairable") or []
+    ambiguous = result.get("ambiguous") or []
+    outside_roots = result.get("outside_roots") or []
+    broken = result.get("broken")
+    broken_count = len(broken) if isinstance(broken, list) else int(broken or 0)
     return {
-        "checked": result["checked"],
-        "already_ok": result["already_ok"],
-        "broken": len(result["broken"]),
+        "checked": result.get("checked", 0),
+        "already_ok": result.get("already_ok", 0),
+        "broken": broken_count,
         "repairable": [
             {
                 "photo_id": x["photo_id"],
@@ -1262,11 +1267,11 @@ def repoint_originals(payload: dict) -> dict:
                 "new_path": x["new_path"],
                 "new_filename": x["new_filename"],
             }
-            for x in result["repairable"][:200]
+            for x in repairable[:200]
         ],
-        "repairable_count": len(result["repairable"]),
-        "ambiguous_count": len(result["ambiguous"]),
-        "outside_roots_count": len(result["outside_roots"]),
+        "repairable_count": len(repairable),
+        "ambiguous_count": len(ambiguous) if isinstance(ambiguous, list) else int(ambiguous or 0),
+        "outside_roots_count": len(outside_roots) if isinstance(outside_roots, list) else int(outside_roots or 0),
         "applied": do_apply,
         "updated": updated,
         "report_path": report_path,
