@@ -212,6 +212,7 @@ def plate_series_corrections(
     gap_seconds: float = DEFAULT_GAP_SECONDS,
     min_group: int = DEFAULT_MIN_GROUP,
     share: float = DEFAULT_SHARE,
+    known_plates: Collection[str] | None = None,
 ) -> dict[str, str]:
     """
     Исправить одиночные выбросы номера таблички внутри серии.
@@ -222,7 +223,9 @@ def plate_series_corrections(
     адресом, номер кадра приводится к серии.
 
     Не трогаем неоднозначные номера (общий номер двух сторон щита) и случаи,
-    где в серии нет устойчивого большинства.
+    где в серии нет устойчивого большинства. Зарегистрированные в
+    ``address_directory`` номера не перетираем серией вообще: корректный read
+    (например, 8875 → «Стачки 190 Б») не должен быть переписан серией.
     """
 
     if gap_seconds < 0:
@@ -231,6 +234,7 @@ def plate_series_corrections(
         raise ValueError("min_group must be >= 2")
     if not 0 < share <= 1:
         raise ValueError("share must be in (0, 1]")
+    known = set(known_plates) if known_plates is not None else None
 
     usable = [
         item
@@ -272,6 +276,11 @@ def plate_series_corrections(
                     # Общий номер двух сторон щита — неоднозначный, серия не
                     # должна его перетирать (docstring: «не трогаем неоднозначные
                     # номера»).
+                    continue
+                if current and known and str(current) in known:
+                    # Зарегистрированный номер (адрес-директория) не перетираем
+                    # серией: корректный read (8875 → «Стачки 190 Б») не должен
+                    # быть переписан выбившимся номером серии.
                     continue
                 winner_owner_ids: tuple[int, ...] = ()
                 for it in group:

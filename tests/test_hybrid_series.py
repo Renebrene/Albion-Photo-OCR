@@ -230,3 +230,20 @@ def test_plate_series_corrects_unknown_owner_plate_noise():
     ]
 
     assert plate_series_corrections(items) == {"d": "48"}
+
+
+def test_plate_series_does_not_correct_registered_plate_without_owner():
+    """Зарегистрированный номер (8875 → «Стачки 190 Б») не перетираем серией.
+
+    Было: серия исправляла корректный read (8875) на выбившийся номер (3245,
+    «Зорге / Стачки») — неправильная логика, «это быть не должно».
+    """
+
+    items = [
+        _plate_correction_frame("a", 0, "3245", (211,)),
+        _plate_correction_frame("b", 1, "3245", (211,)),
+        _plate_correction_frame("c", 2, "3245", (211,)),
+        _plate_correction_frame("d", 3, "8875", ()),
+    ]
+
+    assert plate_series_corrections(items, known_plates={"8875", "3245"}) == {}
