@@ -1237,7 +1237,7 @@ def repoint_originals(payload: dict) -> dict:
 
     mod = _repoint_module()
     rows = mod._rows(scope)
-    candidates = mod.scan_folder(folder)
+    candidates = mod._candidates(str(folder))
     result = mod.plan(rows, candidates)
 
     report_path = None
