@@ -392,6 +392,51 @@ def test_rebuild_publish_writes_final_files(tmp_path, monkeypatch):
     assert index.ntotal == 2
 
 
+def test_rebuild_load_current_detects_mismatch(tmp_path, monkeypatch):
+    """Рассогласование npy/меты → None, то есть автоматический --full.
+
+    Регрессия ночной уборки 09.12.2026: после сбоя между os.replace в npy
+    было 47 304 вектора, в мете — 47 291, и инкремент падал с SystemExit.
+    """
+
+    import importlib.util
+    from pathlib import Path
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "clip_rebuild_mismatch_test", root / "scripts" / "clip_rebuild.py"
+    )
+    rebuild = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(rebuild)
+
+    monkeypatch.setattr(rebuild, "EMB_FILE", tmp_path / "clip_embeddings.npy")
+    monkeypatch.setattr(rebuild, "META_FILE", tmp_path / "clip_meta.jsonl")
+
+    emb = np.array([[1.0, 0.0], [0.0, 1.0]], dtype="float32")
+    np.save(rebuild.EMB_FILE, emb)
+    rebuild.META_FILE.write_text(
+        '{"region_id": 1, "photo_id": "PH_A", "crop_path": "x"}\n',
+        encoding="utf-8",
+    )
+
+    current, known = rebuild.load_current()
+    assert current is None
+    assert known == {}
+
+    # Согласованная пара читается как обычно.
+    rebuild.META_FILE.write_text(
+        '{"region_id": 1, "photo_id": "PH_A", "crop_path": "x"}\n'
+        '{"region_id": 2, "photo_id": "PH_B", "crop_path": "y"}\n',
+        encoding="utf-8",
+    )
+    current, known = rebuild.load_current()
+    assert current is not None and current.shape == (2, 2)
+    assert known == {1: 0, 2: 1}
+
+
 # ---------------------------------------------------------------------------
 # Реальное время: pending-очередь новых кропов (docs/clip_search.txt §5)
 # ---------------------------------------------------------------------------
