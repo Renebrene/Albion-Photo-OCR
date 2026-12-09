@@ -820,7 +820,22 @@ def _cell(value: object) -> str:
     if value is None:
         return ""
 
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+
     return " ".join(str(value).split()).strip()
+
+
+_CONSTRUCTION_NAME_RE = re.compile(
+    r"^\s*(\d+)(?:\s*[A-Za-zА-Яа-яЁё])?\s*$"
+)
+
+
+def _number_from_construction_name(value: object) -> str:
+    """«7672М» / «8463 М» / «5868» → номер конструкции «7672» …"""
+
+    match = _CONSTRUCTION_NAME_RE.match(str(value or ""))
+    return match.group(1) if match else ""
 
 
 def _rows_from_bytes(content: bytes, filename: str) -> list[list[str]]:
@@ -967,6 +982,12 @@ def parse_address_table(content: bytes, filename: str = "") -> list[dict]:
             if number_index is not None and number_index < len(row)
             else ""
         )
+
+        if not value_number:
+            # Стандартная выгрузка «Рекламные возможности» не всегда
+            # содержит отдельную колонку номера таблички: номер можно
+            # аккуратно взять из «7672М» / «8463 М» / «5868» в названии.
+            value_number = _number_from_construction_name(legal)
 
         if not legal and not simple:
             continue

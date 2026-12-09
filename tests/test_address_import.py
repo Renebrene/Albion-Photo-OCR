@@ -210,6 +210,29 @@ def test_parses_address_placement_and_sharp_number_headers():
     ]
 
 
+def test_infers_plate_number_from_construction_name_without_number_column():
+    """Стандартная «Рекламные возможности»: «7672М» + адрес, без «Номера»."""
+
+    content = _xlsx(
+        [
+            ["Город", "Наименование", "Адрес", "Формат конструкции"],
+            ["Ростов-на-Дону", "7672М", "1-й конной армии 32", "Видеоэкран"],
+        ]
+    )
+
+    items = directory_mod.parse_address_table(content, "возможности.xlsx")
+
+    assert items == [
+        {
+            "legal_address": "7672М",
+            "simple_address": "",
+            "format": "Видеоэкран",
+            "city": "Ростов-на-Дону",
+            "number": "7672",
+        }
+    ]
+
+
 def test_parses_a_table_without_headers():
     content = _xlsx([["ООО «Ромашка»", "Ромашка"]])
 
