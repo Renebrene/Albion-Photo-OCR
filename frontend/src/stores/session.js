@@ -22,10 +22,16 @@ export const useSessionStore = defineStore('session', {
     // Заполняется, когда спросить сервер не удалось: экран входа показывает
     // причину и кнопку «Повторить».
     authError: null,
+    // Сессия уже спрошена у сервера. Нужен навигационному сторожу: при прямом
+    // открытии /technical он обязан дождаться ответа /auth/me, иначе увидит
+    // user=null и выкинет администратора на сетку.
+    loaded: false,
   }),
 
   actions: {
-    async load() {
+    async load(force = false) {
+      if (this.loaded && !force) return !this.authError
+
       this.authError = null
 
       try {
@@ -38,6 +44,7 @@ export const useSessionStore = defineStore('session', {
         this.authError = 'Нет связи с сервером — проверьте подключение и повторите'
       }
 
+      this.loaded = !this.authError
       this.applyColor()
       return !this.authError
     },

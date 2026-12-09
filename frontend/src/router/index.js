@@ -44,10 +44,14 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   if (to.name !== 'technical') return true
 
   const session = useSessionStore()
+
+  // Прямой заход/обновление /technical: до ответа /auth/me пользователь ещё
+  // null, и старая проверка выкидывала администратора на сетку. Ждём сессию.
+  if (!session.loaded) await session.load()
 
   if (!session.authEnabled) return true
 

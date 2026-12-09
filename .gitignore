@@ -92,6 +92,9 @@ data/reports/
 data/fingerprints/pca.npz
 data/fingerprints/pca_whitening_experiment.npz
 
+# TorchScript text-model weights that ultralytics downloads into the run cwd
+/mobileclip_blt.ts
+
 # Windows demo deployment: local env, data and photo drop folder
 deploy/windows/.env.demo
 deploy/windows/data/
