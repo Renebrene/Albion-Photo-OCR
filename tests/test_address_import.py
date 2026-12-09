@@ -189,6 +189,27 @@ def test_parses_english_headers_in_any_order():
     ]
 
 
+def test_parses_address_placement_and_sharp_number_headers():
+    """Адрес размещения + «№» / «№ …» — номер конструкции не теряется."""
+
+    content = _xlsx(
+        [
+            ["Адрес размещения", "№ таблички"],
+            ["ООО «Ромашка», ул. Мира, 1", "2683"],
+        ]
+    )
+
+    items = directory_mod.parse_address_table(content, "адреса.xlsx")
+
+    assert items == [
+        {
+            "legal_address": "ООО «Ромашка», ул. Мира, 1",
+            "simple_address": "",
+            "number": "2683",
+        }
+    ]
+
+
 def test_parses_a_table_without_headers():
     content = _xlsx([["ООО «Ромашка»", "Ромашка"]])
 

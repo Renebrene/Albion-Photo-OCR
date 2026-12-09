@@ -648,6 +648,11 @@ _LEGAL_HEADERS = {
     "юридический",
     "наименование",
     "адрес",
+    "адрес размещения",
+    "адрес объекта",
+    "адрес установки",
+    "местоположение",
+    "адресс",
     "address",
     "legal_address",
     "legal address",
@@ -697,6 +702,9 @@ _CITY_HEADERS = {
 # цифрам: OCR и XLS должны сравниваться одним ключом.
 _NUMBER_HEADERS = {
     "номер",
+    "№",
+    "n",
+    "num",
     "номер конструкции",
     "номер щита",
     "номер таблички",
@@ -760,7 +768,7 @@ MAX_HEADER_SCAN_ROWS = 100
 
 def _normalize_header(value: str) -> str:
     text = " ".join(str(value).replace("\xa0", " ").split()).lower().replace("ё", "е")
-    text = re.sub(r"[^\w\s.-]", " ", text)
+    text = re.sub(r"[^\w\s.№-]", " ", text)
     return " ".join(text.split())
 
 
@@ -775,7 +783,12 @@ def _header_kind(title: str) -> str | None:
         return "city"
     if norm in _FORMAT_HEADERS or "формат" in norm:
         return "format"
-    if norm in _NUMBER_HEADERS or norm.startswith("номер") or "разр" in norm:
+    if (
+        norm in _NUMBER_HEADERS
+        or norm.startswith("номер")
+        or norm.startswith("№")
+        or "разр" in norm
+    ):
         return "number"
     if norm in _SIMPLE_HEADERS or "упрощ" in norm:
         return "simple"
