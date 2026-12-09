@@ -1077,34 +1077,33 @@ def _find_existing_address(
     точный номер конструкции → похожесть названий (>= 0.90). Последний шаг
     нужен, когда в файле название записано иначе («ООО Ромашка» / «Ромашка»),
     но не должен склеивать разные адреса: берём только уверенное совпадение.
+
+    Имя в строке XLS ищется и в `legal_address`, и в `simple_address`; и в
+    юридической колонке, и в упрощённой. В выгрузках «Рекламные возможности»
+    юридическая ячейка часто содержит имя конструкции («11511М»), а адрес
+    стоит в упрощённой — тогда совпадение находится по нему.
     """
 
-    if legal:
+    legal = str(legal or "").strip()
+    simple = str(simple or "").strip()
+    number = str(number or "").strip()
+
+    query_names = [name for name in (legal, simple) if name]
+
+    for query in query_names:
         cur.execute(
             """
             SELECT address_id, simple_address, legal_address, number, format, city,
                    scope, panel_group
             FROM public.address_directory
             WHERE lower(btrim(legal_address)) = lower(btrim(%s))
-            """,
-            (legal,),
-        )
-        row = cur.fetchone()
-
-        if row is not None:
-            return _unpack_address_row(row)
-
-    if simple:
-        cur.execute(
-            """
-            SELECT address_id, simple_address, legal_address, number, format, city,
-                   scope, panel_group
-            FROM public.address_directory
-            WHERE lower(btrim(simple_address)) = lower(btrim(%s))
-            ORDER BY active DESC, address_id
+               OR lower(btrim(simple_address)) = lower(btrim(%s))
+            ORDER BY
+                (lower(btrim(legal_address)) = lower(btrim(%s))) DESC,
+                active DESC, address_id
             LIMIT 1
             """,
-            (simple,),
+            (query, query, query),
         )
         row = cur.fetchone()
 
@@ -1154,9 +1153,14 @@ def _find_existing_address(
             continue
 
         candidate = _unpack_address_row(candidate)
+        candidate_names = (candidate[1], candidate[2])  # simple, legal
         score = max(
-            _address_similarity(legal, candidate[2]),
-            _address_similarity(legal, candidate[1]),
+            (
+                _address_similarity(query, base_name)
+                for query in query_names
+                for base_name in candidate_names
+            ),
+            default=0.0,
         )
 
         if score > best_score:
@@ -1173,7 +1177,11 @@ def _find_existing_address(
 
 
 def import_addresses(
-    items: list[dict], *, dry_run: bool = False, scope: str = "other"
+    items: list[dict],
+    *,
+    dry_run: bool = False,
+    scope: str = "other",
+    allow_create: bool = True,
 ) -> dict:
     """
     Create or update addresses from parsed rows.
@@ -1183,6 +1191,9 @@ def import_addresses(
     disturbed - legal name is never overwritten, and only its simplified name is
     refreshed when the file brings a different one. Number, when present and
     non-empty, is updated in `address_directory.number`.
+
+    `allow_create=False` — строки без совпадения в справочнике пропускаются:
+    ничего нового не добавляется, только правятся найденные адреса.
 
     `scope` — закладка справочника, в которую попадут НОВЫЕ адреса: «Экраны»
     (`screens`) или «Остальное» (`other`, по умолчанию). Существующие записи
@@ -1235,6 +1246,12 @@ def import_addresses(
                 )
 
                 if existing is None:
+                    if not allow_create:
+                        # Режим «только существующие»: строки без совпадения
+                        # в справочнике не добавляют ничего нового.
+                        skipped += 1
+                        continue
+
                     # Номер без названия не создаёт адрес: CHECK
                     # address_directory_named требует хотя бы одно имя.
                     if not legal and not simple:

@@ -600,7 +600,10 @@ onMounted(load)
           emit-value
           map-options
           label="Адреса только по нумерации"
-          style="min-width: 340px; max-width: 640px"
+          class="numbering-address-select"
+          style="min-width: 0; width: 100%; max-width: none; flex: 1 1 100%"
+          menu-shrink
+          popup-content-class="numbering-address-menu"
         />
       </div>
 
@@ -667,4 +670,21 @@ onMounted(load)
 </template>
 
 <style scoped>
+.numbering-address-select {
+  min-width: 0;
+}
+</style>
+
+<style>
+/* Выпадающий список «Адреса только по нумерации»: широкий, с прокруткой.
+   QMenu позиционируется инлайном, поэтому здесь нужны !important. */
+.numbering-address-menu {
+  left: 16px !important;
+  right: auto !important;
+  width: calc(100vw - 32px) !important;
+  max-width: calc(100vw - 32px) !important;
+  max-height: 32vh !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
 </style>

@@ -480,11 +480,180 @@ def test_import_matches_case_and_spacing(cleanup_imported):
     assert again["skipped"] == 1
 
 
+# ---- smart matching + existing-only import ----
+
+
+def test_find_existing_address_matches_11511_style_screens_row():
+    """
+    «Рекламные возможности»: юридическая ячейка — имя конструкции (11511М),
+    адрес — в упрощённой; номер — из колонки «Номер». Совпадение ищем по
+    нормализованному имени, юридическое название не меняем.
+    """
+
+    candidate = (
+        2653,  # address_id
+        "",  # simple_address
+        "Южный подъезд (3,45 км слева), A",  # legal_address
+        None,  # number
+        "Щит",  # format
+        "Ростов-на-Дону",  # city
+        "other",  # scope
+        "rostov",  # panel_group
+    )
+
+    class FakeCursor:
+        def execute(self, _sql, _params=()):
+            pass
+
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return [candidate]
+
+    found = directory_mod._find_existing_address(
+        FakeCursor(),
+        legal="11511М",
+        simple="Южный подъезд (3,45 км слева)",
+        number="11511",
+    )
+
+    assert found is not None
+    assert found[0] == 2653
+    assert found[2] == "Южный подъезд (3,45 км слева), A"  # legal intact
+    assert found[2] != "11511М"
+
+
+def test_import_allow_create_false_skips_rows_without_match(monkeypatch):
+    """Импорт не добавляет ничего нового: без совпадения строка пропускается."""
+
+    from contextlib import contextmanager
+
+    statements: list[str] = []
+
+    class Cursor:
+        def execute(self, sql, params=()):
+            statements.append(" ".join(sql.split()))
+
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def commit(self):
+            pass
+
+    @contextmanager
+    def fake_connection():
+        yield Connection()
+
+    monkeypatch.setattr(directory_mod, "get_connection", fake_connection)
+
+    result = directory_mod.import_addresses(
+        [
+            {
+                "legal_address": "11511М",
+                "simple_address": "Южный подъезд (3,45 км слева)",
+                "number": "11511",
+            }
+        ],
+        scope="screens",
+        allow_create=False,
+    )
+
+    assert result["created"] == 0
+    assert result["updated"] == 0
+    assert result["skipped"] == 1
+    assert not any(sql.startswith("INSERT") for sql in statements), statements
+    assert not any(sql.startswith("UPDATE") for sql in statements), statements
+
+
+@requires_directory
+def test_import_existing_only_matches_screens_row_and_writes_number(cleanup_imported):
+    """Полный цикл: строка «11511М/Южный подъезд (3,45 км слева)/11511»."""
+
+    legal = PREFIX + "Южный подъезд (3,45 км слева), A"
+    simple = PREFIX + "Южный подъезд (3,45 км слева)"
+
+    directory_mod.create_address(
+        legal_address=legal,
+        simple_address="",
+        scope="screens",
+    )
+
+    result = directory_mod.import_addresses(
+        [
+            {
+                "legal_address": "11511М",
+                "simple_address": simple,
+                "number": "11511",
+            }
+        ],
+        scope="screens",
+        allow_create=False,
+    )
+
+    assert result["created"] == 0
+    assert result["updated"] == 1
+
+    address = next(item for item in directory_mod.list_addresses() if item["legal_address"] == legal)
+    assert address["legal_address"] == legal  # юридическое название не менялось
+    assert address["number"] == "11511"  # цифра из колонки «Номер»
+
+
 # ---- import endpoint ----
 
 
 @requires_directory
 def test_import_endpoint_accepts_an_xlsx(cleanup_imported):
+    legal = f"{PREFIX}ул. Полевая, 3"
+
+    directory_mod.create_address(legal_address=legal, simple_address="")
+
+    content = _xlsx(
+        [
+            ["Юридический адрес", "Упрощённый адрес"],
+            [legal, "Полевая 3"],
+        ]
+    )
+
+    response = client.post(
+        "/api/v1/addresses/import",
+        files={
+            "file": (
+                "адреса.xlsx",
+                content,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["rows"] == 1
+    assert body["created"] == 0
+    assert body["updated"] == 1
+
+
+@requires_directory
+def test_import_endpoint_does_not_create_new_addresses(cleanup_imported):
     content = _xlsx(
         [
             ["Юридический адрес", "Упрощённый адрес"],
@@ -506,7 +675,8 @@ def test_import_endpoint_accepts_an_xlsx(cleanup_imported):
     assert response.status_code == 200
     body = response.json()
     assert body["rows"] == 1
-    assert body["created"] == 1
+    assert body["created"] == 0
+    assert body["skipped"] == 1
 
 
 def test_import_endpoint_rejects_an_empty_file():

@@ -103,7 +103,7 @@ const busy = computed(() => loading.value)
 const importInput = ref(null)
 const importing = ref(false)
 // Выбранный файл можно сначала «примерить»: выгрузка каталога на 1500 строк
-// иначе сразу добавляет полторы тысячи адресов.
+// иначе сразу меняет сотни совпавших адресов. Ничего нового не создаётся.
 const importDryRun = ref(false)
 // Диалог поиска/загрузки: выбор файла, предпросмотр и импорт номеров.
 const importOpen = ref(false)
@@ -150,7 +150,7 @@ async function onImportFileChosen(event) {
       type: dryRun ? 'info' : 'positive',
       message:
         `${dryRun ? 'Предпросмотр (база не изменена)' : 'Импорт'}: ` +
-        `строк ${result.rows}, добавлено ${result.created}, ` +
+        `строк ${result.rows}, ` +
         `обновлено ${result.updated}, без изменений ${result.skipped}` +
         (result.renamed ? `, переименовано слепков ${result.renamed}` : '') +
         (result.errors?.length ? `, ошибок ${result.errors.length}` : ''),
@@ -664,11 +664,10 @@ async function saveMap() {
             шапке: юридическое название, alias/упрощённое, «Номер» / «Разр. №»,
             формат, город. Строка сопоставляется по точному названию, alias или
             номеру; при уверенном сходстве названий обновляется существующий
-            адрес, а не создаётся дубль.
+            адрес. Ничего нового не добавляется: строки без совпадения
+            пропускаются; юридическое название не меняется.
           </div>
           <div class="text-caption text-grey-7">
-            Новые адреса попадут в открытую закладку:
-            <b>{{ scope === 'screens' ? 'Экраны' : 'Остальное' }}</b>.
             Пустая ячейка номера уже сохранённый номер не стирает.
           </div>
           <div v-if="importFileName" class="text-caption">
@@ -677,7 +676,7 @@ async function saveMap() {
           <div v-if="importResult" class="import-result q-pa-sm">
             <div>
               {{ importResult.dry_run ? 'Предпросмотр (ничего не записано)' : 'Импорт выполнен' }}:
-              строк {{ importResult.rows }}, добавлено {{ importResult.created }},
+              строк {{ importResult.rows }},
               обновлено {{ importResult.updated }},
               без изменений {{ importResult.skipped }}
               <template v-if="importResult.renamed">

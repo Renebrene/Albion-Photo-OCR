@@ -5293,9 +5293,11 @@ def import_address_directory(
     """
     Import legal addresses from a spreadsheet (.xls, .xlsx, .xlsm, .csv, .tsv).
 
-    The header row is optional. Existing addresses are matched by the legal name
-    and keep their id, so photos and fingerprints mapped to them stay mapped;
-    only a different simplified name is refreshed.
+    The header row is optional. Existing addresses are matched smartly (legal
+    name, simplified name, number, confidently-similar name) and keep their id,
+    so photos and fingerprints mapped to them stay mapped; legal name is never
+    changed, number from the file is applied when non-empty. Nothing new is
+    added: rows without a match in the directory are skipped.
     """
 
     try:
@@ -5319,8 +5321,11 @@ def import_address_directory(
 
     try:
         # `dry_run=1` — посчитать, что изменится, и ничего не записать.
-        # `scope` — закладка, в которую попадут новые адреса.
-        result = directory_mod.import_addresses(items, dry_run=dry_run, scope=scope)
+        # `scope` — закладка, в которую попадут новые адреса (но новых
+        # адресов не создаём: `allow_create=False` — только правки найденных).
+        result = directory_mod.import_addresses(
+            items, dry_run=dry_run, scope=scope, allow_create=False
+        )
     except directory_mod.DirectoryError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
