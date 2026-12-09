@@ -210,6 +210,27 @@ def test_parses_address_placement_and_sharp_number_headers():
     ]
 
 
+def test_prefers_construction_number_over_row_number():
+    """Если «Номер» — порядковый, берём «Номер конструкции»."""
+
+    content = _xlsx(
+        [
+            ["Номер", "Наименование", "Адрес", "Номер конструкции"],
+            [1, "7672М", "1-й конной армии 32", 7672],
+        ]
+    )
+
+    items = directory_mod.parse_address_table(content, "возможности.xlsx")
+
+    assert items == [
+        {
+            "legal_address": "7672М",
+            "simple_address": "",
+            "number": "7672",
+        }
+    ]
+
+
 def test_infers_plate_number_from_construction_name_without_number_column():
     """Стандартная «Рекламные возможности»: «7672М» + адрес, без «Номера»."""
 

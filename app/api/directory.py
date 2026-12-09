@@ -797,16 +797,54 @@ def _header_kind(title: str) -> str | None:
     return None
 
 
+def _number_header_priority(title: str) -> int:
+    """Выбрать номер таблички, если колонок с номерами несколько."""
+
+    norm = _normalize_header(title)
+
+    construction_headers = {
+        "номер конструкции",
+        "номер щита",
+        "номер таблички",
+        "номер табличка",
+        "номер на табличке",
+        "номер здания",
+        "номер рекламной конструкции",
+    }
+    if norm in construction_headers or norm.startswith("номер таблички"):
+        return 4
+
+    if norm in {"номер", "n", "num", "number", "plate number", "№"}:
+        return 3
+
+    if norm in _NUMBER_HEADERS or "разр" in norm or norm.startswith("№"):
+        return 2
+
+    return 1
+
+
 def _find_header(rows: list[list[str]]) -> tuple[int | None, dict[str, int]]:
     """Первая строка в первых MAX_HEADER_SCAN_ROWS, похожая на шапку."""
 
     for index, row in enumerate(rows[:MAX_HEADER_SCAN_ROWS]):
         mapping: dict[str, int] = {}
+        number_candidates: list[tuple[int, int]] = []
 
         for column, title in enumerate(row):
             kind = _header_kind(title)
-            if kind and kind not in mapping:
+            if kind == "number":
+                number_candidates.append((_number_header_priority(title), column))
+            elif kind and kind not in mapping:
                 mapping[kind] = column
+
+        if number_candidates:
+            # Если «Номер» — порядковый номер строки, а рядом есть
+            # «Номер конструкции» / «Номер таблички», выбираем второе.
+            priority, column = max(
+                number_candidates,
+                key=lambda item: (item[0], -item[1]),
+            )
+            mapping["number"] = column
 
         if "legal" in mapping or "simple" in mapping:
             return index, mapping
