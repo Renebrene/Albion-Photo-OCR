@@ -289,6 +289,37 @@ def test_rejects_a_broken_xlsx():
 
 
 @requires_directory
+def test_import_preserves_legal_name_and_reads_number_column(cleanup_imported):
+    """XLSX `Юридический адрес` + `Номер`; legal не затирается."""
+
+    legal = PREFIX + "ул. Мира, 1"
+    directory_mod.create_address(
+        legal_address=legal,
+        simple_address="Мира 1",
+        number="",
+    )
+
+    content = _xlsx(
+        [
+            ["Юридический адрес", "Номер"],
+            [legal, "1234 М"],
+        ]
+    )
+    items = directory_mod.parse_address_table(content, "адреса.xlsx")
+    result = directory_mod.import_addresses(items, scope="other")
+
+    assert result["created"] == 0
+    assert result["updated"] == 1
+
+    stored = next(
+        item for item in directory_mod.list_addresses()
+        if item["legal_address"] == legal
+    )
+    assert stored["legal_address"] == legal
+    assert stored["number"] == "1234"
+
+
+@requires_directory
 def test_import_creates_updates_and_skips(cleanup_imported):
     first = directory_mod.import_addresses(
         [

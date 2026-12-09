@@ -1180,8 +1180,9 @@ def import_addresses(
 
     Rows are matched by the legal name (case- and whitespace-insensitive). An
     existing address keeps its id - photos and fingerprints mapped to it are not
-    disturbed - and only its simplified name is refreshed when the file brings a
-    different one.
+    disturbed - legal name is never overwritten, and only its simplified name is
+    refreshed when the file brings a different one. Number, when present and
+    non-empty, is updated in `address_directory.number`.
 
     `scope` — закладка справочника, в которую попадут НОВЫЕ адреса: «Экраны»
     (`screens`) или «Остальное» (`other`, по умолчанию). Существующие записи
