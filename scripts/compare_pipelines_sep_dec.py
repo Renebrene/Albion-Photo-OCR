@@ -99,15 +99,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", choices=("cpu", "gpu", "both"), default="gpu")
     parser.add_argument("--no-dino", action="store_true",
                         help="не гонять DINO заново, только сохранённые кандидаты")
+    parser.add_argument("--all-dates", action="store_true",
+                        help="весь пул фото без фильтра по дате съёмки")
+    parser.add_argument("--label", default=None,
+                        help="метка прогона для kind/папки отчёта (по умолчанию: all или sep_dec_2026)")
     args = parser.parse_args(argv)
+
+    label = args.label or ("all" if args.all_dates else "sep_dec_2026")
+    from_date = None if args.all_dates else FROM_DATE
+    to_date = None if args.all_dates else TO_DATE
 
     started = time.perf_counter()
     cases_all, _meta = _build_cases(use_series=True)
-    cases = [
-        c for c in cases_all
-        if c.taken_at is not None and FROM_DATE <= c.taken_at.date() < TO_DATE
-    ]
-    print(f"pool Sep-Dec 2026: {len(cases)} / {len(cases_all)}", flush=True)
+    if args.all_dates:
+        cases = list(cases_all)
+    else:
+        cases = [
+            c for c in cases_all
+            if c.taken_at is not None and FROM_DATE <= c.taken_at.date() < TO_DATE
+        ]
+    print(f"pool [{label}]: {len(cases)} / {len(cases_all)}", flush=True)
     print("modes:", dict(Counter(c.mode for c in cases)), flush=True)
 
     fingerprint_address = _load_address_maps()[2]
@@ -289,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     report_shared = {
-        "pool": "taken_at in [2026-09-01, 2027-01-01)",
+        "pool": "all photos" if args.all_dates else "taken_at in [2026-09-01, 2027-01-01)",
         "photos": len(cases),
         "modes": dict(mode_counts),
         "disputed_C": {
@@ -335,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         **report_shared,
         "variants": variant_reports,
     }
-    out_dir = Path("data/experiments/pipeline_compare_sep_dec_2026")
+    out_dir = Path(f"data/experiments/pipeline_compare_{label}")
     out_dir.mkdir(parents=True, exist_ok=True)
     report_path = out_dir / "report.json"
     report_path.write_text(
@@ -348,11 +359,11 @@ def main(argv: list[str] | None = None) -> int:
         report = {**report_shared, "generated_at": combined["generated_at"], "variant": v,
                   **variant_reports[v]}
         saved_id = save_experiment_result(
-            kind="pipeline_compare_sep_dec_2026",
+            kind=f"pipeline_compare_{label}",
             name=names[v],
             report=report,
             params={
-                "from": str(FROM_DATE), "to_exclusive": str(TO_DATE),
+                "from": str(from_date), "to_exclusive": str(to_date),
                 "ocr_rate_per_min": OCR_RATE_PER_MIN,
                 "disputed_margin": DISPUTED_MARGIN,
                 "device": args.device, "actual_dino": not args.no_dino,
