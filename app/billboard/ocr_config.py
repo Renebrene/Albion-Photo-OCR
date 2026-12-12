@@ -43,8 +43,9 @@ OCR_NUMBER_MODEL_KEY = "ocr_number_model"
 
 DEFAULT_ENABLED = False
 DEFAULT_MODE = "off"
+# Массово принятый прогон (аудит 07.12.2026, 42 923 фото): qwen3-vl:2b, GPU, strip.
 DEFAULT_BACKEND = "qwen"
-DEFAULT_VARIANTS = ["strip", "edges"]
+DEFAULT_VARIANTS = ["strip"]
 # 0 — «половина ядер»: CPU-параллелизм подбирается под машину, а не
 # фиксируется единицей. Один процесс на 2 ядра оставляет запас API/БД.
 DEFAULT_WORKERS = 0
@@ -52,14 +53,14 @@ DEFAULT_GPU_RATIO = 0.5
 DEFAULT_ENHANCE = "auto"
 VALID_ENHANCE = ("off", "auto", "always")
 DEFAULT_GPU = False
-DEFAULT_DEVICE = "cpu"
+DEFAULT_DEVICE = "gpu"
 DEFAULT_ADDRESS_IDS: list[int] = []
 DEFAULT_RUN_AFTER_SORT = True
 DEFAULT_NUMBERING_ONLY_ENABLED = False
 DEFAULT_NUMBERING_ONLY_ADDRESS_IDS: list[int] = []
 DEFAULT_SCAN_ONLY_NEW = False
 DEFAULT_PROVIDER = "ollama"
-DEFAULT_MODEL = ""  # пусто — по умолчанию OCR_NUMBER_QWEN_MODEL / SCENE_QWEN_MODEL
+DEFAULT_MODEL = "qwen3-vl:2b-instruct"
 
 VALID_MODES = ("off", "all", "disputed", "addresses")
 VALID_BACKENDS = ("qwen", "paddle", "both")
