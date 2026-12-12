@@ -430,17 +430,14 @@ function toggleDark() {
           @finished="loadStats"
         />
 
-        <!-- Только текущий этап конвейера и его счётчик (владелец, 29.10.2026):
-             раньше здесь перечислялись все незавершённые этапы и длинный
-             хвост «(пропущено …)», из-за чего не было видно, что идёт сейчас.
-             Полный список этапов — в подсказке по наведению. -->
+        <!-- Текущий этап и процесс прогона в шапке. -->
         <div
-          v-if="pipeline.stageLine"
+          v-if="pipeline.stageLine || pipeline.active"
           class="row items-center no-wrap text-caption q-ml-md q-mr-sm header-pipeline-live"
         >
-          <span v-if="pipeline.stageBusy" class="blink-dot q-mr-xs" />
+          <span v-if="pipeline.stageBusy || pipeline.active" class="blink-dot q-mr-xs" />
           <span class="ellipsis">
-            {{ pipeline.stageLine }}
+            {{ pipeline.active ? 'Обновление базы: ' : '' }}{{ pipeline.stageLine || 'выполняется…' }}
             <q-tooltip>
               <div v-for="line in pipeline.stageDetails" :key="line">
                 {{ line }}

@@ -36,13 +36,12 @@ export const STAGE_LABELS = {
   REFINE: 'Уточнение',
 }
 
-// Порядок тот же, что у конвейера: даже если этапы идут параллельно (Дино и
-// Описание), строка читается сверху вниз по шагам.
+// Порядок тот же, что у конвейера.
 const STAGE_ORDER = [
   'INGEST',
   'PREVIEW',
-  'DINO',
   'OCR',
+  'DINO',
   'HYBRID',
   'ARBITRATION',
   'QWEN',
