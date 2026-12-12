@@ -338,7 +338,11 @@ def create_run(
                                 ),
                                 **(
                                     {"photo_since": previous_finished.isoformat(sep=" ")}
-                                    if previous_finished is not None and not full_recheck
+                                    # Сэмпл-прогон не ограничиваем окном: фото сэмпла
+                                    # старше окна иначе молча скипают все стадии.
+                                    if previous_finished is not None
+                                    and not full_recheck
+                                    and not sample_photo_ids
                                     else {}
                                 ),
                             }
@@ -740,7 +744,12 @@ def _stage_ingest(run: dict, stage: dict) -> dict:
                 "existing": result.get("existing"),
             },
             "total_count": int(result.get("discovered") or 0),
-            "done_count": int(result.get("registered") or 0),
+            # Готово — все обнаруженные файлы обработаны (existing+registered);
+            # старый счётчик показывал только вновь зарегистрированные (0 при
+            # повторном скане существующего корпуса).
+            "done_count": int(
+                result.get("discovered") or result.get("registered") or 0
+            ),
         }
 
     if job["status"] in ("FAILED", "CANCELLED"):

@@ -59,6 +59,9 @@ def test_pause_pending_pipeline_jobs(monkeypatch):
     assert captured["params"][0] == 42
     assert "INGEST_DIR" in captured["params"][1]
     assert "PHOTO_PREVIEW" in captured["params"][1]
+    # OCR-стадия пайплайна: без неё остановка прогона не ставила на паузу
+    # ожидающие OCR-задания (кейс run 13, 12.12.2026).
+    assert "OCR_NUMBER" in captured["params"][1]
     assert captured["params"][2] == "2026-10-24 00:14:05"
 
 

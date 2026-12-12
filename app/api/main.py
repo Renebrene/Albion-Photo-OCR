@@ -230,6 +230,13 @@ def create_app() -> FastAPI:
     def robots_txt():
         return PlainTextResponse("User-agent: *\nDisallow: /\n")
 
+    # Корневой health: public_router смонтирован под /api, а /health и
+    # /v1/health без этого перехватывал SPA-фолбэк (HTML вместо JSON).
+    @app.get("/health", include_in_schema=False)
+    @app.get("/v1/health", include_in_schema=False)
+    def root_health() -> dict:
+        return {"status": "ok", "version": "0.1.0"}
+
     # Мобильный PWA монтируется до SPA-фолбэка: правила маршрутов проверяются
     # по порядку, и catch-all SPA не должен перехватывать /mobile/*.
     _mount_mobile(app)

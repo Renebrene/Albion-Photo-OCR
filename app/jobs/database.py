@@ -969,6 +969,7 @@ def clear_finished_jobs(
 PIPELINE_JOB_TYPES = (
     "INGEST_DIR",
     "PHOTO_PREVIEW",
+    "OCR_NUMBER",
     "DINO_BATCH",
     "HYBRID_RUN",
     "QWEN_PHOTO",
