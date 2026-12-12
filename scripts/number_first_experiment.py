@@ -915,7 +915,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # Дублируем отчёт в БД (experiment_results) для будущих сравнений;
     # ошибка БД эксперимент не валит.
-    from app.experiments import current_git_commit, save_experiment_result
+    from app.experiments import (
+        current_git_commit,
+        save_experiment_photo_rows,
+        save_experiment_result,
+    )
 
     saved_id = save_experiment_result(
         kind="number_first",
@@ -934,6 +938,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     if saved_id is not None:
         print(f"experiment_results id={saved_id}")
+        if actual:
+            try:
+                saved_rows = save_experiment_photo_rows(
+                    saved_id,
+                    [actual[case.photo_id] for case in selected if case.photo_id in actual],
+                )
+                print(f"experiment_photo_rows saved={saved_rows}")
+            except Exception as exc:  # noqa: BLE001 - БД не должна валить эксперимент
+                print(f"experiment_photo_rows: не сохранилось ({type(exc).__name__}: {exc})")
 
     print(json.dumps(report, ensure_ascii=False, indent=2))
     print(f"report={output}")

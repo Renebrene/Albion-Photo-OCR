@@ -88,3 +88,72 @@ def save_experiment_result(
     except Exception as exc:  # noqa: BLE001 - БД не должна валить эксперимент
         print(f"experiment_results: не сохранилось в БД ({type(exc).__name__}: {exc})")
         return None
+
+
+def save_experiment_photo_rows(
+    experiment_id: int,
+    rows: list[dict[str, Any]],
+    *,
+    replace: bool = True,
+) -> int:
+    """Сохранить попарные строки эксперимента (actual.jsonl) в БД.
+
+    Каждая строка — dict с photo_id и полями режима/таймингов/кандидатов;
+    неизвестные поля целиком уходят в payload. Возвращает число строк.
+    """
+    from psycopg.types.json import Json
+
+    from app.ingest.database import get_connection
+
+    if not rows:
+        return 0
+
+    def _num(row: dict[str, Any], key: str) -> float | None:
+        value = row.get(key)
+        return float(value) if isinstance(value, (int, float)) else None
+
+    def _text(row: dict[str, Any], key: str) -> str | None:
+        value = row.get(key)
+        return str(value) if value is not None else None
+
+    params = [
+        (
+            experiment_id,
+            str(row.get("photo_id") or ""),
+            _text(row, "mode"),
+            _num(row, "embed_sec"),
+            _num(row, "descriptor_sec"),
+            _num(row, "filtered_rank_sec"),
+            _num(row, "full_rank_sec"),
+            _text(row, "filtered_best"),
+            _text(row, "full_best"),
+            _num(row, "filtered_score"),
+            _num(row, "full_score"),
+            _num(row, "filtered_margin"),
+            _num(row, "full_margin"),
+            _text(row, "error"),
+            Json(row),
+        )
+        for row in rows
+        if row.get("photo_id") is not None
+    ]
+
+    with get_connection() as conn, conn.cursor() as cur:
+        if replace:
+            cur.execute(
+                "DELETE FROM public.experiment_photo_rows WHERE experiment_id = %s",
+                (experiment_id,),
+            )
+        cur.executemany(
+            """
+            INSERT INTO public.experiment_photo_rows
+                (experiment_id, photo_id, mode, embed_sec, descriptor_sec,
+                 filtered_rank_sec, full_rank_sec, filtered_best, full_best,
+                 filtered_score, full_score, filtered_margin, full_margin,
+                 error, payload)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            params,
+        )
+
+    return len(params)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.experiments import save_experiment_result  # noqa: E402
+from app.experiments import save_experiment_photo_rows, save_experiment_result  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "data" / "experiments" / "number_first"
@@ -40,10 +40,14 @@ def main() -> int:
             report = {"value": report}
 
         raw_path = report_path.parent / "actual.jsonl"
-        row_count = None
+        photo_rows: list[dict] = []
         if raw_path.exists():
             with raw_path.open(encoding="utf-8") as handle:
-                row_count = sum(1 for _ in handle)
+                for line in handle:
+                    line = line.strip()
+                    if line:
+                        photo_rows.append(json.loads(line))
+        row_count = len(photo_rows) or None
 
         params = {
             key: report[key]
@@ -61,7 +65,10 @@ def main() -> int:
             row_count=row_count,
             replace=True,
         )
-        print(f"{name}: id={row_id} rows={row_count}")
+        saved_photos = 0
+        if row_id is not None and photo_rows:
+            saved_photos = save_experiment_photo_rows(row_id, photo_rows)
+        print(f"{name}: id={row_id} rows={row_count} photos_saved={saved_photos}")
         saved += int(row_id is not None)
 
     print(f"saved {saved} experiment results")
