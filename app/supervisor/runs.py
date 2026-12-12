@@ -1339,7 +1339,9 @@ def _rebuild_clip_index_full() -> None:
     """Rebuild billboard CLIP crops after DINO recreated regions."""
 
     project_root = Path(__file__).resolve().parents[2]
-    env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
+    env = {**os.environ}
+    # Allow GPU use for rebuild; caller can still override via env.
+    env.pop("CUDA_VISIBLE_DEVICES", None)
     subprocess.run(
         [sys.executable, str(project_root / "scripts" / "clip_rebuild.py"), "--full"],
         cwd=project_root,
