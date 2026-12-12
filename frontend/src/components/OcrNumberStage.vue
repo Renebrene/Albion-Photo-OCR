@@ -149,6 +149,27 @@ function idsForGroup(group) {
     .map((item) => Number(item.address_id))
 }
 
+function isVideoScreen(item) {
+  const format = String(item.format || '').trim().toLocaleLowerCase('ru')
+  return (
+    item.scope === 'screens'
+    || item.panel_group === 'screens'
+    || format.includes('видеоэкран')
+    || format.includes('экран')
+    || format.includes('screen')
+  )
+}
+
+function selectAllNonVideoScreens() {
+  const ids = addressRows.value
+    .filter((item) => !isVideoScreen(item))
+    .map((item) => Number(item.address_id))
+    .filter((id) => Number.isFinite(id))
+
+  settings.value.numbering_only_enabled = true
+  settings.value.numbering_only_address_ids = Array.from(new Set(ids)).sort((a, b) => a - b)
+}
+
 function syncGroups(listKey, groups, previous) {
   const before = new Set(previous || [])
   const after = new Set(groups || [])
@@ -569,12 +590,20 @@ onMounted(load)
           label="Только по нумерации: назначить адрес напрямую"
           color="primary"
         />
+        <q-btn
+          dense
+          no-caps
+          color="primary"
+          label="Выбрать все не видеоэкраны"
+          :disable="!addressRows.length"
+          @click="selectAllNonVideoScreens"
+        />
       </div>
       <div class="text-caption text-grey-8 q-mb-sm">
         Для выбранных адресов номер таблички ищется в колонке «Номер»
-        справочника. Совпадение записывается как ручной адрес фото и имеет
-        приоритет над вердиктами Дино/Гибрида; существующая ручная правка не
-        перезаписывается.
+        справочника. Совпадение записывается `source='numbering'`, приоритетнее
+        вердиктов Дино/Гибрида; существующие `manual`, `legacy`, `numbering`
+        и ручные правки не перезаписываются.
       </div>
 
       <div class="row items-start q-gutter-md q-mb-md">

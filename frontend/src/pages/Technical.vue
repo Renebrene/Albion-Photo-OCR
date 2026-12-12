@@ -1,7 +1,11 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, provide, ref, watch } from 'vue'
 
 import { useSessionStore } from '../stores/session'
+import {
+  TECHNICAL_TAB,
+  TECHNICAL_TOGGLE_PERSISTENCE,
+} from '../technical-toggle-persistence'
 import Processing from './Processing.vue'
 import RefineStage from '../components/RefineStage.vue'
 import OcrNumberStage from '../components/OcrNumberStage.vue'
@@ -24,9 +28,37 @@ import IngestFolder from '../components/IngestFolder.vue'
 
 // Mirrors the legacy NiceGUI "технический раздел" (components/technical.py)
 // with its modules: photo_processing, qwen, automation, users, data.
-const tab = ref('ingest')
-
 const session = useSessionStore()
+
+const userKey = session.authEnabled
+  ? String(session.user?.user_id || session.user?.name || 'user')
+  : 'local'
+const storageScope = session.user?.role === 'Гость' ? 'guest' : userKey
+const tabStorageKey = `scene.technical.tab.v1.${storageScope}`
+const toggleStorageKey = `scene.technical-toggles.v1.${storageScope}`
+
+function readInitialTab() {
+  try {
+    const saved = window.localStorage.getItem(tabStorageKey)
+    return saved || 'ingest'
+  } catch {
+    return 'ingest'
+  }
+}
+
+const tab = ref(readInitialTab())
+
+watch(tab, (value) => {
+  try {
+    window.localStorage.setItem(tabStorageKey, String(value || 'ingest'))
+  } catch {
+    // Disabled localStorage must not break navigation.
+  }
+})
+
+// Переключатели внутри закладок и сама закладка сохраняются за пользователем.
+provide(TECHNICAL_TOGGLE_PERSISTENCE, toggleStorageKey)
+provide(TECHNICAL_TAB, tab)
 
 // The user directory is administrator-only; open demo mode has no roles.
 const isAdmin = computed(
@@ -77,7 +109,7 @@ const canEditClients = computed(() =>
       <span class="tab-sep" />
     </q-tabs>
 
-    <q-tab-panels v-model="tab" animated>
+    <q-tab-panels v-model="tab" animated keep-alive>
       <q-tab-panel name="processing">
         <Processing />
       </q-tab-panel>

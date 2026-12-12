@@ -16,12 +16,26 @@ DINO/HYBRID иногда распознаёт адрес неверно. В ка
 photo_address_overrides (
     photo_id   TEXT PRIMARY KEY REFERENCES photos(photo_id) ON DELETE CASCADE,
     address_id INTEGER NOT NULL REFERENCES address_directory(address_id),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    source TEXT NOT NULL DEFAULT 'manual', -- manual | numbering | legacy
+    plate_number TEXT                       -- automatic numbering evidence
 )
 ```
 
 Результаты DINO/HYBRID и оригиналы не изменяются. Удаление строки возвращает
 распознанный адрес.
+
+**Происхождение.** Отдельное `source` отличает `manual` (человек),
+`numbering` (автоматика по номеру / сторона A арбитража) и `legacy`.
+Явное сохранение человеком `set_photo_address_override` переводит строку в
+`source='manual'`, сбрасывает `plate_number`, обновляет `updated_at`.
+`set_numbering_override`, арбитраж и полный пересчёт используют
+`ON CONFLICT DO NOTHING` либо `ON CONFLICT DO NOTHING` после удаления только
+`source='numbering'`; автоматика не перезаписывает `manual` / `legacy`.
+`updated_at` показывает «когда», но **кто** менял запись не хранится:
+отдельного `updated_by` / `corrected_by` / `user_id` поля и audit-записи нет.
+Полный пересчёт удаляет/пересоздаёт только `numbering`, не `manual` и не
+`legacy`.
 
 ## Как учитывается
 
@@ -66,11 +80,16 @@ override). Поэтому фото, изменившее юридический 
 | PUT | `/v1/photos/{photo_id}/address` | `addresses:write` | `{address_id}` — поставить/заменить исправление |
 | DELETE | `/v1/photos/{photo_id}/address` | `addresses:write` | снять исправление |
 
-`GET /v1/photos/{photo_id}/details` возвращает `address_override` (или `null`).
+`GET /v1/photos/{photo_id}/details` возвращает `address_override` (или `null`)
+с `address_id`, `legal_address`, `simple_address`, `updated_at`, `source`,
+`plate_number`.
 
 ## UI
 
 В карточке фото у «Юридический адрес» есть кнопка с карандашом. Диалог
 показывает список адресов справочника (`GET /v1/addresses/directory`),
-сохраняет выбор и обновляет грид; при наличии исправления виден бейдж
-«исправлено вручную» и кнопка «Сбросить».
+сохраняет выбор и обновляет грид; при наличии исправления
+виден бейдж по `source`: «исправлено вручную» (`manual`),
+«назначено автоматически по номеру» (`numbering`),
+«исправление сохранено ранее» (`legacy`); показываются `updated_at`,
+`plate_number`, примечание «Кто: не записан»; кнопка «Сбросить».

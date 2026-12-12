@@ -109,6 +109,7 @@ const importDryRun = ref(false)
 const importOpen = ref(false)
 const importResult = ref(null)
 const importFileName = ref('')
+const importNumbersOnly = ref(false)
 
 function openImportDialog() {
   importResult.value = null
@@ -144,7 +145,11 @@ async function onImportFileChosen(event) {
   importing.value = true
 
   try {
-    const result = await importAddresses(file, { dryRun, scope: scope.value })
+    const result = await importAddresses(file, {
+      dryRun,
+      scope: scope.value,
+      numbersOnly: scope.value === 'other' && importNumbersOnly.value,
+    })
     importResult.value = result
     Notify.create({
       type: dryRun ? 'info' : 'positive',
@@ -670,6 +675,16 @@ async function saveMap() {
           <div class="text-caption text-grey-7">
             Пустая ячейка номера уже сохранённый номер не стирает.
           </div>
+          <q-checkbox
+            v-if="scope === 'other'"
+            v-model="importNumbersOnly"
+            class="numbers-only-toggle"
+            label="Только номера: не менять названия"
+          />
+          <div class="text-caption text-grey-7" v-if="importNumbersOnly">
+            Обновляется только поле «Номер». Юридическое и упрощённое название,
+            формат, город, закладка и слепки не трогаются; новые адреса не создаются.
+          </div>
           <div v-if="importFileName" class="text-caption">
             Файл: <b>{{ importFileName }}</b>
           </div>
@@ -682,7 +697,73 @@ async function saveMap() {
               <template v-if="importResult.renamed">
                 , переименовано слепков {{ importResult.renamed }}
               </template>
+              <template v-if="importResult.numbers_only">
+                , не найдено {{ importResult.unmatched || 0 }},
+                неоднозначно {{ importResult.ambiguous || 0 }},
+                конфликтов {{ importResult.conflicts || 0 }},
+                без номера {{ importResult.no_number || 0 }}
+              </template>
             </div>
+            <template v-if="importResult.numbers_only">
+              <div class="text-subtitle2 q-mt-sm">Сверка совпадений</div>
+              <div class="import-preview q-mt-xs">
+                <div
+                  v-for="row in (importResult.preview || []).slice(0, 30)"
+                  :key="row.address_id"
+                  class="import-preview-row"
+                >
+                  <span class="import-preview-address">{{ row.legal_address }}</span>
+                  <span class="import-preview-number">
+                    {{ row.number_before || 'пусто' }} → <b>{{ row.number_after }}</b>
+                  </span>
+                </div>
+                <div v-if="!(importResult.preview || []).length" class="text-caption">
+                  Нет строк для записи.
+                </div>
+              </div>
+              <div
+                v-if="(importResult.unmatched_sample || []).length"
+                class="q-mt-sm"
+              >
+                <div class="text-caption text-negative">Без совпадения (примеры)</div>
+                <div
+                  v-for="(row, index) in importResult.unmatched_sample.slice(0, 10)"
+                  :key="'unmatched-' + index"
+                  class="text-caption"
+                >
+                  {{ row.source_address }} — {{ row.number }}
+                </div>
+              </div>
+              <div
+                v-if="(importResult.ambiguous_sample || []).length"
+                class="q-mt-sm"
+              >
+                <div class="text-caption text-warning">Неоднозначно (примеры)</div>
+                <div
+                  v-for="(row, index) in importResult.ambiguous_sample.slice(0, 10)"
+                  :key="'ambiguous-' + index"
+                  class="text-caption"
+                >
+                  {{ row.source_address }} — {{ row.number }}
+                  <template v-if="(row.candidates || []).length">
+                    ({{ row.candidates.slice(0, 2).join('; ') }})
+                  </template>
+                </div>
+              </div>
+              <div
+                v-if="(importResult.conflict_sample || []).length"
+                class="q-mt-sm"
+              >
+                <div class="text-caption text-negative">Конфликты номеров (примеры)</div>
+                <div
+                  v-for="(row, index) in importResult.conflict_sample.slice(0, 10)"
+                  :key="'conflict-' + index"
+                  class="text-caption"
+                >
+                  {{ row.address }} — {{ row.numbers.join(', ') }}
+                </div>
+              </div>
+            </template>
             <div v-if="importResult.errors?.length" class="text-negative q-mt-xs">
               Ошибки ({{ importResult.errors.length }}):
               {{ importResult.errors.slice(0, 5).join('; ') }}
@@ -785,6 +866,39 @@ async function saveMap() {
 
 :global(body.body--dark) .import-result {
   background: #1e1e1e;
+}
+
+.import-preview {
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid #d7d7d7;
+  border-radius: 4px;
+  padding: 6px;
+}
+
+.import-preview-row {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 3px 0;
+  border-bottom: 1px solid #eeeeee;
+}
+
+.import-preview-address {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.import-preview-number {
+  white-space: nowrap;
+}
+
+:global(body.body--dark) .import-preview {
+  border-color: #444444;
+}
+
+:global(body.body--dark) .import-preview-row {
+  border-color: #333333;
 }
 
 /* Закладки справочника остаются на месте при прокрутке таблицы. */

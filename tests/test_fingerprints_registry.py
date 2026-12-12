@@ -409,3 +409,33 @@ def test_sync_endpoint_is_available():
 
     # Either it ran (auth disabled in tests) or the scope stopped it.
     assert response.status_code in {200, 401, 403}
+
+
+def _registry_row(*, scope="other", legal="Юридический адрес", display_name="51_v35", simple="Короткий адрес"):
+    return [
+        "51_v35", display_name, "", "3.5", "model", 768, 1, "", True,
+        None, None,
+        144, legal, simple, "Щит", "Ростов-на-Дону", scope,
+        1, None,
+    ]
+
+
+def test_non_screen_fingerprint_name_prefers_legal_address_over_technical_id():
+    item = fp._row_to_fingerprint(_registry_row())
+
+    assert item["name"] == "Юридический адрес"
+    assert item["display_name"] == "51_v35"
+    assert item["address"]["legal_address"] == "Юридический адрес"
+
+
+def test_video_screen_fingerprint_name_keeps_existing_display_name():
+    item = fp._row_to_fingerprint(
+        _registry_row(scope="screens", display_name="Короткое имя экрана")
+    )
+
+    assert item["name"] == "Короткое имя экрана"
+
+
+def test_non_screen_fingerprint_name_falls_back_to_simple_then_technical_id():
+    assert fp._row_to_fingerprint(_registry_row(legal=""))["name"] == "Короткий адрес"
+    assert fp._row_to_fingerprint(_registry_row(legal="", simple=""))["name"] == "51_v35"

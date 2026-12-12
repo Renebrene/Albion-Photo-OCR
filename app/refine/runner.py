@@ -131,6 +131,7 @@ def load_frames(limit: int = DEFAULT_LIMIT, *, screens: list[str] | None = None)
                   ON q.photo_id = r.photo_id AND q.status = 'DONE'
                 WHERE r.kind = 'billboard'
                   AND r.crop_phash IS NOT NULL
+                  AND COALESCE(q.qwen_model, '') <> 'manual-edit'
                   """
                 + filter_sql
                 + """

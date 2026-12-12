@@ -205,6 +205,38 @@ describe('AddressDirectory.vue', () => {
     expect(reloaded).toBe(false)
   })
 
+  it('режим «только номера» отправляет numbers_only и не трогает названия', async () => {
+    const wrapper = mountDirectory()
+    await flushPromises()
+
+    global.fetch.mockClear()
+    wrapper.vm.scope = 'other'
+    await wrapper.vm.$nextTick()
+
+    await wrapper
+      .findAll('button')
+      .find((element) => element.text().includes('Найти файл'))
+      .trigger('click')
+    await flushPromises()
+
+    const checkbox = [...document.body.querySelectorAll('.numbers-only-toggle input')].pop()
+    checkbox.click()
+    await flushPromises()
+
+    const preview = [...document.body.querySelectorAll('button')]
+      .filter((element) => element.textContent.includes('Проверить без записи'))
+      .pop()
+    preview.click()
+    await chooseFile(wrapper, 'сводка.xlsx')
+
+    expect(importCalls).toHaveLength(1)
+    expect(importCalls[0]).toContain('numbers_only=1')
+    expect(importCalls[0]).toContain('scope=other')
+    expect(importCalls[0]).toContain('dry_run=1')
+
+    wrapper.unmount()
+  })
+
   it('обычный импорт идёт без dry_run и перечитывает справочник', async () => {
     const wrapper = mountDirectory()
     await flushPromises()

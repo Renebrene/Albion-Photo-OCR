@@ -463,6 +463,7 @@ def mark_running(photo_id: str) -> None:
                     status = 'RUNNING',
                     error_message = NULL,
                     finished_at = NULL
+                WHERE photo_qwen.qwen_model IS DISTINCT FROM 'manual-edit'
                 """,
                 (photo_id,),
             )
@@ -512,6 +513,7 @@ def save_success(
                     prompt_tokens = EXCLUDED.prompt_tokens,
                     completion_tokens = EXCLUDED.completion_tokens,
                     total_tokens = EXCLUDED.total_tokens
+                WHERE photo_qwen.qwen_model IS DISTINCT FROM 'manual-edit'
                 """,
                 (
                     photo_id,
@@ -639,12 +641,15 @@ def apply_refined_values(
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT description, tags, status FROM public.photo_qwen "
+                "SELECT description, tags, status, qwen_model FROM public.photo_qwen "
                 "WHERE photo_id = %s FOR UPDATE",
                 (photo_id,),
             )
             current = cur.fetchone()
             if current is None:
+                return False
+            if len(current) > 3 and current[3] == MANUAL_MODEL:
+                # Автоматическое «Уточнение» не заменяет ручные правки.
                 return False
             if expected_description is not None and current[0] != expected_description:
                 return False
@@ -691,6 +696,7 @@ def save_failure(photo_id: str, error_message: str) -> None:
                     status = 'FAILED',
                     error_message = EXCLUDED.error_message,
                     finished_at = CURRENT_TIMESTAMP
+                WHERE photo_qwen.qwen_model IS DISTINCT FROM 'manual-edit'
                 """,
                 (photo_id, str(error_message)),
             )

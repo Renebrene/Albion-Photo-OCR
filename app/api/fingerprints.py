@@ -321,12 +321,25 @@ def _row_to_fingerprint(row) -> dict:
 
         tab = address_tab(address["scope"], address["city"], address["format"])
 
+    name = resolve_name(row[1], row[13], row[12], row[0])
+
+    if address is not None and address["scope"] != "screens":
+        # Не-видеоэкраны: заголовок слепка — юридический адрес, а не
+        # технический `fingerprint_id`, который часто бывает `51_v35`.
+        # Ручное `display_name` не должно скрывать адрес; short name — только
+        # запасной вариант. Для Видеоэкранов прежнее имя сохраняется.
+        name = (
+            str(row[12] or "").strip()
+            or str(row[13] or "").strip()
+            or name
+        )
+
     return {
         "fingerprint_id": row[0],
         "display_name": row[1],
         # display_name resolved against the address directory (see above); the
         # window shows this, display_name stays the stored human field.
-        "name": resolve_name(row[1], row[13], row[12], row[0]),
+        "name": name,
         "description": row[2],
         "algorithm_version": row[3],
         "model": row[4],

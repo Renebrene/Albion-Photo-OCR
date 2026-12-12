@@ -1187,6 +1187,17 @@ def run_photo(
     if not source_path:
         raise ValueError(f"photo not found: {photo_id}")
 
+    # Best-effort early exit avoids needless recognition; `mark_running`,
+    # `save_success` and `save_failure` re-check `manual-edit` atomically.
+    try:
+        current = db.get(photo_id)
+    except Exception:  # noqa: BLE001 - persistence checks remain authoritative
+        current = None
+
+    if current and current.get("qwen_model") == db.MANUAL_MODEL:
+        # Never run a background recalculation over a hand-edited description.
+        return {"photo_id": photo_id, "skipped": "manual-edit"}
+
     config = resolve_settings()
 
     if provider and provider != config["provider"]:

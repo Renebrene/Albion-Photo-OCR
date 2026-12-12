@@ -2778,14 +2778,14 @@ def stats(
 
 
 def get_photo_address_override(photo_id: str) -> dict | None:
-    """Manual legal-address override of one photo (None when not set)."""
+    """Legal-address override + provenance for one photo (None when not set)."""
 
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT o.address_id, d.legal_address, d.simple_address,
-                       o.updated_at
+                       o.updated_at, o.source, o.plate_number
                 FROM public.photo_address_overrides AS o
                 JOIN public.address_directory AS d
                   ON d.address_id = o.address_id
@@ -2804,6 +2804,8 @@ def get_photo_address_override(photo_id: str) -> dict | None:
         "legal_address": row[1],
         "simple_address": row[2],
         "updated_at": row[3],
+        "source": row[4],
+        "plate_number": row[5],
     }
 
 
@@ -2814,12 +2816,15 @@ def set_photo_address_override(photo_id: str, address_id: int) -> dict | None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO public.photo_address_overrides (photo_id, address_id)
-                VALUES (%s, %s)
+                INSERT INTO public.photo_address_overrides
+                    (photo_id, address_id, source)
+                VALUES (%s, %s, 'manual')
                 ON CONFLICT (photo_id)
                 DO UPDATE SET
                     address_id = EXCLUDED.address_id,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = CURRENT_TIMESTAMP,
+                    source = 'manual',
+                    plate_number = NULL
                 RETURNING address_id
                 """,
                 (photo_id, int(address_id)),

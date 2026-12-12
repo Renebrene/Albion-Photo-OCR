@@ -24,6 +24,7 @@ import {
   pauseJob,
   resetSorting,
   resumeJob,
+  startPipeline,
   stopSorting,
 } from '../api/client'
 import { useAsyncAction } from '../composables/useAsyncAction'
@@ -575,6 +576,50 @@ async function resetSort() {
   }
 }
 
+async function startFullRecalc() {
+  if (operationActive.value || resetting.value) return
+
+  const confirmed = await confirmDialog({
+    title: 'Полный пересчёт всей базы?',
+    message:
+      'Одна кнопка: проверить новые, удалённые и переименованные оригиналы; '
+      + 'создать недостающие превью; пересоздать crops; заново собрать DINO '
+      + 'по всем активным слепкам; '
+      + 'перечитать номера табличек; выполнить HYBRID, Арбитраж, QWEN, Уточнение; '
+      + 'применить новые номера из Адресов; учесть правило «один номер на две '
+      + 'стороны не-экрана без слепков — сторона A»; пересобрать CLIP. '
+      + 'Ручные правки (`manual`), `legacy` и QWEN `manual-edit` не стираются; '
+      + 'автоматические назначения `numbering` будут пересозданы по текущим '
+      + 'слепкам и номерам; история сохраняется. Неочитаемые и неоднозначные '
+      + 'оригиналы отдельно видны в отчёте; перед массовыми изменениями сделайте backup.',
+    okLabel: 'Пересчитать всё',
+    color: 'negative',
+  })
+
+  if (!confirmed) return
+
+  resetting.value = true
+  try {
+    const result = await startPipeline({
+      full_recheck: true,
+      scan_days: null,
+      skip_qwen: false,
+      skip_refine: false,
+    })
+
+    Notify.create({
+      type: 'positive',
+      message: `Полный пересчёт запущен: ${result.total_count ?? result.run_id ?? ''}`,
+    })
+    await loadDino()
+    await loadActivity()
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message || 'Не удалось запустить полный пересчёт' })
+  } finally {
+    resetting.value = false
+  }
+}
+
 const { busy: hybridBusy, run: hybridRun } = useAsyncAction()
 
 async function startHybrid(batch) {
@@ -672,6 +717,20 @@ onBeforeUnmount(() => {
         <q-tooltip>
           Пересчитать DINO/HYBRID только для фото выбранного периода.
           Остальные результаты не затрагиваются.
+        </q-tooltip>
+      </q-btn>
+      <q-btn
+        color="accent"
+        unelevated
+        icon="restart_alt"
+        label="Полный пересчёт всей базы"
+        :loading="resetting"
+        :disable="resetting || operationActive"
+        @click="startFullRecalc"
+      >
+        <q-tooltip>
+          Одна кнопка для новых, удалённых и переименованных оригиналов,
+          изменений слепков и номеров, пересоздания crops и полного пересчёта.
         </q-tooltip>
       </q-btn>
       <q-btn

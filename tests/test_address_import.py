@@ -264,6 +264,51 @@ def test_parses_a_table_without_headers():
     ]
 
 
+def test_parses_headerless_construction_number_and_address():
+    content = _xlsx(
+        [
+            ["7672М", "1-й конной армии 32"],
+            ["8463 М", "Фурмановская ул. 106 / Плиева ул. 43"],
+            ["(отказ)", "Михаила Нагибина пр-кт 3-5"],
+            ["НЕ БУДЕТ", "Южный подъезд (1,25 км справа)"],
+        ]
+    )
+
+    items = directory_mod.parse_address_table(content, "сводка.xlsx")
+
+    assert items == [
+        {
+            "legal_address": "1-й конной армии 32",
+            "simple_address": "",
+            "number": "7672",
+        },
+        {
+            "legal_address": "Фурмановская ул. 106 / Плиева ул. 43",
+            "simple_address": "",
+            "number": "8463",
+        },
+    ]
+
+
+def test_parses_name_address_number_header():
+    content = _xlsx(
+        [
+            ["номер", "название-адрес"],
+            ["2683М", "Нансена ул. / Буденновский пр-кт"],
+        ]
+    )
+
+    items = directory_mod.parse_address_table(content, "сводка.xlsx")
+
+    assert items == [
+        {
+            "legal_address": "Нансена ул. / Буденновский пр-кт",
+            "simple_address": "",
+            "number": "2683",
+        }
+    ]
+
+
 def test_parses_csv_and_skips_empty_rows():
     content = "адрес,alias\nМира 1,М1\n,\nСадовая 7,С7\n".encode("utf-8")
 
