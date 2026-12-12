@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 from app.preview.queue import enqueue_missing_previews
 
 STAGES: tuple[str, ...] = (
-    "INGEST", "PREVIEW", "DINO", "OCR", "HYBRID", "ARBITRATION", "QWEN",
+    "INGEST", "PREVIEW", "OCR", "DINO", "HYBRID", "ARBITRATION", "QWEN",
 )
 
 # Глубина сканирования новых фото по умолчанию — неделя. Инспектор не обходит
@@ -707,7 +707,7 @@ def _stage_ingest(run: dict, stage: dict) -> dict:
 
         # Auto-QWEN starts as soon as the IDs exist, in parallel with the
         # sorting stages. Disabled by default in the planner settings.
-        # FULL_RECHECK keeps strict DINO -> OCR -> HYBRID -> ARBITRATION ->
+        # FULL_RECHECK keeps strict OCR -> DINO -> HYBRID -> ARBITRATION ->
         # QWEN ordering: early QWEN would read stale addresses/crops.
         if not manifest.get("full_recheck"):
             _enqueue_early_qwen(run, manifest)
@@ -1058,25 +1058,6 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
         sample = _sample_ids(run)
         if sample is not None:
             photo_ids = [photo_id for photo_id in photo_ids if photo_id in sample]
-
-        # Number-first: only photos that went through DINO need a fresh number.
-        # Photos resolved by their existing number keep it, so the DINO
-        # decision and the arbitration verdict see the same number.
-        if (run.get("manifest") or {}).get("pipeline_mode") == "number_first":
-            dino_stage = _stage_row(_raw_stage(run["run_id"], "DINO"))
-            batch_id = (dino_stage.get("ref") or {}).get("batch_id")
-            if batch_id is None:
-                return {
-                    "outcome": "SKIPPED",
-                    "total_count": 0,
-                    "done_count": 0,
-                    "failed_count": 0,
-                    "message": "Нумерация: все фото разрешены номером",
-                }
-            allowed = _dino_batch_photo_ids(int(batch_id))
-            photo_ids = [
-                photo_id for photo_id in photo_ids if photo_id in allowed
-            ]
 
         # `scan_only_new` (чекбокс «Сканировать только новые»): повторные
         # обновления базы не трогают уже прочитанные номера, а сканируют только
