@@ -422,6 +422,49 @@ def process_photo(
                     finally:
                         billboard_image.close()
 
+                # Догонка нераспознанных: если основной вариант (обычно strip)
+                # ничего не дал, пробуем альтернативный вариант (edges/strip).
+                if not any(row.get("number") for row in results):
+                    fallback_variants = [
+                        v for v in ("edges", "strip") if v not in set(variants)
+                    ]
+                    if fallback_variants:
+                        fallback_results = read_plate(
+                            zone_image,
+                            region,
+                            variants=fallback_variants,
+                            backends=backends,
+                            strip_max_width=strip_max_width,
+                            edge_fraction=edge_fraction,
+                            max_candidates=max_candidates,
+                        )
+                        if not any(row.get("number") for row in fallback_results):
+                            billboard_image = source_image.crop(
+                                (
+                                    int(region["bbox_x"]),
+                                    int(region["bbox_y"]),
+                                    int(region["bbox_x"]) + int(region["bbox_w"]),
+                                    int(region["bbox_y"]) + int(region["bbox_h"]),
+                                )
+                            ).convert("RGB")
+                            try:
+                                billboard_image = enhance_zone(billboard_image, enhance)
+                                extra = read_plate(
+                                    billboard_image,
+                                    region,
+                                    variants=fallback_variants,
+                                    backends=backends,
+                                    strip_max_width=strip_max_width,
+                                    edge_fraction=edge_fraction,
+                                    max_candidates=max_candidates,
+                                )
+                                if any(row.get("number") for row in extra):
+                                    fallback_results = list(fallback_results) + list(extra)
+                            finally:
+                                billboard_image.close()
+                        if any(row.get("number") for row in fallback_results):
+                            results = list(results) + list(fallback_results)
+
                 outcome = read_region_result(results)
                 elapsed = time.perf_counter() - started
 
