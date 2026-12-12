@@ -919,7 +919,7 @@ body.dark-mode .error-message {
 .empty-state {
   padding: 32px 16px;
   text-align: center;
-  color: var(--text-light);
+  color: var(--text-secondary);
   font-size: 14px;
 }
 
