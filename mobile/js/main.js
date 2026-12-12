@@ -44,7 +44,7 @@ const FAVORITES_COLLECTION_NAME = 'Избранные фото';
 const state = {
   mode: 'dates',          // 'dates' | 'addresses'
   group: null,            // screens|rostov|cities|roads|small|null
-  periodIndex: 1,         // «Неделя»
+  periodIndex: 3,         // «Месяц» — дефолт: неделя между выездами часто пуста
   columns: 3,
   view: { type: 'root' }, // root | day | photos
   darkMode: false,
@@ -2761,7 +2761,7 @@ async function init() {
 
   DOM.footerPeriod.textContent = `◄ ${PERIODS[state.periodIndex].label} ►`;
   DOM.footerCols.textContent = COLUMN_OPTIONS[state.columns - 3];
-  DOM.buildVersion.textContent = '2026-11-22';
+  DOM.buildVersion.textContent = '2026-12-13';
 
   const user = await auth.init();
 
