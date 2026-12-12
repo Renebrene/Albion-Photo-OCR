@@ -333,3 +333,19 @@ Accessibility, Best Practices и PWA — 100; SEO 92 намеренно из-з�
 - `docs/ingest.md`, `docs/preview.txt`, `docs/dino.txt`, `docs/hybrid.txt`, `docs/video.md`, `docs/qwen_process.md` — component contracts.
 - `mobile/README.md` — мобильное PWA: структура, запуск, production.
 - `frontend/package.json` и `pyproject.toml` — зависимости и команды build/test.
+
+## 12. Дополнение 2026-12-12: режимы пайплайна и ежедневная эксплуатация
+
+- Режимы A/B/C (`pipeline_mode`, дефолт B `number_first`): A — DINO → OCR;
+  B — OCR → DINO только спорных по номеру (однозначный номер, в т.ч. без слепков,
+  решает без DINO); C — DINO → HYBRID → OCR только спорных → арбитраж уточняет.
+  Переключатель, схема процесса и справка с тестами — во вкладке «Инспектор».
+- OCR нумерации по умолчанию: Qwen3-VL 2B + strip на GPU, догонка edges при
+  пустом номере (~41.5 фото/мин, ~89% распознавания на пуле run 13).
+- Ежедневный режим: +500–1000 новых фото обычным прогоном (окно после прошлого
+  DONE, `scan_only_new=true`); теоретически финальный пайплайн (B) — ≈9.2 мин
+  на 100 фото с учётом инспекции, превью, детекта щитов и QWEN (детали —
+  `docs/pipeline_control.md`, `docs/requirements.md`).
+- Эксперименты хранятся в БД (`experiment_results`, `experiment_photo_rows`),
+  поведение слоёв — `docs/ingest.md`, `docs/pipeline_control.md`,
+  `docs/qwen_process.md`.

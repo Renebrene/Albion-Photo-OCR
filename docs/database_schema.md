@@ -473,6 +473,28 @@ INGEST_DB_PASSWORD  (обязательна; отсутствие → ошибк
 5. **Схемы не идемпотентны**, миграционного раннера нет: повторное применение падает.
 6. `dino_candidates.rank` ограничен 1..5 и код режет `candidates[:5]` — соответствие сохраняется, но лимит зашит в двух местах.
 
+## 7.1. Дополнение 2026-12-12: эксперименты и режим пайплайна
+
+- `066_pipeline_stages_ocr_arbitration.sql` — CHECK-ограничения стадий расширены
+  стадиями `OCR` и `ARBITRATION`.
+- `067_experiment_results.sql` — `experiment_results` (id, kind, name, git_commit,
+  params jsonb, report jsonb, source_path, row_count, generated_at, created_at):
+  отчёты тестовых/экспериментальных прогонов (number-first, сравнение A/B/C,
+  dry-run арбитража, пилоты) для будущих сравнений.
+- `068_experiment_photo_rows.sql` — `experiment_photo_rows` (experiment_id → FK,
+  photo_id, mode, тайминги и кандидаты DINO, payload jsonb): попарные строки
+  экспериментов (`actual.jsonl`); индексы `(experiment_id, photo_id)`,
+  `(experiment_id, mode)`. Удаление отчёта сносит его строки (CASCADE).
+- `app_settings.pipeline_mode` — `legacy` (A) / `number_first` (B, дефолт) /
+  `dino_first_disputed` (C); дополнительно `ocr_number_scan_only_new=true` для
+  ежедневного инкрементного режима. Настройка фиксируется в манифесте прогона
+  (`pipeline_runs.manifest.pipeline_mode`), порядок стадий в `pipeline_run_stages`
+  создаётся под режим при старте прогона.
+- Данные адресов: номер может жить на адресе без слепков (например,
+  `address_directory.number='5251'` у экранов «Малиновского ул. 76», id 234) —
+  фото с этим номером назначаются по номеру (`photo_address_overrides.source=
+  'numbering'`), когда слепок появится позже, он войдёт в DINO/арбитраж сам.
+
 ## 8. Связанные материалы
 
 - [`ingest.md`](ingest.md), [`preview.txt`](preview.txt), [`dino.txt`](dino.txt), [`hybrid.txt`](hybrid.txt) — поведение слоёв.
