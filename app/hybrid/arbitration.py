@@ -202,6 +202,8 @@ def series_diagnostic(
 def arbitrate_final(
     item: HybridWorkItem,
     hybrid_final_id: str | None,
+    *,
+    force_plate_choice: bool = False,
 ) -> dict[str, Any]:
     """
     Финальный вердикт одного фото: номер (приоритет) + Гибрид + серия.
@@ -225,7 +227,11 @@ def arbitrate_final(
         # одному из них (число — общая для сторон щита, владелец фиксирован).
         scores = _candidate_scores(item)
 
-        if final_fingerprint_id and final_fingerprint_id in plate_fingerprints:
+        if (
+            final_fingerprint_id
+            and final_fingerprint_id in plate_fingerprints
+            and not force_plate_choice
+        ):
             # Гибрид уже выбрал сторону внутри владельцев номера — номер
             # подтвердил вердикт, ничего менять не нужно.
             source = FINAL_SOURCE_PLATE
@@ -410,6 +416,7 @@ def arbitrate_run(
     taken_since: datetime | None = None,
     dry_run: bool = False,
     collect_verdicts: bool = False,
+    pipeline_mode: str | None = None,
 ) -> dict[str, Any]:
     """
     Собрать финальные вердикты по всем фото прогона HYBRID.
@@ -461,6 +468,21 @@ def arbitrate_run(
                 for row in cur.fetchall()
             }
 
+            # Режим C: спорные вердикты этого HYBRID-прогона арбитраж обязан
+            # уточнить свежим номером даже внутри владельцев (filtered-выбор),
+            # а не только когда гибрид выбрал вне владельцев.
+            disputed_ids: set[str] = set()
+            if pipeline_mode == "dino_first_disputed":
+                cur.execute(
+                    """
+                    SELECT photo_id FROM public.hybrid_results
+                    WHERE hybrid_run_id = %s AND status = 'DONE'
+                      AND (hybrid_changed OR hybrid_margin < 0.015)
+                    """,
+                    (int(hybrid_run_id),),
+                )
+                disputed_ids = {str(row[0]) for row in cur.fetchall()}
+
             series_diag = series_diagnostic(items, finals)
 
             # Для защиты от увода экранных фото в не-экраны номером смотрим
@@ -500,7 +522,11 @@ def arbitrate_run(
             for item in items:
                 photo_id = str(item.photo_id)
                 final_fp = finals.get(photo_id)
-                verdict = arbitrate_final(item, final_fp)
+                verdict = arbitrate_final(
+                    item,
+                    final_fp,
+                    force_plate_choice=photo_id in disputed_ids,
+                )
 
                 plate_address_ids = list(item.plate_address_ids or ())
                 numbering_address_id = None
@@ -544,6 +570,30 @@ def arbitrate_run(
                             verdict["number_only_non_video_screen"] = True
                             if numbering_address_id is None and len(candidate_ids) > 2:
                                 verdict["numbering_ambiguous_non_video_screen"] = True
+
+                    elif (
+                        numbering_only_enabled
+                        and not item.plate_address_fingerprints
+                        and verdict.get("source") != FINAL_SOURCE_PLATE
+                    ):
+                        # Владелец(ы) номера однозначно определены табличкой,
+                        # но слепков у них нет: DINO выбирать не из чего —
+                        # решает номер (слепок не нужен). Экранное фото
+                        # в не-экранного владельца при этом не уводим.
+                        allowed_no_fp = numbering_only_address_ids
+                        no_fp_candidates = [
+                            aid for aid in plate_address_ids
+                            if not allowed_no_fp or aid in allowed_no_fp
+                        ]
+                        if final_is_screen_fp:
+                            no_fp_candidates = [
+                                aid for aid in no_fp_candidates
+                                if aid in screen_plate_ids
+                            ]
+                        if no_fp_candidates:
+                            numbering_address_id = _number_only_address_id(
+                                cur, no_fp_candidates
+                            )
 
                     elif (
                         numbering_only_enabled

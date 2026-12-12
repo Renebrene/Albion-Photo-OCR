@@ -4,10 +4,13 @@ The mode is stored in ``public.app_settings`` (``pipeline_mode``) and frozen in
 each run manifest, so a run resumed tomorrow keeps the mode it was started
 with. Values:
 
-* ``legacy`` — DINO for every photo, then OCR, HYBRID, arbitration.
-* ``number_first`` — use the plate numbers already in the database first: a
-  photo whose number maps to one address with fingerprints skips DINO and gets
-  a ``numbering`` override; only ambiguous photos go through DINO.
+* ``legacy`` (A) — DINO for every photo, then OCR, HYBRID, arbitration.
+* ``number_first`` (B, default) — use the plate numbers already in the
+  database first: a photo whose number maps to one address with fingerprints
+  skips DINO and gets a ``numbering`` override; only ambiguous photos go
+  through DINO.
+* ``dino_first_disputed`` (C, experimental) — DINO + HYBRID for every photo,
+  fresh OCR only for disputed verdicts, then arbitration.
 """
 
 from __future__ import annotations
@@ -17,12 +20,13 @@ from app import settings_store
 PIPELINE_MODE_KEY = "pipeline_mode"
 MODE_LEGACY = "legacy"
 MODE_NUMBER_FIRST = "number_first"
-VALID_MODES = (MODE_LEGACY, MODE_NUMBER_FIRST)
-DEFAULT_MODE = MODE_LEGACY
+MODE_DINO_FIRST_DISPUTED = "dino_first_disputed"
+VALID_MODES = (MODE_LEGACY, MODE_NUMBER_FIRST, MODE_DINO_FIRST_DISPUTED)
+DEFAULT_MODE = MODE_NUMBER_FIRST
 
 
 def resolve_mode() -> str:
-    """Current pipeline mode from settings (env-free, legacy by default)."""
+    """Current pipeline mode from settings (env-free, number_first by default)."""
 
     try:
         value = str(settings_store.get(PIPELINE_MODE_KEY, DEFAULT_MODE) or "")

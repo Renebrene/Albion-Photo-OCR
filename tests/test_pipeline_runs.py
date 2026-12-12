@@ -62,6 +62,25 @@ def test_stage_order_is_fixed():
     assert pipeline_runs._next_stage("QWEN") is None
 
 
+def test_stage_orders_per_pipeline_mode():
+    # A (legacy): DINO, затем OCR. B (number_first): OCR до DINO (STAGES).
+    # C (dino_first_disputed): DINO, HYBRID, OCR спорных, арбитраж.
+    order_a = pipeline_runs._stage_order("legacy")
+    assert order_a == (
+        "INGEST", "PREVIEW", "DINO", "OCR", "HYBRID", "ARBITRATION", "QWEN",
+    )
+    assert pipeline_runs._stage_order("number_first") == pipeline_runs.STAGES
+    assert pipeline_runs._stage_order(None) == pipeline_runs.STAGES
+
+    order_c = pipeline_runs._stage_order("dino_first_disputed")
+    assert order_c == (
+        "INGEST", "PREVIEW", "DINO", "HYBRID", "OCR", "ARBITRATION", "QWEN",
+    )
+    assert pipeline_runs._next_stage("HYBRID", order_c) == "OCR"
+    assert pipeline_runs._next_stage("OCR", order_c) == "ARBITRATION"
+    assert pipeline_runs._next_stage("DINO", order_a) == "OCR"
+
+
 def test_cutoff_reads_manifest():
     assert pipeline_runs._cutoff({"manifest": {"photo_cutoff": "2026-10-16 10:00:00"}}) == (
         "2026-10-16 10:00:00"
@@ -558,6 +577,49 @@ def test_ocr_stage_enqueues_photo_chunks_when_enabled(monkeypatch):
     assert enqueued[0][1]["mode"] == "all"
 
 
+def test_ocr_stage_c_mode_forces_disputed_selection(monkeypatch):
+    # Режим C: OCR идёт после HYBRID и читает только спорные вердикты,
+    # даже при full_recheck и настройке этапа mode=all.
+    from app.billboard import ocr as ocr_module
+    from app.billboard import ocr_config as ocr_config_module
+
+    defaults = {
+        "enabled": True,
+        "mode": "all",
+        "backend": ocr_config_module.DEFAULT_BACKEND,
+        "variants": list(ocr_config_module.DEFAULT_VARIANTS),
+        "workers": ocr_config_module.DEFAULT_WORKERS,
+        "gpu": ocr_config_module.DEFAULT_GPU,
+        "address_ids": [],
+        "run_after_sort": True,
+        "numbering_only_enabled": False,
+        "numbering_only_address_ids": [],
+        "scan_only_new": False,
+    }
+    monkeypatch.setattr(ocr_config_module, "resolve_settings", lambda: defaults)
+    seen = {}
+
+    def fake_select(*, mode, run=None, address_ids=None):
+        seen["mode"] = mode
+        return ["PH_a", "PH_b"]
+
+    monkeypatch.setattr(ocr_module, "select_photo_ids", fake_select)
+    monkeypatch.setattr(
+        ocr_module, "merge_numbering_pool", lambda ids, run=None, numbering_ids=None: ids
+    )
+    monkeypatch.setattr(pipeline_runs, "_set_stage", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline_runs.jobs_db, "enqueue", lambda *a, **k: 88)
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1, "manifest": {"pipeline_mode": "dino_first_disputed", "full_recheck": True}},
+        {"status": "PENDING", "ref": {}, "total_count": 0},
+    )
+
+    assert seen["mode"] == "disputed"
+    assert result["outcome"] == "WAIT"
+    assert result["total_count"] == 2
+
+
 def test_ocr_stage_waits_for_running_jobs(monkeypatch):
     monkeypatch.setattr(
         pipeline_runs.jobs_db,
@@ -668,7 +730,7 @@ def test_arbitration_stage_applies_final_verdict(monkeypatch):
     )
     monkeypatch.setattr(
         "app.hybrid.arbitration.arbitrate_run",
-        lambda hybrid_run_id: {"decided": 2, "changed": 1, "sources": {"plate": 1}},
+        lambda hybrid_run_id, **_kwargs: {"decided": 2, "changed": 1, "sources": {"plate": 1}},
     )
 
     result = pipeline_runs._stage_arbitration(  # noqa: SLF001
@@ -695,7 +757,7 @@ def test_arbitration_stage_degrades_on_arbitration_error(monkeypatch):
     )
     monkeypatch.setattr(
         "app.hybrid.arbitration.arbitrate_run",
-        lambda hybrid_run_id: (_ for _ in ()).throw(RuntimeError("boom")),
+        lambda hybrid_run_id, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
     )
 
     result = pipeline_runs._stage_arbitration(  # noqa: SLF001

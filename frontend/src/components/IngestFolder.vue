@@ -504,20 +504,24 @@ async function pickNative() {
 // ---- режим пайплайна ------------------------------------------------------
 // Переключатель «старый / number-first». Настройка серверная: применяется к
 // следующему прогону, текущий прогон продолжает в зафиксированном режиме.
-const pipelineMode = ref('legacy')
+// Дефолт — number-first (вариант B): так показали тесты A/B/C на всём пуле
+// и на пуле сен–дек 2026 (справка по кнопке рядом с переключателем).
+const pipelineMode = ref('number_first')
 const pipelineModeOptions = [
-  { label: 'Старый', value: 'legacy' },
-  { label: 'Новый · номер-первым', value: 'number_first' },
+  { label: 'Старый · A', value: 'legacy' },
+  { label: 'Актуальный · B', value: 'number_first' },
+  { label: 'Экспериментальный · C', value: 'dino_first_disputed' },
 ]
 const pipelineModeBusy = ref(false)
+const pipelineHelpOpen = ref(false)
 
 async function loadPipelineMode() {
   try {
     const data = await fetchPipelineMode()
     if (data?.mode) pipelineMode.value = data.mode
   } catch {
-    // Старый сервер без настройки — оставляем «Старый» молча.
-    pipelineMode.value = 'legacy'
+    // Старый сервер без настройки — оставляем дефолтный number-first молча.
+    pipelineMode.value = 'number_first'
   }
 }
 
@@ -533,8 +537,10 @@ async function changePipelineMode(value) {
       type: 'positive',
       message:
         value === 'number_first'
-          ? 'Новый режим включён: следующий прогон пойдёт «номер-первым».'
-          : 'Включён старый режим: DINO по всем фото.',
+          ? 'Актуальный режим B: следующий прогон пойдёт «номер-первым».'
+          : value === 'dino_first_disputed'
+            ? 'Экспериментальный режим C: DINO и HYBRID по всем, OCR только спорных.'
+            : 'Старый режим A: DINO по всем фото, затем OCR.',
     })
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
@@ -1041,6 +1047,16 @@ onMounted(() => {
             class="q-mb-sm"
             @update:model-value="changePipelineMode"
           />
+          <q-btn
+            flat
+            round
+            dense
+            icon="help_outline"
+            aria-label="Описание режимов и тесты A/B/C"
+            @click="pipelineHelpOpen = true"
+          >
+            <q-tooltip>Описание режимов и тесты A/B/C</q-tooltip>
+          </q-btn>
         </div>
 
         <div class="col-12 col-md-7">
@@ -1048,6 +1064,86 @@ onMounted(() => {
         </div>
       </div>
     </q-card-section>
+
+    <!-- Справка по режимам пайплайна: описание A/B/C и тесты на пулах -->
+    <q-dialog v-model="pipelineHelpOpen">
+      <q-card style="width: 780px; max-width: 94vw">
+        <q-card-section class="row items-center q-pb-none">
+          <div class="text-h6 col">Режимы пайплайна: описание и тесты A/B/C</div>
+          <q-btn flat round dense icon="close" v-close-popup />
+        </q-card-section>
+
+        <q-card-section class="q-pt-sm" style="max-height: 72vh; overflow-y: auto">
+          <div class="text-subtitle2">Актуальный · B — «номер-первым» (по умолчанию)</div>
+          <p class="q-mt-xs q-mb-sm">
+            Инспекция → Превью → Нумерация (OCR всех новых фото) → DINO → Гибрид →
+            Арбитраж → Описание. Каскада: номер однозначен (один владелец, со
+            слепками или без — слепок не нужен) — адрес по номеру без DINO, с
+            защитой screen-final. Номер не дал однозначного ответа (не виден,
+            не зарегистрирован в пуле номеров, две стороны адреса) — сначала
+            правило соседей и серий по адресам и номерам, затем слепки владельца
+            и его сторон (DINO внутри круга). Нет номера/владельца — прогон по
+            всем слепкам. Если слепки сторон не дали уверенного ответа, решают
+            соседи/серия в гибриде; автоматического второго полного прогона пока
+            нет — фото без уверенного вердикта уходит в «Требуют проверки».
+          </p>
+
+          <div class="text-subtitle2">Старый · A</div>
+          <p class="q-mt-xs q-mb-sm">
+            DINO по всем фото → Нумерация → Гибрид → Арбитраж → Описание.
+            Положение стадии «Нумерация» после DINO, номер решает только через арбитраж.
+          </p>
+
+          <div class="text-subtitle2">Экспериментальный · C — DINO-первым, OCR по спорам</div>
+          <p class="q-mt-xs q-mb-sm">
+            DINO по всем → Гибрид → свежий OCR только спорных
+            (гибрид сменил адрес или margin &lt; 0.015) → Арбитраж → Описание.
+            Внутри спорных арбитраж выбирает filtered-решением среди владельцев номера.
+            Проверен тестами ниже; на всём пуле — 96.85% при теоретических 14.1ч против 18.8–20.8ч у B.
+          </p>
+
+          <div class="text-subtitle2 q-mt-md">Тесты на сохранённых слоях (12.12.2026, experiment_results 19–27 в БД)</div>
+          <q-markup-table dense bordered flat class="q-mb-sm">
+            <thead>
+              <tr><th class="text-left">Пул</th><th>A</th><th>B</th><th>C</th></tr>
+            </thead>
+            <tbody>
+              <tr><td class="text-left">Весь (46 438)</td><td>96.82%</td><td>96.90%</td><td>96.85%</td></tr>
+              <tr><td class="text-left">Сен–дек 2026 (15 426)</td><td>95.54%</td><td>95.69%</td><td>95.63%</td></tr>
+            </tbody>
+          </q-markup-table>
+          <p class="q-mb-sm">
+            Качество — доля верных адресов среди размеченных фото. Разница B−C —
+            0.05 п.п.; почти весь выигрыш B/C — бакет «2 владельца номера»
+            (79.5% у A). OCR-слой в тестах — номера из БД, DINO-слой пула —
+            сохранённые кандидаты; время OCR/DINO посчитано по измеренным средним.
+          </p>
+
+          <div class="text-subtitle2">Теоретический финальный пайплайн на 100 новых фото (вариант B)</div>
+          <q-markup-table dense bordered flat>
+            <thead>
+              <tr><th class="text-left">Этап</th><th class="text-right">секунд</th><th class="text-left">База среднего</th></tr>
+            </thead>
+            <tbody>
+              <tr><td class="text-left">Инспекция (регистрация)</td><td class="text-right">1.5</td><td class="text-left">2539 фото / 36.9с</td></tr>
+              <tr><td class="text-left">Превью</td><td class="text-right">54</td><td class="text-left">0.54с × 100</td></tr>
+              <tr><td class="text-left">Нумерация OCR</td><td class="text-right">154</td><td class="text-left">~99 billboard, job wall 156с/100</td></tr>
+              <tr><td class="text-left">DINO (только ~20 фото)</td><td class="text-right">17</td><td class="text-left">0.81с × 20</td></tr>
+              <tr><td class="text-left">Гибрид + Арбитраж</td><td class="text-right">1</td><td class="text-left">оценка ≤1с</td></tr>
+              <tr><td class="text-left">Детект щитов (кропы под QWEN)</td><td class="text-right">46</td><td class="text-left">0.46с × 100</td></tr>
+              <tr><td class="text-left">Описание QWEN</td><td class="text-right">281</td><td class="text-left">2.81с × 100</td></tr>
+              <tr><td class="text-left"><b>Итого B</b></td><td class="text-right"><b>≈554 (≈9.2 мин)</b></td><td class="text-left">A ≈10.3 мин, C ≈8.3 мин</td></tr>
+            </tbody>
+          </q-markup-table>
+          <p class="q-mt-sm q-mb-none text-grey-7">
+            Сумма последовательной работы стадий. Превью и детект идут параллельными
+            воркерами; GPU-стадии (OCR + DINO + QWEN ≈ 452с из 554) сериализуются.
+            Разовый скан папки (~35с) и загрузка моделей — на прогон, не на 100 фото.
+            Уточнение (REFINE) в расчёт не входит.
+          </p>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
 
     <!-- Выбор папки на сервере -->
     <q-dialog v-model="browseOpen">

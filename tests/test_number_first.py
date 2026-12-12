@@ -137,9 +137,53 @@ def test_existing_override_skips_dino_without_rewrite(monkeypatch):
 
 
 def test_number_without_fingerprints_needs_dino(monkeypatch):
+    # Новая логика: единственный владелец по номеру решает без слепка —
+    # DINO не нужен (слепка, с чем сравнивать, нет).
     _patch(monkeypatch, numbers={"4138": {2127}}, fingerprints={}, plate_number="4138")
 
     plan = number_first.build_plan(["PH_1"])
 
     assert plan.modes["zero_fp"] == 1
+    assert plan.dino_ids == []
+    assert plan.assignments == {"PH_1": 2127}
+    assert plan.numbers == {"PH_1": "4138"}
+
+
+def test_number_without_fingerprints_screen_guard_still_blocks(monkeypatch):
+    # Экранный финал + единственный владелец-не-экран без слепков: номер
+    # не уводит экранное фото в не-экран — DINO всё равно нужен.
+    _patch(
+        monkeypatch,
+        numbers={"5251": {2100}},
+        fingerprints={},
+        plate_number="5251",
+        finals={"PH_1": "09_v33"},
+        screen_fps={"09_v33"},
+        screen_addresses={234},
+    )
+
+    plan = number_first.build_plan(["PH_1"])
+
+    assert plan.modes["zero_fp"] == 1
     assert plan.dino_ids == ["PH_1"]
+    assert plan.assignments == {}
+
+
+def test_number_without_fingerprints_screen_owner_assigns(monkeypatch):
+    # Малиновского 76 (экраны, слепков нет): единственный владелец-экран
+    # по номеру 5251 получает фото без DINO, хотя финал — чужой экран.
+    _patch(
+        monkeypatch,
+        numbers={"5251": {234}},
+        fingerprints={},
+        plate_number="5251",
+        finals={"PH_1": "09_v33"},
+        screen_fps={"09_v33"},
+        screen_addresses={234},
+    )
+
+    plan = number_first.build_plan(["PH_1"])
+
+    assert plan.modes["zero_fp"] == 1
+    assert plan.dino_ids == []
+    assert plan.assignments == {"PH_1": 234}

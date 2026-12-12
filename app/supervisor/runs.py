@@ -47,6 +47,22 @@ STAGES: tuple[str, ...] = (
     "INGEST", "PREVIEW", "OCR", "DINO", "HYBRID", "ARBITRATION", "QWEN",
 )
 
+
+def _stage_order(pipeline_mode: object) -> tuple[str, ...]:
+    """Порядок стадий по режиму пайплайна (A/B/C) для нового прогона.
+
+    B (number_first, дефолт) — STAGES: OCR до DINO, чтобы номер мог
+    пропустить DINO. A (legacy) — DINO, затем OCR. C (dino_first_disputed)
+    — DINO и HYBRID для всех, OCR только спорных вердиктов, затем арбитраж.
+    """
+    head = ("INGEST", "PREVIEW")
+    tail = ("ARBITRATION", "QWEN")
+    if pipeline_mode == "legacy":
+        return head + ("DINO", "OCR", "HYBRID") + tail
+    if pipeline_mode == "dino_first_disputed":
+        return head + ("DINO", "HYBRID", "OCR") + tail
+    return STAGES
+
 # Глубина сканирования новых фото по умолчанию — неделя. Инспектор не обходит
 # весь том заново: уже зарегистрированные файлы он и так пропускает, но сам
 # обход большого дерева на каждом запуске стоит времени.
@@ -330,7 +346,7 @@ def create_run(
                     ),
                 )
                 run_id = int(cur.fetchone()[0])
-                for position, stage in enumerate(STAGES):
+                for position, stage in enumerate(_stage_order(run_pipeline_mode)):
                     cur.execute(
                         """
                         INSERT INTO public.pipeline_run_stages
@@ -500,7 +516,9 @@ def _advance(run_id: int) -> dict:
 
     if result in ("DONE", "SKIPPED"):
         _complete_stage(run_id, stage, outcome)
-        nxt = _next_stage(stage)
+        nxt = _next_stage(
+            stage, _stage_order((run.get("manifest") or {}).get("pipeline_mode"))
+        )
 
         if nxt is None:
             _finish_run(run_id, "DONE", message="база обновлена")
@@ -1036,7 +1054,13 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
                 "message": "Нумерация: автозапуск после сортировки выключен",
             }
 
-        mode = "all" if full_recheck else str(settings.get("mode") or "off")
+        # Режим C: OCR — только спорные вердикты этого прогона (HYBRID уже
+        # отработал: стадия OCR после HYBRID), независимо от настройки этапа
+        # и от full_recheck.
+        if (run.get("manifest") or {}).get("pipeline_mode") == "dino_first_disputed":
+            mode = "disputed"
+        else:
+            mode = "all" if full_recheck else str(settings.get("mode") or "off")
 
         if mode not in ocr_config_module.VALID_MODES:
             mode = "off"
@@ -1274,7 +1298,10 @@ def _stage_arbitration(run: dict, stage: dict) -> dict:
         from app.hybrid import arbitration as arbitration_module
 
         try:
-            summary = arbitration_module.arbitrate_run(int(hybrid_run_id))
+            summary = arbitration_module.arbitrate_run(
+                int(hybrid_run_id),
+                pipeline_mode=(run.get("manifest") or {}).get("pipeline_mode"),
+            )
         except Exception as exc:  # noqa: BLE001 - стадия не должна валить прогон молча
             return {
                 "outcome": "FAILED",
@@ -1525,9 +1552,12 @@ _HANDLERS = {
 # ---------------------------------------------------------------------------
 
 
-def _next_stage(stage: str) -> str | None:
-    index = STAGES.index(stage)
-    return STAGES[index + 1] if index + 1 < len(STAGES) else None
+def _next_stage(
+    stage: str, order: tuple[str, ...] | None = None
+) -> str | None:
+    sequence = order or STAGES
+    index = sequence.index(stage)
+    return sequence[index + 1] if index + 1 < len(sequence) else None
 
 
 def _cutoff(run: dict) -> str | None:

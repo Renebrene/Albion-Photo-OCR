@@ -8,7 +8,18 @@ const props = defineProps({
 })
 
 const steps = computed(() =>
-  props.mode === 'number_first'
+  props.mode === 'dino_first_disputed'
+    ? [
+        { label: 'Инспекция', icon: 'folder_open' },
+        { label: 'Превью', icon: 'image' },
+        { label: 'DINO для всех', icon: 'radar' },
+        { label: 'Гибрид', icon: 'hub' },
+        { label: 'OCR только спорных', icon: 'qr_code', accent: true },
+        { label: 'Арбитраж', icon: 'gavel' },
+        { label: 'Описание', icon: 'auto_awesome' },
+        { label: 'Уточнение', icon: 'tune' },
+      ]
+    : props.mode === 'number_first'
     ? [
         { label: 'Инспекция', icon: 'folder_open' },
         { label: 'Превью', icon: 'image' },
@@ -52,7 +63,11 @@ const steps = computed(() =>
   </div>
 
   <div class="text-caption text-grey-7 q-mt-sm">
-    <template v-if="mode === 'number_first'">
+    <template v-if="mode === 'dino_first_disputed'">
+      Экспериментальный C: сначала DINO и гибрид по всем фото, свежий OCR —
+      только спорных вердиктов, затем арбитраж по свежим номерам.
+    </template>
+    <template v-else-if="mode === 'number_first'">
       Однозначный номер таблички сразу даёт адрес — DINO для такого фото не
       нужен. DINO идёт только по спорным номерам (2+ владельца, нет слепков).
     </template>

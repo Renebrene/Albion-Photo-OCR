@@ -56,6 +56,24 @@ def test_plate_confirmed_by_owner_keeps_hybrid_final():
     assert verdict["final_plate_number"] == "8310"
 
 
+def test_force_plate_choice_picks_best_owner_for_disputed():
+    # Режим C: спорный вердикт уточняется по номеру — лучший слепок ВЛАДЕЛЬЦЕВ
+    # номера, даже если гибрид уже выбрал сторону внутри них.
+    item = _item(
+        best="a",
+        plate_number="8310",
+        plate_addresses=(144, 145),
+        plate_fingerprints=("a", "b"),
+        candidates=[_candidate("a", 0.80), _candidate("b", 0.95)],
+    )
+
+    verdict = arbitrate_final(item, "a", force_plate_choice=True)
+
+    assert verdict["source"] == "plate"
+    assert verdict["final_fingerprint_id"] == "b"
+    assert verdict["changed"] is True
+
+
 def test_plate_overrides_hybrid_final_when_owner_disagrees():
     # Номер закреплён за владельцами «f1/f2», а Гибрид выбрал чужой слепок.
     item = _item(
@@ -331,7 +349,7 @@ def test_arbitrate_run_shared_two_side_number_without_fingerprints_inserts_side_
     monkeypatch.setattr(
         arbitration_module,
         "arbitrate_final",
-        lambda _item, _final: {
+        lambda _item, _final, **_kwargs: {
             "photo_id": "PH_shared",
             "final_fingerprint_id": "a",
             "source": "hybrid",
@@ -435,6 +453,86 @@ def test_non_video_screen_number_overrides_disagreeing_fingerprints(monkeypatch)
     assert params == ("PH_numbered", 2127, "4138")
     assert "VALUES (%s, %s, 'numbering', %s)" in sql
     assert "ON CONFLICT (photo_id) DO NOTHING" in sql
+    assert result["side_a_fallbacks"] == 1
+
+
+def test_screen_owner_without_fingerprints_assigned_by_number(monkeypatch):
+    # Малиновского 76: владелец-экраны без слепков, номер однозначен —
+    # слепок не нужен, фото получает адрес по номеру (numbering override).
+    from app.billboard import ocr_config
+    from app.hybrid import arbitration as arbitration_module
+
+    monkeypatch.setattr(
+        ocr_config,
+        "resolve_settings",
+        lambda: {"numbering_only_enabled": True, "numbering_only_address_ids": [234]},
+    )
+
+    class Cursor:
+        def __init__(self):
+            self.executed = []
+            self.rowcount = 1
+            self.fetch_mode = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            self.rowcount = 1
+            if "SELECT photo_id, hybrid_final_id" in sql:
+                self.fetch_mode = "finals"
+            elif "FROM public.address_directory" in sql and "format" in sql:
+                self.fetch_mode = "non_video_screen"
+            else:
+                self.fetch_mode = ""
+
+        def fetchall(self):
+            if self.fetch_mode == "finals":
+                return [("PH_m76", "09_v33")]
+            if self.fetch_mode == "non_video_screen":
+                return []  # 234 — экраны, не не-видео
+            return []
+
+    class Connection:
+        def __init__(self, cur):
+            self.cur = cur
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def cursor(self):
+            return self.cur
+
+    cur = Cursor()
+    item = _item(
+        photo_id="PH_m76",
+        best="09_v33",
+        plate_number="5251",
+        plate_addresses=(234,),
+        plate_fingerprints=(),
+        series_fp="09_v33",
+    )
+
+    monkeypatch.setattr(arbitration_module, "get_run_items", lambda _run_id: [item])
+    monkeypatch.setattr(arbitration_module, "get_connection", lambda: Connection(cur))
+    monkeypatch.setattr(arbitration_module, "series_diagnostic", lambda _items, _finals: {})
+
+    result = arbitration_module.arbitrate_run(28)
+
+    inserts = [
+        (sql, params)
+        for sql, params in cur.executed
+        if "INSERT INTO public.photo_address_overrides" in sql
+    ]
+    assert len(inserts) == 1
+    assert inserts[0][1] == ("PH_m76", 234, "5251")
     assert result["side_a_fallbacks"] == 1
 
 

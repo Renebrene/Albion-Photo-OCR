@@ -251,7 +251,9 @@ def build_plan(
 
         plan.modes[mode] += 1
 
-        if mode == MODE_SKIP:
+        # zero_fp с единственным владельцем: слепка нет, DINO выбирать не из
+        # чего — номер решает сам (тот же screen-guard, что у skip ниже).
+        if mode == MODE_SKIP or (mode == MODE_ZERO_FP and len(owners) == 1):
             final_fp = latest.get(photo_id)
             screen_final = bool(final_fp) and str(final_fp) in screen_fps
             owner_id = int(owners[0])

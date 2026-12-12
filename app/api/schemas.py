@@ -678,14 +678,17 @@ class PipelineStartRequest(BaseModel):
     # Full recheck: include already processed photos, re-read OCR, rebuild crops,
     # re-sort with current originals/fingerprints/numbering; rebuild CLIP.
     full_recheck: bool = False
-    # Run mode frozen into the manifest: "legacy" or "number_first".
-    pipeline_mode: str | None = Field(default=None, pattern="^(legacy|number_first)$")
+    # Run mode frozen into the manifest: "legacy" (A), "number_first" (B)
+    # or "dino_first_disputed" (C, experimental).
+    pipeline_mode: str | None = Field(
+        default=None, pattern="^(legacy|number_first|dino_first_disputed)$"
+    )
 
 
 class PipelineModeRequest(BaseModel):
-    """Режим пайплайна: старый или number-first."""
+    """Режим пайплайна: старый (A), number-first (B) или экспериментальный C."""
 
-    mode: str = Field(pattern="^(legacy|number_first)$")
+    mode: str = Field(pattern="^(legacy|number_first|dino_first_disputed)$")
 
 
 class SearchQueryRequest(BaseModel):
