@@ -215,6 +215,20 @@ def main(argv: list[str] | None = None) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    # Дублируем отчёт в БД (experiment_results) для будущих сравнений.
+    from app.experiments import current_git_commit, save_experiment_result
+
+    saved_id = save_experiment_result(
+        kind="arbitration_dry_run",
+        name=output.parent.name,
+        report=report,
+        params={"runs": report.get("runs"), "dry_run": report.get("dry_run")},
+        source_path=str(output),
+        git_commit=current_git_commit(),
+    )
+    if saved_id is not None:
+        print(f"experiment_results id={saved_id}")
+
     print(json.dumps({k: report[k] for k in (
         "runs", "decided_verdicts", "unique_photos", "changed_verdicts",
         "address_quality", "kinds",

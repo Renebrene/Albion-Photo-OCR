@@ -913,6 +913,28 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
 
+    # Дублируем отчёт в БД (experiment_results) для будущих сравнений;
+    # ошибка БД эксперимент не валит.
+    from app.experiments import current_git_commit, save_experiment_result
+
+    saved_id = save_experiment_result(
+        kind="number_first",
+        name=output.parent.name,
+        report=report,
+        params={
+            "used_series": report["used_series"],
+            "used_dino": report["used_dino"],
+            "sample_per_mode": report["sample_per_mode"],
+            "selected": report["selected"],
+            "date": report["date"],
+        },
+        source_path=str(output),
+        git_commit=current_git_commit(),
+        row_count=len(actual) if actual else None,
+    )
+    if saved_id is not None:
+        print(f"experiment_results id={saved_id}")
+
     print(json.dumps(report, ensure_ascii=False, indent=2))
     print(f"report={output}")
 
