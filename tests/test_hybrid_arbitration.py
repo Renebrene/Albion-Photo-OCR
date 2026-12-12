@@ -202,3 +202,275 @@ def test_series_diagnostic_detects_plate_conflict_in_stable_series():
     assert diagnostic["PH_4"]["plate_series_conflict"] is True
     assert diagnostic["PH_1"]["plate_series_fit"] is True
     assert diagnostic["PH_1"]["plate_series_conflict"] is False
+
+
+def test_run_arbitration_without_id_finds_latest_done_run(monkeypatch):
+    """Кнопка с пустым `hybrid_run_id` не падает на запросе последнего run."""
+
+    import app.api.routes as routes
+    from app.api.schemas import ArbitrationRunRequest
+    from app.hybrid import arbitration as arbitration_module
+    from app.ingest import database as database_module
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def execute(self, sql, params=None):
+            assert "hybrid_runs" in sql
+            assert "status = 'DONE'" in sql
+
+        def fetchone(self):
+            return (41,)
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def cursor(self):
+            return Cursor()
+
+    called = {}
+
+    def fake_arbitrate(run_id: int, **kwargs):
+        called["run_id"] = run_id
+        called["dry_run"] = kwargs.get("dry_run")
+        return {"decided": 0, "changed": 0, "sources": {}}
+
+    monkeypatch.setattr(database_module, "get_connection", lambda: Connection())
+    monkeypatch.setattr(arbitration_module, "arbitrate_run", fake_arbitrate)
+
+    result = routes.run_arbitration(ArbitrationRunRequest())
+
+    assert called["run_id"] == 41
+    assert result["hybrid_run_id"] == 41
+    assert result["decided"] == 0
+
+
+def test_shared_number_on_two_non_screen_sides_without_fingerprints_prefers_side_a():
+    from app.hybrid.arbitration import _preferred_side_a_address_id
+
+    class Cursor:
+        def execute(self, sql, params=None):
+            assert "panel_group" in sql
+            assert "scope" in sql
+            assert params == ([1, 2],)
+
+        def fetchall(self):
+            return [
+                (1, "Конструкция, B*"),
+                (2, "Конструкция, A"),
+            ]
+
+    assert _preferred_side_a_address_id(Cursor(), [1, 2]) == 2
+    assert _preferred_side_a_address_id(Cursor(), [1]) is None
+
+
+def test_arbitrate_run_shared_two_side_number_without_fingerprints_inserts_side_a(monkeypatch):
+    from app.billboard import ocr_config
+    from app.hybrid import arbitration as arbitration_module
+
+    # Не зависим от живой настройки «Нумерации»: включаем её для всех адресов.
+    monkeypatch.setattr(
+        ocr_config,
+        "resolve_settings",
+        lambda: {"numbering_only_enabled": True, "numbering_only_address_ids": []},
+    )
+
+    class Cursor:
+        def __init__(self):
+            self.executed = []
+            self.rowcount = 1
+            self._fetch_mode = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            if "SELECT photo_id, hybrid_final_id" in sql:
+                self._fetch_mode = "finals"
+            self.rowcount = 1
+
+        def fetchall(self):
+            return [] if self._fetch_mode == "finals" else []
+
+    class Connection:
+        def __init__(self, cur):
+            self.cur = cur
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def cursor(self):
+            return self.cur
+
+    cur = Cursor()
+    item = _item(
+        photo_id="PH_shared",
+        plate_number="7391",
+        plate_addresses=(10, 11),
+        plate_fingerprints=(),
+    )
+
+    monkeypatch.setattr(arbitration_module, "get_run_items", lambda _run_id: [item])
+    monkeypatch.setattr(arbitration_module, "get_connection", lambda: Connection(cur))
+    monkeypatch.setattr(arbitration_module, "series_diagnostic", lambda _items, _finals: {})
+    monkeypatch.setattr(
+        arbitration_module,
+        "arbitrate_final",
+        lambda _item, _final: {
+            "photo_id": "PH_shared",
+            "final_fingerprint_id": "a",
+            "source": "hybrid",
+            "changed": False,
+        },
+    )
+    monkeypatch.setattr(arbitration_module, "_preferred_side_a_address_id", lambda _cur, _ids: 10)
+
+    result = arbitration_module.arbitrate_run(77)
+
+    inserts = [
+        (sql, params)
+        for sql, params in cur.executed
+        if "INSERT INTO public.photo_address_overrides" in sql
+    ]
+    assert len(inserts) == 1
+    sql, params = inserts[0]
+    assert params == ("PH_shared", 10, "7391")
+    assert "source='numbering'" in sql.replace("'numbering'", "'numbering'") or "'numbering'" in sql
+    assert "VALUES (%s, %s, 'numbering', %s)" in sql
+    assert "ON CONFLICT (photo_id) DO NOTHING" in sql
+    assert result["side_a_fallbacks"] == 1
+
+
+def test_non_video_screen_number_overrides_disagreeing_fingerprints(monkeypatch):
+    from app.billboard import ocr_config
+    from app.hybrid import arbitration as arbitration_module
+
+    # Не зависим от живой настройки «Нумерации»: включаем её для всех адресов.
+    monkeypatch.setattr(
+        ocr_config,
+        "resolve_settings",
+        lambda: {"numbering_only_enabled": True, "numbering_only_address_ids": []},
+    )
+
+    class Cursor:
+        def __init__(self):
+            self.executed = []
+            self.rowcount = 1
+            self.fetch_mode = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            self.rowcount = 1
+            if "SELECT photo_id, hybrid_final_id" in sql:
+                self.fetch_mode = "finals"
+            elif "FROM public.address_directory" in sql and "format" in sql:
+                self.fetch_mode = "non_video_screen"
+            else:
+                self.fetch_mode = ""
+
+        def fetchall(self):
+            if self.fetch_mode == "finals":
+                return [("PH_numbered", "86_v33")]
+            if self.fetch_mode == "non_video_screen":
+                return [(2127,)]
+            return []
+
+    class Connection:
+        def __init__(self, cur):
+            self.cur = cur
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def cursor(self):
+            return self.cur
+
+    cur = Cursor()
+    item = _item(
+        photo_id="PH_numbered",
+        best="86_v33",
+        plate_number="4138",
+        plate_addresses=(2127,),
+        plate_fingerprints=("86_v33",),
+        series_fp="86_v33",
+    )
+
+    monkeypatch.setattr(arbitration_module, "get_run_items", lambda _run_id: [item])
+    monkeypatch.setattr(arbitration_module, "get_connection", lambda: Connection(cur))
+    monkeypatch.setattr(arbitration_module, "series_diagnostic", lambda _items, _finals: {})
+
+    result = arbitration_module.arbitrate_run(28)
+
+    inserts = [
+        (sql, params)
+        for sql, params in cur.executed
+        if "INSERT INTO public.photo_address_overrides" in sql
+    ]
+    assert len(inserts) == 1
+    sql, params = inserts[0]
+    assert params == ("PH_numbered", 2127, "4138")
+    assert "VALUES (%s, %s, 'numbering', %s)" in sql
+    assert "ON CONFLICT (photo_id) DO NOTHING" in sql
+    assert result["side_a_fallbacks"] == 1
+
+
+def test_number_only_address_id_chooses_single_owner_or_side_a_and_refuses_guessing(monkeypatch):
+    from app.hybrid.arbitration import _number_only_address_id
+
+    class SingleCursor:
+        def execute(self, sql, params=None):
+            raise AssertionError("single owner needs no extra query")
+
+    assert _number_only_address_id(SingleCursor(), [2127]) == 2127
+
+    # 3+ owners: same construction (same base) -> deterministic A1(1).
+    class SameBaseCursor:
+        def execute(self, sql, params=None):
+            self.rows = [
+                (1225, '40 Лет Победы пр-кт 154 (в город), A1(3)'),
+                (1223, '40 Лет Победы пр-кт 154 (в город), A1(1)'),
+                (1224, '40 Лет Победы пр-кт 154 (в город), A1(2)'),
+            ]
+
+        def fetchall(self):
+            return self.rows
+
+    assert _number_only_address_id(SameBaseCursor(), [1223, 1224, 1225]) == 1223
+
+    # 3+ owners: different constructions/positions -> no guess.
+    class DifferentBaseCursor:
+        def execute(self, sql, params=None):
+            self.rows = [
+                (2422, 'Стачки пр-кт 178 - Тружеников пл. (позиция 2 левый), A'),
+                (2423, 'Стачки пр-кт 178 - Тружеников пл. (позиция 2 левый), B*'),
+                (214, 'Стачки пр-кт 178 - Тружеников пл. (позиция 1 правый), B'),
+            ]
+
+        def fetchall(self):
+            return self.rows
+
+    assert _number_only_address_id(DifferentBaseCursor(), [214, 2422, 2423]) is None

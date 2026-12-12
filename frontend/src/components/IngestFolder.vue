@@ -10,17 +10,20 @@ import {
   browseFolders,
   fetchIngestFolder,
   fetchJob,
+  fetchPipelineMode,
   fetchPreviewsInventory,
   pickFolderNative,
   purgeOrphanPreviews,
   repointOriginals as repointOriginalsApi,
   runIngest,
   saveIngestFolder,
+  savePipelineMode,
   scanIngestFolder,
 } from '../api/client'
 import { confirmDialog } from '../composables/confirmDialog'
 import { usePoller } from '../composables/usePoller'
 import { PERIODS, periodRange } from '../utils/periodRange'
+import PipelineModeDiagram from './PipelineModeDiagram.vue'
 
 const path = ref('')
 const checkedPath = ref('')
@@ -498,9 +501,53 @@ async function pickNative() {
   }
 }
 
+// ---- режим пайплайна ------------------------------------------------------
+// Переключатель «старый / number-first». Настройка серверная: применяется к
+// следующему прогону, текущий прогон продолжает в зафиксированном режиме.
+const pipelineMode = ref('legacy')
+const pipelineModeOptions = [
+  { label: 'Старый', value: 'legacy' },
+  { label: 'Новый · номер-первым', value: 'number_first' },
+]
+const pipelineModeBusy = ref(false)
+
+async function loadPipelineMode() {
+  try {
+    const data = await fetchPipelineMode()
+    if (data?.mode) pipelineMode.value = data.mode
+  } catch {
+    // Старый сервер без настройки — оставляем «Старый» молча.
+    pipelineMode.value = 'legacy'
+  }
+}
+
+async function changePipelineMode(value) {
+  if (value === pipelineMode.value) return
+
+  pipelineModeBusy.value = true
+
+  try {
+    const data = await savePipelineMode(value)
+    pipelineMode.value = data?.mode || value
+    Notify.create({
+      type: 'positive',
+      message:
+        value === 'number_first'
+          ? 'Новый режим включён: следующий прогон пойдёт «номер-первым».'
+          : 'Включён старый режим: DINO по всем фото.',
+    })
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+    await loadPipelineMode()
+  } finally {
+    pipelineModeBusy.value = false
+  }
+}
+
 onMounted(() => {
   load()
   loadPreviews()
+  loadPipelineMode()
 })
 </script>
 
@@ -968,6 +1015,37 @@ onMounted(() => {
             </div>
           </q-card-section>
         </q-card>
+      </div>
+    </q-card-section>
+
+    <q-separator />
+
+    <!-- Режим пайплайна: старый или number-first. -->
+    <q-card-section>
+      <div class="row items-center justify-between q-col-gutter-md">
+        <div class="col-12 col-md-5">
+          <div class="text-subtitle2">Режим пайплайна</div>
+          <div class="text-caption text-grey-7 q-mb-sm">
+            Применяется к следующему прогону «Обновление базы». Текущий прогон
+            доигрывает в том режиме, в котором начат.
+          </div>
+          <q-btn-toggle
+            v-model="pipelineMode"
+            :options="pipelineModeOptions"
+            :disable="pipelineModeBusy"
+            :loading="pipelineModeBusy"
+            dense
+            unelevated
+            no-caps
+            toggle-color="primary"
+            class="q-mb-sm"
+            @update:model-value="changePipelineMode"
+          />
+        </div>
+
+        <div class="col-12 col-md-7">
+          <PipelineModeDiagram :mode="pipelineMode" />
+        </div>
       </div>
     </q-card-section>
 

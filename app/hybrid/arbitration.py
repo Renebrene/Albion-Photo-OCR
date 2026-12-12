@@ -23,8 +23,10 @@ HYBRID (Дино/Гибрид) и OCR-номера таблички.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
+from app.api.sides import split_legal_side
 from app.hybrid.database import (
     HybridWorkItem,
     get_run_items,
@@ -261,7 +263,154 @@ def arbitrate_final(
     }
 
 
-def arbitrate_run(hybrid_run_id: int) -> dict[str, Any]:
+def _non_video_screen_address_ids(
+    cur,
+    address_ids: list[int] | tuple[int, ...],
+) -> set[int]:
+    """Return address ids belonging to active non-video-screen constructions."""
+
+    ids = sorted({int(address_id) for address_id in address_ids})
+    if not ids:
+        return set()
+
+    cur.execute(
+        """
+        SELECT address_id
+        FROM public.address_directory
+        WHERE active
+          AND address_id = ANY(%s)
+          AND coalesce(panel_group, '') <> 'screens'
+          AND coalesce(scope, '') <> 'screens'
+          AND lower(coalesce(format, '')) NOT LIKE '%%экран%%'
+          AND lower(coalesce(format, '')) NOT LIKE '%%screen%%'
+        """,
+        (ids,),
+    )
+    return {int(row[0]) for row in cur.fetchall()}
+
+
+def _number_only_address_id(
+    cur,
+    address_ids: list[int] | tuple[int, ...],
+) -> int | None:
+    """Choose an unambiguous address from numbering data, never a fingerprint."""
+
+    ids = sorted({int(address_id) for address_id in address_ids})
+
+    if len(ids) == 1:
+        return ids[0]
+
+    if len(ids) == 2:
+        return _preferred_side_a_address_id(cur, ids)
+
+    # 3+ owners with same number: if they are the same construction
+    # (same base legal address) and differ only by panel/side suffix,
+    # pick the deterministic first panel (A1(1)/A over B, then lowest id).
+    if len(ids) > 2:
+        cur.execute(
+            """
+            SELECT address_id, legal_address
+            FROM public.address_directory
+            WHERE active
+              AND address_id = ANY(%s)
+            """,
+            (ids,),
+        )
+        rows = [(int(r[0]), str(r[1] or "")) for r in cur.fetchall()]
+        if len(rows) != len(ids):
+            return None
+        bases = {split_legal_side(legal)[0].strip().lower() for _, legal in rows}
+        if len(bases) != 1:
+            return None
+        # Same construction: prefer A/A(1)/A1(1) sides, then lowest address_id.
+        def _rank(row: tuple[int, str]) -> tuple[int, str, int]:
+            _aid, legal = row
+            _base, side = split_legal_side(legal)
+            side_u = side.upper().strip()
+            # A / A(...) preferred over B / others
+            is_a = 0 if side_u == "A" or side_u.startswith("A(") or side_u.startswith("A1") else 1
+            return (is_a, side_u, int(_aid))
+        rows.sort(key=_rank)
+        return int(rows[0][0])
+
+    return None
+
+
+def _insert_numbering_address(
+    cur,
+    *,
+    photo_id: str,
+    address_id: int,
+    plate_number: str,
+) -> bool:
+    """Insert automatic `numbering`, preserving any existing human/legacy choice."""
+
+    cur.execute(
+        """
+        INSERT INTO public.photo_address_overrides
+            (photo_id, address_id, source, plate_number)
+        VALUES (%s, %s, 'numbering', %s)
+        ON CONFLICT (photo_id) DO NOTHING
+        """,
+        (photo_id, int(address_id), plate_number),
+    )
+    return cur.rowcount > 0
+
+
+def _preferred_side_a_address_id(
+    cur,
+    address_ids: list[int] | tuple[int, ...],
+) -> int | None:
+    """One shared number on two non-screen sides with no fingerprints -> side A."""
+
+    if len(address_ids) != 2:
+        return None
+
+    cur.execute(
+        """
+        SELECT address_id, legal_address
+        FROM public.address_directory
+        WHERE active
+          AND address_id = ANY(%s)
+          AND coalesce(panel_group, '') <> 'screens'
+          AND coalesce(scope, '') <> 'screens'
+          AND lower(coalesce(format, '')) NOT LIKE '%%экран%%'
+          AND lower(coalesce(format, '')) NOT LIKE '%%screen%%'
+        """,
+        (list(address_ids),),
+    )
+    rows = cur.fetchall()
+
+    if len(rows) != 2:
+        return None
+
+    for address_id, legal_address in rows:
+        _base, side = split_legal_side(str(legal_address or ""))
+        if side.upper() == "A":
+            return int(address_id)
+
+    return None
+
+
+def _numbering_override_exists(cur, photo_id: str) -> bool:
+    """Whether a per-photo override already blocks a `numbering` insert."""
+
+    cur.execute(
+        "SELECT 1 FROM public.photo_address_overrides WHERE photo_id = %s",
+        (str(photo_id),),
+    )
+    return cur.fetchone() is not None
+
+
+def arbitrate_run(
+    hybrid_run_id: int,
+    *,
+    numbering_only_enabled: bool | None = None,
+    numbering_only_address_ids: set[int] | None = None,
+    taken_since: datetime | None = None,
+    dry_run: bool = False,
+    collect_verdicts: bool = False,
+) -> dict[str, Any]:
     """
     Собрать финальные вердикты по всем фото прогона HYBRID.
 
@@ -269,7 +418,33 @@ def arbitrate_run(hybrid_run_id: int) -> dict[str, Any]:
     проставляет обновлённые финальные адреса обратно в ``hybrid_results``.
     """
 
+    if numbering_only_enabled is None or numbering_only_address_ids is None:
+        try:
+            from app.billboard import ocr_config
+
+            settings = ocr_config.resolve_settings()
+            if numbering_only_enabled is None:
+                numbering_only_enabled = bool(settings.get("numbering_only_enabled"))
+            if numbering_only_address_ids is None:
+                raw = settings.get("numbering_only_address_ids") or []
+                numbering_only_address_ids = {
+                    int(x) for x in raw if str(x).strip().isdigit()
+                }
+        except Exception:
+            numbering_only_enabled = bool(numbering_only_enabled)
+            numbering_only_address_ids = set(numbering_only_address_ids or [])
+
+    numbering_only_address_ids = {
+        int(x) for x in (numbering_only_address_ids or [])
+    }
+
     items = get_run_items(int(hybrid_run_id))
+    if taken_since is not None:
+        items = [
+            item
+            for item in items
+            if item.taken_at is not None and item.taken_at >= taken_since
+        ]
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -288,10 +463,118 @@ def arbitrate_run(hybrid_run_id: int) -> dict[str, Any]:
 
             series_diag = series_diagnostic(items, finals)
 
+            # Для защиты от увода экранных фото в не-экраны номером смотрим
+            # ПОСЛЕДНИЙ DONE-финал по фото (как в гриде), а не только текущий
+            # прогон: иначе арбитраж старого прогона создаёт override, который
+            # противоречит более новому экранному вердикту.
+            item_photo_ids = [str(item.photo_id) for item in items]
+            latest_finals: dict[str, str | None] = {}
+            if item_photo_ids:
+                cur.execute(
+                    """
+                    SELECT DISTINCT ON (photo_id) photo_id, hybrid_final_id
+                    FROM public.hybrid_results
+                    WHERE status = 'DONE' AND photo_id = ANY(%s)
+                    ORDER BY photo_id,
+                             finished_at DESC NULLS LAST,
+                             hybrid_run_id DESC
+                    """,
+                    (item_photo_ids,),
+                )
+                latest_finals = {
+                    str(row[0]): (str(row[1]) if row[1] is not None else None)
+                    for row in cur.fetchall()
+                }
+
+            cur.execute("""
+                SELECT af.fingerprint_id
+                FROM public.address_fingerprints af
+                JOIN public.address_directory ad ON ad.address_id = af.address_id
+                WHERE coalesce(ad.scope, '') = 'screens'
+                   OR coalesce(ad.panel_group, '') = 'screens'
+            """)
+            screen_fp_ids = {str(r[0]) for r in cur.fetchall()}
+
             verdicts = []
+            side_a_fallbacks = 0
             for item in items:
                 photo_id = str(item.photo_id)
-                verdict = arbitrate_final(item, finals.get(photo_id))
+                final_fp = finals.get(photo_id)
+                verdict = arbitrate_final(item, final_fp)
+
+                plate_address_ids = list(item.plate_address_ids or ())
+                numbering_address_id = None
+                inserted = False
+                number_only_non_video_screen = False
+
+                if item.plate_number and plate_address_ids:
+                    non_video_screen_ids = _non_video_screen_address_ids(
+                        cur, plate_address_ids
+                    )
+                    non_video_plate_ids = [
+                        aid for aid in plate_address_ids if aid in non_video_screen_ids
+                    ]
+                    screen_plate_ids = [
+                        aid for aid in plate_address_ids if aid not in non_video_screen_ids
+                    ]
+                    # Только если номер принадлежит ТОЛЬКО не-видеоэкранам.
+                    # Если номер общий с видеоэкраном — не присваиваем: можно
+                    # ошибочно увести экранное фото в не-экран.
+                    # Учитываем параметры раздела «Нумерация».
+                    latest_final_fp = latest_finals.get(photo_id, final_fp)
+                    final_is_screen_fp = bool(latest_final_fp) and str(latest_final_fp) in screen_fp_ids
+                    if final_is_screen_fp:
+                        verdict["screen_final_fp"] = True
+                    if numbering_only_enabled and non_video_plate_ids and not screen_plate_ids and not final_is_screen_fp:
+                        allowed = numbering_only_address_ids
+                        candidate_ids = [
+                            aid for aid in non_video_plate_ids
+                            if not allowed or aid in allowed
+                        ]
+                        if candidate_ids:
+                            # Не-видеоэкраны: адрес определяется только номером.
+                            # DINO/Hybrid/слепки не перебивают номер для выбранных
+                            # не-экранов (параметр нумерации). Но если финальный
+                            # fingerprint уже экранный — это экранное фото, его не
+                            # уводим в не-экран. Ручные `manual`/`legacy` и
+                            # существующий `numbering` защищены ON CONFLICT DO NOTHING.
+                            numbering_address_id = _number_only_address_id(
+                                cur, candidate_ids
+                            )
+                            verdict["number_only_non_video_screen"] = True
+                            if numbering_address_id is None and len(candidate_ids) > 2:
+                                verdict["numbering_ambiguous_non_video_screen"] = True
+
+                    elif (
+                        numbering_only_enabled
+                        and not final_is_screen_fp
+                        and len(plate_address_ids) == 2
+                        and not item.plate_address_fingerprints
+                        and verdict.get("source") != FINAL_SOURCE_PLATE
+                    ):
+                        # Один номер, две стороны не-экрана, без слепков:
+                        # выбираем сторону A. Ручные правки не перезаписываются.
+                        numbering_address_id = _preferred_side_a_address_id(
+                            cur, plate_address_ids
+                        )
+                        if numbering_address_id is not None:
+                            verdict["preferred_side_a"] = numbering_address_id
+
+                if numbering_address_id is not None and item.plate_number:
+                    if dry_run:
+                        inserted = not _numbering_override_exists(cur, photo_id)
+                    else:
+                        inserted = _insert_numbering_address(
+                            cur,
+                            photo_id=photo_id,
+                            address_id=numbering_address_id,
+                            plate_number=item.plate_number,
+                        )
+                    side_a_fallbacks += int(inserted)
+                    verdict["numbering_address_id"] = numbering_address_id
+                    verdict["numbering_inserted"] = inserted
+                    if verdict.get("preferred_side_a") is not None:
+                        verdict["preferred_side_a_inserted"] = inserted
 
                 verdict.update(series_diag.get(photo_id) or {})
 
@@ -305,23 +588,30 @@ def arbitrate_run(hybrid_run_id: int) -> dict[str, Any]:
                 verdicts.append(verdict)
 
             changed = 0
+            if dry_run:
+                changed = sum(
+                    1
+                    for verdict in verdicts
+                    if verdict.get("changed") and verdict.get("final_fingerprint_id")
+                )
             for verdict in verdicts:
                 if not verdict.get("changed"):
                     continue
                 final_id = verdict.get("final_fingerprint_id")
                 if not final_id:
                     continue
-                cur.execute(
-                    """
-                    UPDATE public.hybrid_results
-                    SET hybrid_final_id = %s
-                    WHERE hybrid_run_id = %s
-                      AND photo_id = %s
-                      AND status = 'DONE'
-                    """,
-                    (final_id, int(hybrid_run_id), str(verdict.get("photo_id"))),
-                )
-                changed += int(cur.rowcount == 1)
+                if not dry_run:
+                    cur.execute(
+                        """
+                        UPDATE public.hybrid_results
+                        SET hybrid_final_id = %s
+                        WHERE hybrid_run_id = %s
+                          AND photo_id = %s
+                          AND status = 'DONE'
+                        """,
+                        (final_id, int(hybrid_run_id), str(verdict.get("photo_id"))),
+                    )
+                    changed += int(cur.rowcount == 1)
 
     sources: dict[str, int] = {}
     for verdict in verdicts:
@@ -337,7 +627,9 @@ def arbitrate_run(hybrid_run_id: int) -> dict[str, Any]:
     return {
         "decided": len(verdicts),
         "changed": int(changed),
+        "dry_run": bool(dry_run),
         "sources": sources,
+        **({"verdicts": verdicts} if collect_verdicts else {}),
         # Серийные проверки: номер + соседи; серия адресов Гибрида vs серия.
         "series_checked": _checked("series_fp"),
         "series_match": _count("series_match", True),
@@ -348,4 +640,5 @@ def arbitrate_run(hybrid_run_id: int) -> dict[str, Any]:
         "plate_series_fit": _count("plate_series_fit", True),
         "plate_series_checked": _checked("plate_series_checked"),
         "plate_series_conflicts": _count("plate_series_conflict", True),
+        "side_a_fallbacks": side_a_fallbacks,
     }

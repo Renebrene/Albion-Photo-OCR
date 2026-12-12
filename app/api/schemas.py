@@ -675,6 +675,17 @@ class PipelineStartRequest(BaseModel):
     skip_qwen: bool = False
     # Skip «Уточнение» (the tail of the description stage) for this run only.
     skip_refine: bool = False
+    # Full recheck: include already processed photos, re-read OCR, rebuild crops,
+    # re-sort with current originals/fingerprints/numbering; rebuild CLIP.
+    full_recheck: bool = False
+    # Run mode frozen into the manifest: "legacy" or "number_first".
+    pipeline_mode: str | None = Field(default=None, pattern="^(legacy|number_first)$")
+
+
+class PipelineModeRequest(BaseModel):
+    """Режим пайплайна: старый или number-first."""
+
+    mode: str = Field(pattern="^(legacy|number_first)$")
 
 
 class SearchQueryRequest(BaseModel):
@@ -776,3 +787,5 @@ class ArbitrationRunRequest(BaseModel):
     """Запуск этапа «Арбитраж» по завершённому HYBRID-прогону."""
 
     hybrid_run_id: int | None = Field(default=None, ge=1)
+    # Посчитать вердикты и изменения, ничего не записывая в базу.
+    dry_run: bool = False

@@ -570,8 +570,17 @@ def build_all_snapshot(
     total_review = 0
     total_no_prediction = 0
     total_plate_overrode_name = 0
+    total_photos = 0
 
     for row in rows:
+        raw_expected = canon(row.get("expected"))
+        if screen_ids is not None and raw_expected is not None:
+            expected_owner = variant_owner.get(raw_expected, raw_expected)
+            if raw_expected not in screen_ids and expected_owner not in screen_ids:
+                # Раздел «Качество» считает только видеоэкраны
+                # (алиасы экрана сворачиваются в экран).
+                continue
+
         state = verdict_state(
             row, low_score=low_score, min_margin=min_margin
         )
@@ -587,7 +596,12 @@ def build_all_snapshot(
         if predicted is not None:
             predicted = variant_owner.get(predicted, predicted)
 
-        raw_expected = canon(row.get("expected"))
+        if screen_ids is not None and raw_expected is None:
+            # Неподписанное фото учитываем только если оно распознано как экран.
+            if predicted is None or predicted not in screen_ids:
+                continue
+
+        total_photos += 1
 
         # Распознанные фото считаем независимо от наличия подписи.
         if predicted is not None:
@@ -738,9 +752,9 @@ def build_all_snapshot(
 
     return {
         "totals": {
-            "photos": len(rows),
+            "photos": total_photos,
             "labelled": total_labelled,
-            "no_label": len(rows) - total_labelled,
+            "no_label": total_photos - total_labelled,
             "correct": total_correct,
             "wrong": sum(wrong.values()),
             "review": total_review,

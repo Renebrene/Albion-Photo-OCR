@@ -524,6 +524,22 @@ def get_run_items(
                     str(fingerprint_id)
                 )
 
+            # Не-видеоэкраны: какой номер выбран, определяется номером,
+            # не подсказками слепков. Несколько кропов не переключают номер
+            # на другое здание лишь потому, что там есть совпадающий слепок.
+            cur.execute(
+                """
+                SELECT address_id
+                FROM public.address_directory
+                WHERE active
+                  AND coalesce(panel_group, '') <> 'screens'
+                  AND coalesce(scope, '') <> 'screens'
+                  AND lower(coalesce(format, '')) NOT LIKE '%%экран%%'
+                  AND lower(coalesce(format, '')) NOT LIKE '%%screen%%'
+                """
+            )
+            non_video_screen_address_ids = {int(row[0]) for row in cur.fetchall()}
+
             decorated: list[HybridWorkItem] = []
             for item in items:
                 candidate_ids = {
@@ -554,21 +570,25 @@ def get_run_items(
                 # это «нужная» табличка, а не соседний щит в кадре.
                 chosen_number = item.plate_number
                 chosen_owner_ids, chosen_fps = _plate_info(chosen_number)
+                chosen_non_video_screen = bool(chosen_owner_ids) and set(
+                    chosen_owner_ids
+                ).issubset(non_video_screen_address_ids)
 
                 best_alt = None
-                for number in item.plate_numbers:
-                    owner_ids, fps = _plate_info(number)
-                    matched = [fp for fp in fps if fp in candidate_ids]
-                    if not matched:
-                        continue
-                    score = max(candidate_scores.get(fp, 0.0) for fp in matched)
-                    key = (1, score, -len(owner_ids), number)
-                    if best_alt is None or key > best_alt[0]:
-                        best_alt = (key, number, owner_ids, fps)
+                if not chosen_non_video_screen:
+                    for number in item.plate_numbers:
+                        owner_ids, fps = _plate_info(number)
+                        matched = [fp for fp in fps if fp in candidate_ids]
+                        if not matched:
+                            continue
+                        score = max(candidate_scores.get(fp, 0.0) for fp in matched)
+                        key = (1, score, -len(owner_ids), number)
+                        if best_alt is None or key > best_alt[0]:
+                            best_alt = (key, number, owner_ids, fps)
 
-                chosen_matches = any(fp in candidate_ids for fp in chosen_fps)
-                if best_alt is not None and not chosen_matches:
-                    _key, chosen_number, chosen_owner_ids, chosen_fps = best_alt
+                    chosen_matches = any(fp in candidate_ids for fp in chosen_fps)
+                    if best_alt is not None and not chosen_matches:
+                        _key, chosen_number, chosen_owner_ids, chosen_fps = best_alt
 
                 decorated.append(
                     replace(

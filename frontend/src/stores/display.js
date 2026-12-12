@@ -88,6 +88,8 @@ const DEFAULT_PANEL_WIDTH = 340
 const DEFAULT_SIDE_LIST_HEIGHT = 300
 const DEFAULT_LIST_FIELDS = ['filename', 'address', 'client']
 // Плитка грида: исходное имя файла можно скрыть, оставив адрес и метаданные.
+// По умолчанию в плитке короткое имя адреса; выключенный переключатель
+// показывает юридический адрес.
 const DEFAULT_TILE_SHOW_ADDRESS_NAME = true
 const DEFAULT_TILE_SHOW_FILENAME = true
 const DEFAULT_DOWNLOAD_NAME_MODE = 'filename'
@@ -163,8 +165,8 @@ export const useDisplayStore = defineStore('display', () => {
   const listFields = ref([...DEFAULT_LIST_FIELDS])
   const downloadNameMode = ref(DEFAULT_DOWNLOAD_NAME_MODE)
   const tileShowFilename = ref(DEFAULT_TILE_SHOW_FILENAME)
-  // Короткое имя адреса в плитке. Выключено — видно реальное имя файла:
-  // иногда нужно смотреть подборку именно по именам.
+  // Короткое имя адреса в плитке. Включено — короткое (simple_address),
+  // выключено — юридическое (legal_address). Имя файла — отдельная настройка.
   const tileShowAddressName = ref(DEFAULT_TILE_SHOW_ADDRESS_NAME)
   // Источник даты для фильтра периода: дата съёмки (по умолчанию) или загрузки.
   const dateFilterMode = ref('capture')

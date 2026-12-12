@@ -27,6 +27,10 @@ Design points that matter:
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 from psycopg.types.json import Json
@@ -239,6 +243,9 @@ def create_run(
     skip_qwen: bool = False,
     skip_refine: bool = False,
     scan_days: int | None = DEFAULT_SCAN_DAYS,
+    full_recheck: bool = False,
+    pipeline_mode: str | None = None,
+    sample_photo_ids: list[str] | None = None,
 ) -> dict:
     """
     Start a new run, superseding any stopped run.
@@ -255,6 +262,14 @@ def create_run(
 
     if mode not in MODES:
         raise ValueError(f"unsupported mode: {mode}")
+
+    # Режим пайплайна фиксируется в манифесте: продолжение прогона через день
+    # не должно менять порядок этапов. Явный аргумент важнее настройки.
+    from app.pipeline import config as pipeline_config
+
+    run_pipeline_mode = pipeline_mode or pipeline_config.resolve_mode()
+    if run_pipeline_mode not in pipeline_config.VALID_MODES:
+        run_pipeline_mode = pipeline_config.DEFAULT_MODE
 
     from psycopg import errors as pg_errors
 
@@ -298,9 +313,16 @@ def create_run(
                                 **({"skip_qwen": True} if skip_qwen else {}),
                                 **({"skip_refine": True} if skip_refine else {}),
                                 **({"scan_days": int(scan_days)} if scan_days else {}),
+                                **({"full_recheck": True} if full_recheck else {}),
+                                "pipeline_mode": run_pipeline_mode,
+                                **(
+                                    {"sample_photo_ids": [str(x) for x in sample_photo_ids]}
+                                    if sample_photo_ids
+                                    else {}
+                                ),
                                 **(
                                     {"photo_since": previous_finished.isoformat(sep=" ")}
-                                    if previous_finished is not None
+                                    if previous_finished is not None and not full_recheck
                                     else {}
                                 ),
                             }
@@ -591,9 +613,45 @@ def _stage_ingest(run: dict, stage: dict) -> dict:
     manifest = dict(run["manifest"] or {})
 
     if stage["status"] == "PENDING":
+        if manifest.get("full_recheck"):
+            from app.originals_sync import resync_originals
+
+            originals_sync = resync_originals(folder)
+            manifest["originals_sync"] = {
+                key: value
+                for key, value in originals_sync.items()
+                if key != "renamed_ids"
+            }
+
+            if originals_sync.get("root_unavailable"):
+                _update_run(run["run_id"], manifest=manifest)
+                return {
+                    "outcome": "FAILED",
+                    "message": (
+                        "originals root unavailable; nothing was removed or recalculated: "
+                        + str(originals_sync["root_unavailable"])
+                    ),
+                }
+
+            # Полный пересчёт снимает только автоматические назначения по
+            # номеру; ручные `source='manual'` и legacy-правки сохраняются.
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        DELETE FROM public.photo_address_overrides
+                        WHERE source = 'numbering'
+                        """
+                    )
+
         # Окно сканирования фиксируется в манифесте при первом заходе: продолжение
         # прогона через день не должно расширять глубину само.
         scan_days = manifest.get("scan_days")
+
+        full_recheck = bool(manifest.get("full_recheck"))
+        if full_recheck:
+            scan_days = None
+            manifest["scan_from"] = None
 
         if scan_days and "scan_from" not in manifest:
             from datetime import date as date_type
@@ -605,7 +663,10 @@ def _stage_ingest(run: dict, stage: dict) -> dict:
 
         if "files" not in manifest:
             try:
-                manifest["files"] = _snapshot_files(folder, manifest.get("scan_from"))
+                manifest["files"] = _snapshot_files(
+                    folder,
+                    None if full_recheck else manifest.get("scan_from"),
+                )
             except OSError as exc:
                 return {"outcome": "FAILED", "message": f"не удалось прочитать папку: {exc}"}
 
@@ -646,7 +707,10 @@ def _stage_ingest(run: dict, stage: dict) -> dict:
 
         # Auto-QWEN starts as soon as the IDs exist, in parallel with the
         # sorting stages. Disabled by default in the planner settings.
-        _enqueue_early_qwen(run, manifest)
+        # FULL_RECHECK keeps strict DINO -> OCR -> HYBRID -> ARBITRATION ->
+        # QWEN ordering: early QWEN would read stale addresses/crops.
+        if not manifest.get("full_recheck"):
+            _enqueue_early_qwen(run, manifest)
 
         _update_run(run["run_id"], manifest=manifest)
         return {
@@ -758,20 +822,67 @@ def _preview_message(done: int, total: int, missing: int) -> str | None:
     return f"превью: {done} из {total} (осталось {missing})"
 
 
+def _number_first_filter(
+    run: dict,
+    photo_ids: list[str],
+    *,
+    full_recheck: bool,
+):
+    """Split DINO candidates into number-resolved and still-ambiguous ones."""
+
+    from app.hybrid import number_first
+
+    plan = number_first.build_plan(photo_ids, apply_series=full_recheck)
+    written = number_first.apply_overrides(plan)
+    summary = {
+        "mode": "number_first",
+        "candidates": len(photo_ids),
+        "skip": len(photo_ids) - len(plan.dino_ids),
+        "dino": len(plan.dino_ids),
+        "overrides_written": written,
+        "modes": dict(plan.modes),
+    }
+    logger.info(
+        "number-first run %s: candidates=%s dino=%s skip=%s overrides=%s",
+        run.get("run_id"), summary["candidates"], summary["dino"], summary["skip"], written,
+    )
+    return plan.dino_ids, summary
+
+
 def _stage_dino(run: dict, stage: dict) -> dict:
     ref = stage["ref"] or {}
 
     if stage["status"] == "PENDING":
-        photo_ids = _photos_without_dino(run)
+        full_recheck = bool((run.get("manifest") or {}).get("full_recheck"))
+        number_first = (
+            (run.get("manifest") or {}).get("pipeline_mode") == "number_first"
+        )
+        photo_ids = _photos_all_with_preview(run) if full_recheck else _photos_without_dino(run)
         skipped = _photos_without_preview(run)
 
+        nf_summary = None
+        if number_first:
+            # A pilot subset has no neighbours to form a series: use the raw
+            # number only, never infer one from an incomplete sample.
+            photo_ids, nf_summary = _number_first_filter(
+                run,
+                photo_ids,
+                full_recheck=full_recheck and _sample_ids(run) is None,
+            )
+
         if not photo_ids:
+            if nf_summary is not None:
+                _set_stage(
+                    run["run_id"], "DINO", ref={"number_first": nf_summary}
+                )
             return {
                 "outcome": "SKIPPED",
-                "message": _dino_message("нет фото без DINO", 0, skipped),
+                "message": _dino_message(
+                    "номер-first: все фото разрешены номером", 0, skipped
+                ),
             }
 
-        batch = dino_db.create_batch("NORMAL", photo_ids)
+        batch = dino_db.create_batch("FORCE_RERUN" if full_recheck else "NORMAL", photo_ids)
         job_id = (
             jobs_db.enqueue("DINO_BATCH", {"batch_id": batch.batch_id})
             if batch.total_count
@@ -780,7 +891,12 @@ def _stage_dino(run: dict, stage: dict) -> dict:
         _set_stage(
             run["run_id"], "DINO",
             status="RUNNING", started_at_sql=True,
-            ref={"batch_id": batch.batch_id, "job_id": job_id, "attempt": 1},
+            ref={
+                "batch_id": batch.batch_id,
+                "job_id": job_id,
+                "attempt": 1,
+                **({"number_first": nf_summary} if nf_summary else {}),
+            },
             total_count=batch.total_count,
             message=_dino_message(None, 0, skipped),
         )
@@ -801,9 +917,26 @@ def _stage_dino(run: dict, stage: dict) -> dict:
         # over what is still missing: a transient model/host failure should not
         # end the whole run, and unreadable files already failed individually.
         attempt = int(ref.get("attempt") or 1)
+        full_recheck = bool((run.get("manifest") or {}).get("full_recheck"))
+        number_first = (
+            (run.get("manifest") or {}).get("pipeline_mode") == "number_first"
+        )
         retry_ids = _photos_without_dino(run) if attempt < 2 else []
+        nf_summary = None
+        if retry_ids and number_first:
+            retry_ids, nf_summary = _number_first_filter(
+                run, retry_ids, full_recheck=full_recheck
+            )
 
         if not retry_ids:
+            if nf_summary is not None:
+                _set_stage(
+                    run["run_id"], "DINO", ref={"number_first": nf_summary}
+                )
+                return {
+                    "outcome": "DONE",
+                    "message": "номер-first: все оставшиеся фото разрешены номером",
+                }
             return {
                 "outcome": "FAILED",
                 "message": _dino_message(
@@ -811,7 +944,10 @@ def _stage_dino(run: dict, stage: dict) -> dict:
                 ),
             }
 
-        retry = dino_db.create_batch("NORMAL", retry_ids)
+        retry = dino_db.create_batch(
+            "FORCE_RERUN" if full_recheck else "NORMAL",
+            retry_ids,
+        )
         job_id = (
             jobs_db.enqueue("DINO_BATCH", {"batch_id": retry.batch_id})
             if retry.total_count
@@ -819,7 +955,12 @@ def _stage_dino(run: dict, stage: dict) -> dict:
         )
         _set_stage(
             run["run_id"], "DINO",
-            ref={"batch_id": retry.batch_id, "job_id": job_id, "attempt": attempt + 1},
+            ref={
+                "batch_id": retry.batch_id,
+                "job_id": job_id,
+                "attempt": attempt + 1,
+                **({"number_first": nf_summary} if nf_summary else {}),
+            },
             total_count=retry.total_count,
         )
         logger.warning(
@@ -846,6 +987,18 @@ def _stage_dino(run: dict, stage: dict) -> dict:
     }
 
 
+def _dino_batch_photo_ids(batch_id: int) -> set[str]:
+    """Photo ids of a fixed DINO batch (any status)."""
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT photo_id FROM public.dino_runs WHERE batch_id = %s",
+                (int(batch_id),),
+            )
+            return {str(row[0]) for row in cur.fetchall()}
+
+
 def _stage_ocr(run: dict, stage: dict) -> dict:
     """
     OCR_NUMBER: распознавание номера таблички под щитом.
@@ -858,9 +1011,10 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
     from app.billboard import ocr as ocr_module
 
     settings = ocr_config_module.resolve_settings()
+    full_recheck = bool((run.get("manifest") or {}).get("full_recheck"))
 
     if stage["status"] == "PENDING":
-        if not bool(settings.get("enabled")):
+        if not full_recheck and not bool(settings.get("enabled")):
             return {
                 "outcome": "SKIPPED",
                 "total_count": 0,
@@ -871,7 +1025,9 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
 
         # `run_after_sort` — автозапуск внутри прогона. Ручной запуск
         # `/v1/ocr-number/run` этого флага не читает.
-        if not bool(settings.get("run_after_sort", ocr_config_module.DEFAULT_RUN_AFTER_SORT)):
+        if not full_recheck and not bool(
+            settings.get("run_after_sort", ocr_config_module.DEFAULT_RUN_AFTER_SORT)
+        ):
             return {
                 "outcome": "SKIPPED",
                 "total_count": 0,
@@ -880,7 +1036,7 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
                 "message": "Нумерация: автозапуск после сортировки выключен",
             }
 
-        mode = str(settings.get("mode") or "off")
+        mode = "all" if full_recheck else str(settings.get("mode") or "off")
 
         if mode not in ocr_config_module.VALID_MODES:
             mode = "off"
@@ -899,10 +1055,35 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
             numbering_ids=numbering_ids if numbering_enabled else [],
         )
 
+        sample = _sample_ids(run)
+        if sample is not None:
+            photo_ids = [photo_id for photo_id in photo_ids if photo_id in sample]
+
+        # Number-first: only photos that went through DINO need a fresh number.
+        # Photos resolved by their existing number keep it, so the DINO
+        # decision and the arbitration verdict see the same number.
+        if (run.get("manifest") or {}).get("pipeline_mode") == "number_first":
+            dino_stage = _stage_row(_raw_stage(run["run_id"], "DINO"))
+            batch_id = (dino_stage.get("ref") or {}).get("batch_id")
+            if batch_id is None:
+                return {
+                    "outcome": "SKIPPED",
+                    "total_count": 0,
+                    "done_count": 0,
+                    "failed_count": 0,
+                    "message": "Нумерация: все фото разрешены номером",
+                }
+            allowed = _dino_batch_photo_ids(int(batch_id))
+            photo_ids = [
+                photo_id for photo_id in photo_ids if photo_id in allowed
+            ]
+
         # `scan_only_new` (чекбокс «Сканировать только новые»): повторные
         # обновления базы не трогают уже прочитанные номера, а сканируют только
         # фото без успешного результата OCR.
-        if bool(settings.get("scan_only_new", ocr_config_module.DEFAULT_SCAN_ONLY_NEW)):
+        if not full_recheck and bool(
+            settings.get("scan_only_new", ocr_config_module.DEFAULT_SCAN_ONLY_NEW)
+        ):
             photo_ids = ocr_module.select_new_photos(photo_ids)
 
         if not photo_ids:
@@ -1091,7 +1272,8 @@ def _stage_arbitration(run: dict, stage: dict) -> dict:
                 "message": "Арбитраж: выключен",
             }
 
-        hybrid_run_id = (stage.get("ref") or {}).get("hybrid_run_id")
+        hybrid_stage = _stage_row(_raw_stage(run["run_id"], "HYBRID"))
+        hybrid_run_id = (hybrid_stage.get("ref") or {}).get("hybrid_run_id")
 
         if hybrid_run_id is None:
             return {"outcome": "SKIPPED", "message": "нет HYBRID run"}
@@ -1153,13 +1335,52 @@ def _stage_arbitration(run: dict, stage: dict) -> dict:
     return {"outcome": "SKIPPED", "message": "Арбитраж: нет HYBRID run"}
 
 
-def _stage_qwen(run: dict, stage: dict) -> dict:
-    # QWEN выключается двумя способами: разово галочкой в окне запуска
-    # (`skip_qwen` в манифесте) или постоянно в настройках распознавания
-    # (`qwen_in_pipeline`). В обоих случаях прогон идёт без описаний, а
-    # «Уточнение» не запускается — сравнивать нечего.
-    if (run.get("manifest") or {}).get("skip_qwen") or not _qwen_in_pipeline():
+def _rebuild_clip_index_full() -> None:
+    """Rebuild billboard CLIP crops after DINO recreated regions."""
+
+    project_root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
+    subprocess.run(
+        [sys.executable, str(project_root / "scripts" / "clip_rebuild.py"), "--full"],
+        cwd=project_root,
+        env=env,
+        check=True,
+    )
+
+
+def _finish_full_recheck_clip(run: dict, outcome: dict | None = None) -> dict:
+    # Backward compat: old signature was (outcome).
+    if outcome is None:
+        outcome = run
+        run = {}
+    # Sample/pilot runs must not rebuild the whole CLIP index.
+    if _sample_ids(run) is not None:
+        return outcome
+    try:
+        _rebuild_clip_index_full()
+    except Exception as exc:  # noqa: BLE001 - surface CLIP failure honestly
+        logger.exception("CLIP rebuild failed after full recalculation")
         return {
+            "outcome": "FAILED",
+            "total_count": int(outcome.get("total_count") or 0),
+            "done_count": int(outcome.get("done_count") or 0),
+            "failed_count": int(outcome.get("failed_count") or 0),
+            "message": f"CLIP rebuild failed: {type(exc).__name__}: {exc}",
+        }
+
+    return outcome
+
+
+def _stage_qwen(run: dict, stage: dict) -> dict:
+    full_recheck = bool((run.get("manifest") or {}).get("full_recheck"))
+
+    # Обычный прогон выключается разовой галочкой `skip_qwen` или постоянной
+    # настройкой `qwen_in_pipeline`. FULL_RECHECK всё равно запускает QWEN,
+    # если `skip_qwen` явно не задан; одиночная кнопка передаёт skip_qwen=false.
+    if (run.get("manifest") or {}).get("skip_qwen") or (
+        not full_recheck and not _qwen_in_pipeline()
+    ):
+        outcome = {
             "outcome": "SKIPPED",
             "total_count": 0,
             "done_count": 0,
@@ -1169,9 +1390,10 @@ def _stage_qwen(run: dict, stage: dict) -> dict:
                 "(POST /v1/jobs/qwen/scan)"
             ),
         }
+        return _finish_full_recheck_clip(run, outcome) if full_recheck else outcome
 
     if stage["status"] == "PENDING":
-        photo_ids = _photos_without_qwen(run)
+        photo_ids = _photos_all(run) if full_recheck else _photos_without_qwen(run)
 
         for photo_id in photo_ids:
             jobs_db.enqueue_qwen(photo_id, source="pipeline")
@@ -1200,16 +1422,19 @@ def _stage_qwen(run: dict, stage: dict) -> dict:
     refine = _refine_after_qwen(run, stage)
 
     if refine is not None:
+        if full_recheck and refine.get("outcome") == "DONE":
+            return _finish_full_recheck_clip(run, refine)
         return refine
 
     message = f"ошибок: {failed}" if failed else None
-    return {
+    outcome = {
         "outcome": "DONE",
         "total_count": total,
         "done_count": done,
         "failed_count": failed,
         "message": message,
     }
+    return _finish_full_recheck_clip(run, outcome) if full_recheck else outcome
 
 
 def _refine_after_qwen(run: dict, stage: dict) -> dict | None:
@@ -1326,6 +1551,9 @@ def _window(run: dict) -> tuple[str | None, str | None]:
     """
 
     manifest = run.get("manifest") or {}
+
+    if manifest.get("full_recheck"):
+        return None, manifest.get("photo_cutoff")
 
     return manifest.get("photo_since"), manifest.get("photo_cutoff")
 
@@ -1612,8 +1840,21 @@ def _cutoff_clause(run: dict) -> tuple[str, list[Any]]:
     return clause, params
 
 
+def _sample_ids(run: dict) -> set[str] | None:
+    """Optional fixed photo subset for a pilot run (manifest.sample_photo_ids)."""
+
+    raw = (run.get("manifest") or {}).get("sample_photo_ids")
+    if not raw:
+        return None
+    return {str(item) for item in raw}
+
+
 def _photos_total(run: dict) -> int:
     clause, params = _cutoff_clause(run)
+    sample = _sample_ids(run)
+    if sample is not None:
+        clause += " AND p.photo_id = ANY(%s)"
+        params.append(sorted(sample))
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1625,6 +1866,10 @@ def _photos_total(run: dict) -> int:
 
 def _preview_ready_count(run: dict) -> int:
     clause, params = _cutoff_clause(run)
+    sample = _sample_ids(run)
+    if sample is not None:
+        clause += " AND p.photo_id = ANY(%s)"
+        params.append(sorted(sample))
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1639,6 +1884,30 @@ def _preview_ready_count(run: dict) -> int:
             return int(cur.fetchone()[0])
 
 
+def _photos_all_with_preview(run: dict) -> list[str]:
+    """Все фото прогона с готовым превью для полного пересчёта."""
+
+    clause, params = _cutoff_clause(run)
+    sample = _sample_ids(run)
+    if sample is not None:
+        clause += " AND p.photo_id = ANY(%s)"
+        params.append(sorted(sample))
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.photo_id
+                FROM public.photos AS p
+                WHERE EXISTS (
+                    SELECT 1 FROM public.photo_previews AS v
+                    WHERE v.photo_id = p.photo_id
+                )
+                """ + clause + " ORDER BY p.photo_id",
+                params,
+            )
+            return [row[0] for row in cur.fetchall()]
+
+
 def _photos_without_dino(run: dict) -> list[str]:
     """Фото для DINO: нет готового результата и есть превью-вход.
 
@@ -1649,6 +1918,10 @@ def _photos_without_dino(run: dict) -> list[str]:
     """
 
     clause, params = _cutoff_clause(run)
+    sample = _sample_ids(run)
+    if sample is not None:
+        clause += " AND p.photo_id = ANY(%s)"
+        params.append(sorted(sample))
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1673,6 +1946,10 @@ def _photos_without_preview_ids(run: dict, limit: int) -> list[str]:
     """Фото прогона без превью — их ставит стадия PREVIEW."""
 
     clause, params = _cutoff_clause(run)
+    sample = _sample_ids(run)
+    if sample is not None:
+        clause += " AND p.photo_id = ANY(%s)"
+        params.append(sorted(sample))
     params.append(int(limit))
 
     with get_connection() as conn:
@@ -1695,6 +1972,10 @@ def _photos_without_preview(run: dict) -> int:
     """Сколько фото прогона остались без превью — они вне DINO."""
 
     clause, params = _cutoff_clause(run)
+    sample = _sample_ids(run)
+    if sample is not None:
+        clause += " AND p.photo_id = ANY(%s)"
+        params.append(sorted(sample))
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1742,6 +2023,31 @@ def _dino_message(prefix: str | None, failed: int, skipped: int) -> str | None:
         parts.append(f"без превью (в DINO не ставим): {skipped}")
 
     return "; ".join(parts) or None
+
+
+def _photos_all(run: dict, *, preserve_manual: bool = True) -> list[str]:
+    """Все фото прогона; при полном пересчёте не стираем ручные правки."""
+
+    clause, params = _cutoff_clause(run)
+    manual_filter = """
+          AND NOT EXISTS (
+              SELECT 1 FROM public.photo_qwen AS q
+              WHERE q.photo_id = p.photo_id
+                AND q.qwen_model = 'manual-edit'
+          )
+    """ if preserve_manual else ""
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.photo_id
+                FROM public.photos AS p
+                WHERE TRUE
+                """ + manual_filter + clause + " ORDER BY p.photo_id",
+                params,
+            )
+            return [row[0] for row in cur.fetchall()]
 
 
 def _photos_without_qwen(run: dict) -> list[str]:

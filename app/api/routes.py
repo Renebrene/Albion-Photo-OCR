@@ -94,6 +94,7 @@ from app.api.schemas import (
     QwenResetRequest,
     SavedSearchCreate,
     PipelineStartRequest,
+    PipelineModeRequest,
     SearchQueryRequest,
     SourcePathRequest,
     SourceRunRequest,
@@ -4405,6 +4406,50 @@ def run_ingest(request: SourceRunRequest):
 
 
 @jobs_router.post(
+    "/v1/recalc/full",
+    status_code=202,
+    dependencies=[Depends(require_scope("pipeline:write"))],
+)
+def full_recalc(request: PipelineStartRequest | None = None):
+    """One-button full recalculation; thin alias for pipeline FULL_RECHECK."""
+
+    payload = (request or PipelineStartRequest()).model_dump()
+    payload.update(
+        full_recheck=True,
+        scan_days=None,
+        skip_qwen=False,
+        skip_refine=False,
+    )
+    return start_pipeline_run(PipelineStartRequest(**payload))
+
+
+@read_router.get("/v1/pipeline/mode", response_model=None)
+def pipeline_mode_settings():
+    """Текущий режим пайплайна для переключателя в «Инспекторе»."""
+
+    from app.pipeline import config as pipeline_config
+
+    return pipeline_config.public_settings()
+
+
+@jobs_router.put(
+    "/v1/pipeline/mode",
+    dependencies=[Depends(require_scope("settings:write"))],
+)
+def update_pipeline_mode(request: PipelineModeRequest):
+    """Сохранить режим пайплайна; он применяется к следующему прогону."""
+
+    from app.pipeline import config as pipeline_config
+
+    try:
+        mode = pipeline_config.set_mode(request.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {**pipeline_config.public_settings(), "mode": mode}
+
+
+@jobs_router.post(
     "/v1/pipeline/start",
     status_code=202,
     dependencies=[Depends(require_scope("pipeline:write"))],
@@ -4436,6 +4481,8 @@ def start_pipeline_run(request: PipelineStartRequest):
                 skip_qwen=request.skip_qwen,
                 skip_refine=request.skip_refine,
                 scan_days=request.scan_days,
+                full_recheck=request.full_recheck,
+                pipeline_mode=request.pipeline_mode,
             )
     except coordination.OperationBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -5289,6 +5336,7 @@ def import_address_directory(
     file: UploadFile = File(...),
     dry_run: bool = Query(False),
     scope: str = Query("other", pattern="^(screens|other)$"),
+    numbers_only: bool = Query(False),
 ):
     """
     Import legal addresses from a spreadsheet (.xls, .xlsx, .xlsm, .csv, .tsv).
@@ -5298,6 +5346,10 @@ def import_address_directory(
     so photos and fingerprints mapped to them stay mapped; legal name is never
     changed, number from the file is applied when non-empty. Nothing new is
     added: rows without a match in the directory are skipped.
+
+    `numbers_only=1` — режим «только номера»: меняется только
+    `address_directory.number`; юридическое/упрощённое название, формат, город,
+    закладка и слепки не трогаются. `dry_run=1` показывает сверку без записи.
     """
 
     try:
@@ -5324,7 +5376,11 @@ def import_address_directory(
         # `scope` — закладка, в которую попадут новые адреса (но новых
         # адресов не создаём: `allow_create=False` — только правки найденных).
         result = directory_mod.import_addresses(
-            items, dry_run=dry_run, scope=scope, allow_create=False
+            items,
+            dry_run=dry_run,
+            scope=scope,
+            allow_create=False,
+            numbers_only=numbers_only,
         )
     except directory_mod.DirectoryError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -5575,13 +5631,15 @@ def run_arbitration(request: ArbitrationRunRequest | None = None):
     hybrid_run_id = request.hybrid_run_id if request is not None else None
 
     if hybrid_run_id is None:
+        from app.ingest.database import get_connection
+
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT hybrid_run_id
                     FROM public.hybrid_runs
-                    WHERE status = DONE
+                    WHERE status = 'DONE'
                     ORDER BY hybrid_run_id DESC
                     LIMIT 1
                     """
@@ -5593,6 +5651,9 @@ def run_arbitration(request: ArbitrationRunRequest | None = None):
 
         hybrid_run_id = int(row[0])
 
-    summary = arbitration_module.arbitrate_run(int(hybrid_run_id))
+    summary = arbitration_module.arbitrate_run(
+        int(hybrid_run_id),
+        dry_run=bool(request.dry_run) if request is not None else False,
+    )
 
     return {"hybrid_run_id": int(hybrid_run_id), **summary}

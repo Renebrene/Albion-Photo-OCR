@@ -79,6 +79,7 @@ function installFetch({
             container_format: 'JPEG',
             address: '78_v33',
             simple_address: 'Комарова 13',
+            legal_address: 'г. Ростов-на-Дону, ул. Комарова, 13',
             client: 'Клиент А',
             brand: 'Бренд Б',
             source_directory: 'test',
@@ -1123,18 +1124,21 @@ describe('оболочка приложения', () => {
     wrapper.unmount()
   })
 
-  it('прячет короткое имя адреса в плитке по настройке', async () => {
+  it('переключает короткое и юридическое имя адреса в плитке', async () => {
     installFetch()
     const wrapper = await mountShell()
     await flushPromises()
 
+    // По умолчанию — короткое имя адреса.
     expect(wrapper.text()).toContain('Комарова 13')
+    expect(wrapper.text()).not.toContain('г. Ростов-на-Дону, ул. Комарова, 13')
 
     const display = useDisplayStore()
     display.tileShowAddressName = false
     await flushPromises()
 
-    // Вместо короткого адреса — реальное имя файла.
+    // Выключили — в плитке юридическое имя; имя файла не подменяет адрес.
+    expect(wrapper.text()).toContain('г. Ростов-на-Дону, ул. Комарова, 13')
     expect(wrapper.text()).not.toContain('Комарова 13')
     expect(wrapper.text()).toContain('photo.jpg')
 

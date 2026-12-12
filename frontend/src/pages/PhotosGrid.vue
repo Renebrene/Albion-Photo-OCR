@@ -3631,6 +3631,17 @@ function day(value) {
   return value ? String(value).slice(0, 10) : '—'
 }
 
+function addressOverrideLabel(override) {
+  if (override?.source === 'manual') return 'исправлено вручную'
+  if (override?.source === 'numbering') return 'назначено автоматически по номеру'
+  if (override?.source === 'legacy') return 'исправление сохранено ранее'
+  return 'адрес изменён отдельно'
+}
+
+function addressOverrideTimestamp(value) {
+  return value ? String(value).replace('T', ' ').slice(0, 19) : '—'
+}
+
 function pixels(photo) {
   return photo?.width && photo?.height ? `${photo.width}×${photo.height}` : '—'
 }
@@ -4368,11 +4379,21 @@ function tagList(meta) {
                        дата съёмки и вес — жирным курсивом, клиент и бренд —
                        курсивом (результат описания QWEN). -->
                   <div
-                    v-if="display.tileShowAddressName && photo.address"
+                    v-if="photo.address"
                     class="ellipsis text-caption text-weight-bold"
                   >
-                    {{ photo.simple_address || photo.address }}
-                    <q-tooltip v-if="photo.simple_address">
+                    {{
+                      display.tileShowAddressName
+                        ? (photo.simple_address || photo.legal_address || photo.address)
+                        : (photo.legal_address || photo.simple_address || photo.address)
+                    }}
+                    <q-tooltip v-if="display.tileShowAddressName && photo.legal_address && photo.simple_address && photo.legal_address !== photo.simple_address">
+                      {{ photo.legal_address }}
+                    </q-tooltip>
+                    <q-tooltip v-else-if="!display.tileShowAddressName && photo.legal_address && photo.simple_address && photo.legal_address !== photo.simple_address">
+                      {{ photo.simple_address }}
+                    </q-tooltip>
+                    <q-tooltip v-else-if="photo.simple_address && photo.address && photo.simple_address !== photo.address">
                       {{ photo.address }}
                     </q-tooltip>
                   </div>
@@ -4400,11 +4421,10 @@ function tagList(meta) {
                       Назначьте адрес вручную в карточке фото.
                     </q-tooltip>
                   </div>
-                  <!-- Имя файла: показывается по настройке, а также всегда,
-                       когда короткое имя адреса скрыто (иначе плитку не по
-                       чему опознать). -->
+                  <!-- Имя файла — отдельная настройка, не связано с выбором
+                       короткого/юридического имени адреса. -->
                   <div
-                    v-if="display.tileShowFilename || !display.tileShowAddressName"
+                    v-if="display.tileShowFilename"
                     class="ellipsis text-caption"
                   >
                     {{ photo.filename }}
@@ -4898,7 +4918,7 @@ function tagList(meta) {
           <!-- Simplified recognition address, with the position in the gallery. -->
           <div class="col ellipsis">
             <div class="text-subtitle1 ellipsis">
-              {{ current?.simple_address || current?.address || 'требует проверки' }}
+              {{ current?.legal_address || current?.simple_address || current?.address || 'требует проверки' }}
             </div>
             <div class="text-caption text-grey-7 ellipsis">
               {{ current?.filename }}
@@ -5054,12 +5074,22 @@ function tagList(meta) {
                     </q-btn>
                   </div>
                   <div>{{ info?.legal_address || '—' }}</div>
-                  <q-badge
-                    v-if="details?.address_override"
-                    color="orange"
-                    label="исправлено вручную"
-                    class="q-mt-xs"
-                  />
+                  <template v-if="details?.address_override">
+                    <q-badge
+                      color="orange"
+                      :label="addressOverrideLabel(details.address_override)"
+                      class="q-mt-xs"
+                    />
+                    <div class="text-caption text-grey-7">
+                      Когда: {{ addressOverrideTimestamp(details.address_override.updated_at) }}
+                    </div>
+                    <div class="text-caption text-grey-7">
+                      Кто: не записан
+                      <span v-if="details.address_override.source === 'numbering' && details.address_override.plate_number">
+                        · номер {{ details.address_override.plate_number }}
+                      </span>
+                    </div>
+                  </template>
                   <div
                     v-else-if="!info?.legal_address"
                     class="text-caption text-grey-6"

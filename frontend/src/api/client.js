@@ -410,6 +410,18 @@ export function startPipeline(payload = {}) {
   return postJson(`${BASE}/v1/pipeline/start`, payload)
 }
 
+export function fetchPipelineMode() {
+  return getJson(`${BASE}/v1/pipeline/mode`)
+}
+
+export function savePipelineMode(mode) {
+  return putJson(`${BASE}/v1/pipeline/mode`, { mode })
+}
+
+export function fullRecalc(payload = {}) {
+  return postJson(`${BASE}/v1/recalc/full`, payload)
+}
+
 export function stopPipeline(runId) {
   return postJson(`${BASE}/v1/pipeline/${runId}/stop`, {})
 }
@@ -1251,7 +1263,10 @@ export function deleteAddress(addressId) {
 }
 
 // Import legal addresses from a spreadsheet (.xlsx/.csv) into the directory.
-export async function importAddresses(file, { dryRun = false, scope = 'other' } = {}) {
+export async function importAddresses(
+  file,
+  { dryRun = false, scope = 'other', numbersOnly = false } = {},
+) {
   const form = new FormData()
   form.append('file', file)
 
@@ -1260,6 +1275,7 @@ export async function importAddresses(file, { dryRun = false, scope = 'other' } 
   const params = new URLSearchParams()
   if (dryRun) params.set('dry_run', '1')
   if (scope) params.set('scope', scope)
+  if (numbersOnly) params.set('numbers_only', '1')
 
   const query = params.toString() ? `?${params.toString()}` : ''
 
