@@ -217,7 +217,7 @@ def test_full_recheck_ingest_clears_only_numbering_and_skips_early_qwen(monkeypa
     assert "simple_address" not in sql
 
 
-def test_rebuild_clip_index_full_uses_cpu_and_full_rebuild(monkeypatch):
+def test_rebuild_clip_index_full_uses_gpu_and_full_rebuild(monkeypatch):
     called = {}
 
     def run(command, **kwargs):
@@ -233,7 +233,8 @@ def test_rebuild_clip_index_full_uses_cpu_and_full_rebuild(monkeypatch):
     assert command[1].endswith("scripts/clip_rebuild.py")
     assert command[1].replace("\\", "/").endswith("/scripts/clip_rebuild.py")
     assert command[2] == "--full"
-    assert called["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    # GPU разрешён: CUDA_VISIBLE_DEVICES не затирается в пустую строку.
+    assert called["env"].get("CUDA_VISIBLE_DEVICES") != ""
     assert called["check"] is True
 
     from pathlib import Path

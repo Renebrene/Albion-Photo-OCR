@@ -1144,18 +1144,30 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
         return {"outcome": "SKIPPED", "message": "нет OCR job"}
 
     jobs = [jobs_db.get_job(job_id) for job_id in job_ids]
-    statuses = [str(job.get("status") or "FAILED") for job in jobs if job is not None]
+    statuses: list[str] = []
+    done_photos = 0
+    failed_photos = 0
+    for job in jobs:
+        if job is None:
+            continue
+        status = str(job.get("status") or "FAILED")
+        statuses.append(status)
+        photo_n = len(((job.get("payload") or {}).get("photo_ids")) or [])
+        if status == "DONE":
+            done_photos += photo_n
+        elif status == "FAILED":
+            failed_photos += photo_n
 
     if any(status in ("PENDING", "RUNNING", "PAUSED") for status in statuses):
         return {
             "outcome": "WAIT",
             "total_count": int(stage.get("total_count") or 0),
-            "done_count": sum(1 for status in statuses if status == "DONE"),
-            "failed_count": sum(1 for status in statuses if status == "FAILED"),
+            "done_count": done_photos,
+            "failed_count": failed_photos,
         }
 
-    failed = sum(1 for status in statuses if status == "FAILED")
-    done = sum(1 for status in statuses if status == "DONE")
+    failed = failed_photos
+    done = done_photos
 
     if failed:
         # OCR — опциональный этап: ошибка бэкенда не должна валить весь
@@ -1167,20 +1179,20 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
                 "total_count": int(stage.get("total_count") or 0),
                 "done_count": done,
                 "failed_count": failed,
-                "message": f"Нумерация частично: {done} OK, {failed} с ошибкой",
+                "message": f"Нумерация частично: {done} фото OK, {failed} с ошибкой",
             }
         return {
             "outcome": "SKIPPED",
             "total_count": int(stage.get("total_count") or 0),
             "done_count": 0,
             "failed_count": failed,
-            "message": f"Нумерация: {failed} заданий завершились с ошибкой",
+            "message": f"Нумерация: {failed} фото завершились с ошибкой",
         }
 
     return {
         "outcome": "DONE",
         "total_count": int(stage.get("total_count") or 0),
-        "done_count": len(statuses),
+        "done_count": done,
         "failed_count": 0,
     }
 

@@ -51,11 +51,12 @@ requires_db = pytest.mark.skipif(
 
 def test_stage_order_is_fixed():
     assert pipeline_runs.STAGES == (
-        "INGEST", "PREVIEW", "DINO", "OCR", "HYBRID", "ARBITRATION", "QWEN",
+        "INGEST", "PREVIEW", "OCR", "DINO", "HYBRID", "ARBITRATION", "QWEN",
     )
     assert pipeline_runs._next_stage("INGEST") == "PREVIEW"
-    assert pipeline_runs._next_stage("DINO") == "OCR"
-    assert pipeline_runs._next_stage("OCR") == "HYBRID"
+    assert pipeline_runs._next_stage("PREVIEW") == "OCR"
+    assert pipeline_runs._next_stage("OCR") == "DINO"
+    assert pipeline_runs._next_stage("DINO") == "HYBRID"
     assert pipeline_runs._next_stage("HYBRID") == "ARBITRATION"
     assert pipeline_runs._next_stage("ARBITRATION") == "QWEN"
     assert pipeline_runs._next_stage("QWEN") is None
@@ -561,7 +562,12 @@ def test_ocr_stage_waits_for_running_jobs(monkeypatch):
     monkeypatch.setattr(
         pipeline_runs.jobs_db,
         "get_job",
-        lambda job_id: {"status": "RUNNING"} if job_id == 77 else None,
+        lambda job_id: {
+            "status": "RUNNING",
+            "payload": {"photo_ids": ["PH_a", "PH_b", "PH_c"]},
+        }
+        if job_id == 77
+        else None,
     )
 
     result = pipeline_runs._stage_ocr(  # noqa: SLF001
@@ -570,13 +576,45 @@ def test_ocr_stage_waits_for_running_jobs(monkeypatch):
     )
 
     assert result["outcome"] == "WAIT"
+    assert result["done_count"] == 0
+    assert result["failed_count"] == 0
+
+
+def test_ocr_stage_counts_done_photos_not_jobs(monkeypatch):
+    # total_count — фото, done_count — тоже фото (не число job'ов): job77
+    # обработал 100 фото, job78 ещё идёт.
+    jobs = {
+        77: {
+            "status": "DONE",
+            "payload": {"photo_ids": [f"PH_{i:024d}" for i in range(100)]},
+        },
+        78: {
+            "status": "RUNNING",
+            "payload": {"photo_ids": [f"PH_{i:024d}" for i in range(100, 200)]},
+        },
+    }
+    monkeypatch.setattr(pipeline_runs.jobs_db, "get_job", jobs.get)
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1},
+        {"status": "RUNNING", "ref": {"job_ids": [77, 78]}, "total_count": 200},
+    )
+
+    assert result["outcome"] == "WAIT"
+    assert result["done_count"] == 100
+    assert result["failed_count"] == 0
 
 
 def test_ocr_stage_degrades_when_jobs_failed(monkeypatch):
     monkeypatch.setattr(
         pipeline_runs.jobs_db,
         "get_job",
-        lambda job_id: {"status": "FAILED"} if job_id == 77 else None,
+        lambda job_id: {
+            "status": "FAILED",
+            "payload": {"photo_ids": ["PH_a", "PH_b", "PH_c"]},
+        }
+        if job_id == 77
+        else None,
     )
 
     result = pipeline_runs._stage_ocr(  # noqa: SLF001
@@ -585,11 +623,23 @@ def test_ocr_stage_degrades_when_jobs_failed(monkeypatch):
     )
 
     assert result["outcome"] == "SKIPPED"
-    assert result["failed_count"] == 1
+    assert result["failed_count"] == 3
+
+
+def _hybrid_stage_row(hybrid_run_id):
+    # Сырая строка pipeline_run_stages (_STAGE_COLUMNS): ref — индекс 7.
+    return (
+        1, "HYBRID", 4, "DONE", 2, 2, 0,
+        {"hybrid_run_id": hybrid_run_id} if hybrid_run_id is not None else {},
+        None, None, None,
+    )
 
 
 def test_arbitration_stage_is_skipped_when_no_hybrid_run(monkeypatch):
     monkeypatch.setattr(pipeline_runs, "_set_stage", lambda *a, **k: None)
+    monkeypatch.setattr(
+        pipeline_runs, "_raw_stage", lambda run_id, stage: _hybrid_stage_row(None)
+    )
 
     result = pipeline_runs._stage_arbitration(  # noqa: SLF001
         {"run_id": 1}, {"status": "PENDING", "ref": {}, "total_count": 0}
@@ -612,6 +662,9 @@ def test_arbitration_stage_skips_when_disabled_in_manifest(monkeypatch):
 def test_arbitration_stage_applies_final_verdict(monkeypatch):
     monkeypatch.setattr(
         pipeline_runs, "_set_stage", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        pipeline_runs, "_raw_stage", lambda run_id, stage: _hybrid_stage_row(5)
     )
     monkeypatch.setattr(
         "app.hybrid.arbitration.arbitrate_run",
@@ -637,6 +690,9 @@ def test_arbitration_stage_applies_final_verdict(monkeypatch):
 
 def test_arbitration_stage_degrades_on_arbitration_error(monkeypatch):
     monkeypatch.setattr(pipeline_runs, "_set_stage", lambda *a, **k: None)
+    monkeypatch.setattr(
+        pipeline_runs, "_raw_stage", lambda run_id, stage: _hybrid_stage_row(5)
+    )
     monkeypatch.setattr(
         "app.hybrid.arbitration.arbitrate_run",
         lambda hybrid_run_id: (_ for _ in ()).throw(RuntimeError("boom")),
