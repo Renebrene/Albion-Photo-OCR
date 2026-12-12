@@ -896,7 +896,11 @@ def _stage_dino(run: dict, stage: dict) -> dict:
             return {
                 "outcome": "SKIPPED",
                 "message": _dino_message(
-                    "номер-first: все фото разрешены номером", 0, skipped
+                    "номер-first: все фото разрешены номером"
+                    if nf_summary is not None
+                    else "нет фото для DINO",
+                    0,
+                    skipped,
                 ),
             }
 
