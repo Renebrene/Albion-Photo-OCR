@@ -605,27 +605,21 @@ def select_photo_ids(
         manifest = run.get("manifest") or {}
         period: list[str] = []
 
+        # Окно прогона — по дате РЕГИСТРАЦИИ (p.created_at), как в
+        # `_cutoff_clause` у остальных стадий, а не по дате съёмки. Иначе
+        # новые фото без EXIF (`taken_at IS NULL`, например скриншоты или
+        # перекодированные копии) молча выпадали из OCR: COALESCE(...) давал
+        # NULL, сравнение — false. Заодно не тянем старый корпус, у которого
+        # дата съёмки попала в окно, но зарегистрирован он раньше.
         photo_since = manifest.get("photo_since")
         if photo_since:
-            period.append(
-                "EXISTS ("
-                "  SELECT 1 FROM public.photo_regions AS pr"
-                "  WHERE pr.photo_id = p.photo_id AND pr.kind = 'billboard'"
-                "    AND COALESCE(pr.photo_taken_at, p.taken_at) >= %s::date"
-                ")"
-            )
-            params.append(str(photo_since)[:10])
+            period.append("p.created_at > %s::timestamp")
+            params.append(str(photo_since))
 
         photo_cutoff = manifest.get("photo_cutoff")
         if photo_cutoff:
-            period.append(
-                "EXISTS ("
-                "  SELECT 1 FROM public.photo_regions AS pr"
-                "  WHERE pr.photo_id = p.photo_id AND pr.kind = 'billboard'"
-                "    AND COALESCE(pr.photo_taken_at, p.taken_at) < (%s::date + interval '1 day')"
-                ")"
-            )
-            params.append(str(photo_cutoff)[:10])
+            period.append("p.created_at <= %s::timestamp")
+            params.append(str(photo_cutoff))
 
         if period:
             where.append(" AND ".join(period))

@@ -57,6 +57,64 @@ def test_select_photo_ids_addresses_without_pool_returns_empty():
     assert ocr.select_photo_ids(mode="addresses", address_ids=[]) == []
 
 
+def test_select_photo_ids_window_uses_registration_time(monkeypatch):
+    """Окно OCR — по p.created_at, а не по дате съёмки.
+
+    Фото без EXIF (taken_at IS NULL) раньше молча выпадали: COALESCE(...)
+    давал NULL, и сравнение с датой съёмки было ложным. Тест фиксирует, что
+    окно инкрементального прогона строится по дате регистрации, как у
+    остальных стадий, и берёт полные метки времени, а не только дату.
+    """
+
+    recorded = []
+
+    class _Cursor:
+        def execute(self, sql, params=None):
+            recorded.append((" ".join(str(sql).split()), params))
+
+        def fetchall(self):
+            return []
+
+    class _CursorCM:
+        def __enter__(self):
+            return _Cursor()
+
+        def __exit__(self, *args):
+            return False
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _CursorCM()
+
+    import app.ingest.database as db
+
+    monkeypatch.setattr(db, "get_connection", lambda: _Conn())
+
+    run = {
+        "manifest": {
+            "photo_since": "2026-12-12 23:21:14.456564+03:00",
+            "photo_cutoff": "2026-12-13 17:36:52.719720",
+        }
+    }
+
+    assert ocr.select_photo_ids(mode="all", run=run) == []
+
+    sql, params = recorded[-1]
+    assert "p.created_at > %s::timestamp" in sql
+    assert "p.created_at <= %s::timestamp" in sql
+    assert "photo_taken_at" not in sql
+    assert params == [
+        "2026-12-12 23:21:14.456564+03:00",
+        "2026-12-13 17:36:52.719720",
+    ]
+
+
 def test_read_region_result_marks_disagreement_for_manual_review():
     rows = [
         {
