@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { Notify, Quasar } from 'quasar'
 
 import OcrNumberStage from '../src/components/OcrNumberStage.vue'
+import { usePipelineStore } from '../src/stores/pipeline'
 
 Notify.create = vi.fn()
 
@@ -90,6 +92,58 @@ describe('Нумерация: все не видеоэкраны', () => {
     expect(payload.mode).toBe('all')
     expect(payload.run_after_sort).toBe(false)
 
+    wrapper.unmount()
+  })
+})
+
+describe('Нумерация: резюм OCR с фильтром', () => {
+  async function mountWithPipeline(runStatus, runId) {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+
+    const wrapper = mount(OcrNumberStage, {
+      attachTo: document.body,
+      global: { plugins: [Quasar, pinia] },
+    })
+    await flushPromises()
+
+    const pipeline = usePipelineStore()
+    pipeline.runStatus = runStatus
+    pipeline.runId = runId
+
+    return wrapper
+  }
+
+  it('передаёт run_id, если последний прогон остановлен', async () => {
+    const { resumeOcrNumberJobs } = await import('../src/api/client')
+    resumeOcrNumberJobs.mockResolvedValue({ resumed: 7 })
+
+    const wrapper = await mountWithPipeline('STOPPED', 42)
+    const button = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('Продолжить OCR'))
+
+    await button.trigger('click')
+    await flushPromises()
+
+    // Остановленный прогон: поднимаем только его задания, не чужие.
+    expect(resumeOcrNumberJobs).toHaveBeenCalledWith(42)
+    wrapper.unmount()
+  })
+
+  it('без run_id поднимает только ручные паузы, если прогон не остановлен', async () => {
+    const { resumeOcrNumberJobs } = await import('../src/api/client')
+    resumeOcrNumberJobs.mockResolvedValue({ resumed: 2 })
+
+    const wrapper = await mountWithPipeline('DONE', 42)
+    const button = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('Продолжить OCR'))
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(resumeOcrNumberJobs).toHaveBeenCalledWith(null)
     wrapper.unmount()
   })
 })
