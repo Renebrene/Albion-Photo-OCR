@@ -12,16 +12,17 @@ from app.dino import config as dino_config
 from app.dino import runner
 
 
-def test_default_device_is_cpu(monkeypatch):
+def test_default_device_is_gpu(monkeypatch):
+    # Дефолт с 12.12.2026 — GPU; без CUDA effective_device всё равно даст cpu.
     monkeypatch.setattr(dino_config, "_raw_device", lambda: None)
 
-    assert dino_config.resolve_device() == "cpu"
+    assert dino_config.resolve_device() == "gpu"
 
 
-def test_invalid_setting_falls_back_to_cpu(monkeypatch):
+def test_invalid_setting_falls_back_to_default(monkeypatch):
     monkeypatch.setattr(dino_config, "_raw_device", lambda: "tpu")
 
-    assert dino_config.resolve_device() == "cpu"
+    assert dino_config.resolve_device() == "gpu"
 
 
 def test_effective_device_without_cuda_is_cpu(monkeypatch):

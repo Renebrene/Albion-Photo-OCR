@@ -16,6 +16,7 @@ import {
   saveOcrNumberSettings,
   stopOcrNumberJobs,
 } from '../api/client'
+import { usePipelineStore } from '../stores/pipeline'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -286,8 +287,23 @@ async function pauseOcrNow() {
 async function resumeOcrNow() {
   ocrJobBusy.value.resume = true
   try {
-    const res = await resumeOcrNumberJobs()
-    Notify.create({ type: 'positive', message: `OCR возобновлена: ${res.resumed ?? 0} заданий` })
+    // С фильтром: если последний прогон остановлен — поднимаем только его
+    // задания с паузы; иначе — только задания ручной паузы из этой вкладки.
+    // Стор лениво: компонент может монтироваться без Pinia (тесты).
+    let runId = null
+    try {
+      const pipeline = usePipelineStore()
+      if (pipeline.runStatus === 'STOPPED') runId = pipeline.runId
+    } catch {
+      runId = null
+    }
+    const res = await resumeOcrNumberJobs(runId)
+    Notify.create({
+      type: 'positive',
+      message: runId
+        ? `OCR прогона ${runId} возобновлена: ${res.resumed ?? 0} заданий`
+        : `OCR возобновлена: ${res.resumed ?? 0} заданий`,
+    })
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
   } finally {

@@ -65,6 +65,28 @@ def test_pause_pending_pipeline_jobs(monkeypatch):
     assert captured["params"][2] == "2026-10-24 00:14:05"
 
 
+def test_resume_jobs_filtered_by_pipeline_run(monkeypatch):
+    captured = {}
+    _fake_connection(monkeypatch, captured)
+
+    resumed = jobs_db.resume_jobs("OCR_NUMBER", pipeline_run_id=42)
+
+    assert resumed == 7
+    assert "paused_by_pipeline_run' = %s" in captured["sql"]
+    assert captured["params"] == ["OCR_NUMBER", "42"]
+
+
+def test_resume_jobs_only_unmarked_manual_pauses(monkeypatch):
+    captured = {}
+    _fake_connection(monkeypatch, captured)
+
+    resumed = jobs_db.resume_jobs("OCR_NUMBER", only_unmarked=True)
+
+    assert resumed == 7
+    assert "paused_by_pipeline_run' IS NULL" in captured["sql"]
+    assert captured["params"] == ["OCR_NUMBER"]
+
+
 def test_resume_returns_only_jobs_of_this_run(monkeypatch):
     captured = {}
     _fake_connection(monkeypatch, captured)

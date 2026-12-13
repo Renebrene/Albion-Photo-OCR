@@ -2,9 +2,10 @@
 Настройки устройства DINO-сортировки.
 
 DINO исторически считался только на CPU. Теперь устройство выбирается в
-«Техническом разделе»: ``cpu`` (по умолчанию), ``gpu`` или ``both`` — прогон
-делит пачки между CPU- и GPU-раннером. Без рабочей CUDA выбор ``gpu``/``both``
-не ломает сортировку: раннер проверяет доступность и откатывается на CPU.
+«Техническом разделе»: ``gpu`` (по умолчанию с 12.12.2026), ``cpu`` или ``both``
+— прогон делит пачки между CPU- и GPU-раннером. Без рабочей CUDA выбор
+``gpu``/``both`` не ломает сортировку: раннер проверяет доступность и
+откатывается на CPU (``effective_device``).
 
 Значение хранится в ``public.app_settings`` с env-умолчанием
 ``SCENE_DINO_DEVICE``. Чтение ленивое: без БД берётся env/умолчание.
@@ -19,7 +20,7 @@ from app import settings_store
 
 DINO_DEVICE_KEY = "dino_device"
 DINO_GPU_RATIO_KEY = "dino_gpu_ratio"
-DEFAULT_DEVICE = "cpu"
+DEFAULT_DEVICE = "gpu"
 DEFAULT_GPU_RATIO = 0.5
 VALID_DEVICES = ("cpu", "gpu", "both")
 

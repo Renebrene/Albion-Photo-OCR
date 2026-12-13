@@ -597,8 +597,11 @@ export function pauseOcrNumberJobs() {
   return postJson(`${BASE}/v1/jobs/ocr-number/pause`, {})
 }
 
-export function resumeOcrNumberJobs() {
-  return postJson(`${BASE}/v1/jobs/ocr-number/resume`, {})
+export function resumeOcrNumberJobs(runId = null) {
+  // С фильтром: runId задан — только задания паузы этого прогона; иначе
+  // только задания с ручной паузы из вкладки «Нумерация».
+  const query = runId ? `?run_id=${encodeURIComponent(runId)}` : ''
+  return postJson(`${BASE}/v1/jobs/ocr-number/resume${query}`, {})
 }
 
 /** Снять задания, зависшие в RUNNING дольше порога. */

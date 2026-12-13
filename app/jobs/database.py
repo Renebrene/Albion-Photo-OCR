@@ -1105,21 +1105,43 @@ def pause_jobs(job_type: str) -> int:
             return max(0, int(cur.rowcount))
 
 
-def resume_jobs(job_type: str) -> int:
-    """Вернуть приостановленные задания в очередь."""
+def resume_jobs(
+    job_type: str,
+    *,
+    pipeline_run_id: int | None = None,
+    only_unmarked: bool = False,
+) -> int:
+    """Вернуть приостановленные задания в очередь — с фильтром по паузе.
+
+    Без фильтров (по умолчанию) — все PAUSED задания типа (легаси-поведение,
+    нужно QWEN-кнопке). Фильтры взаимоисключающие по смыслу:
+    ``pipeline_run_id`` — только задания, поставленные на паузу остановкой
+    этого прогона (payload ``paused_by_pipeline_run``); ``only_unmarked`` —
+    только ручные паузы (без маркера прогона), чтобы кнопка OCR не поднимала
+    задания остановленного пайплайна скопом.
+    """
+
+    marker_clause = ""
+    params: list[Any] = [job_type]
+    if pipeline_run_id is not None:
+        marker_clause = "AND payload ->> 'paused_by_pipeline_run' = %s"
+        params.append(str(int(pipeline_run_id)))
+    elif only_unmarked:
+        marker_clause = "AND payload ->> 'paused_by_pipeline_run' IS NULL"
 
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 UPDATE public.job_queue
                 SET status = 'PENDING',
-                    progress = COALESCE(progress, '{}'::jsonb)
+                    progress = COALESCE(progress, '{{}}'::jsonb)
                         || jsonb_build_object('paused', FALSE)
                 WHERE job_type = %s
                   AND status = 'PAUSED'
+                  {marker_clause}
                 """,
-                (job_type,),
+                params,
             )
             return max(0, int(cur.rowcount))
 

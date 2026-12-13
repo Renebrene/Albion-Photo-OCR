@@ -2273,10 +2273,21 @@ def pause_ocr_number_jobs():
     "/v1/jobs/ocr-number/resume",
     dependencies=[Depends(require_scope("jobs:write"))],
 )
-def resume_ocr_number_jobs():
-    """Продолжить OCR-номера: приостановленные задания возвращаются в очередь."""
+def resume_ocr_number_jobs(run_id: int | None = Query(default=None, ge=1)):
+    """Продолжить OCR-номера — с фильтром по причине паузы.
 
-    return {"resumed": jobs_db.resume_jobs("OCR_NUMBER")}
+    Без ``run_id`` поднимаются только задания с ручной паузы (кнопка
+    «Пауза OCR»); задания, поставленные на паузу остановкой прогона,
+    кнопкой не трогаются — их возвращает возобновление самого прогона
+    или явный запрос с ``?run_id=<id прогона>``.
+    """
+
+    if run_id is not None:
+        resumed = jobs_db.resume_jobs("OCR_NUMBER", pipeline_run_id=run_id)
+        return {"resumed": resumed, "run_id": run_id}
+
+    resumed = jobs_db.resume_jobs("OCR_NUMBER", only_unmarked=True)
+    return {"resumed": resumed, "run_id": None}
 
 
 @jobs_router.post(
