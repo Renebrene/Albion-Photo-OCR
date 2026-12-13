@@ -458,7 +458,13 @@ class DinoRunner:
             return []
 
         paths = [self._input_path(item) for item in items]
+        embed_started = time.perf_counter()
         query_globals = self.embedder.embed_paths(paths)
+        # Embed считается частью времени фото и делится поровну: раньше
+        # time_sec батч-пути не включал embed вообще (только дескрипторы
+        # и ранжирование), из-за чего dino_time_sec между путями был
+        # несопоставим (0.025с против 0.20с при той же работе).
+        embed_per_item = (time.perf_counter() - embed_started) / len(items)
 
         results = []
 
@@ -476,7 +482,9 @@ class DinoRunner:
                 query_spatial,
                 item.photo_id,
             )
-            result["time_sec"] = time.perf_counter() - item_started
+            result["time_sec"] = (
+                time.perf_counter() - item_started + embed_per_item
+            )
 
             results.append(result)
 

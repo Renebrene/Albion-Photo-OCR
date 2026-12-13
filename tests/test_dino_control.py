@@ -47,7 +47,7 @@ def _install_batch(monkeypatch, items, workers):
     monkeypatch.setattr(
         runner,
         "DinoRunner",
-        lambda workers=1: SimpleNamespace(workers=workers),
+        lambda workers=1, device=None: SimpleNamespace(workers=workers),
     )
 
 
@@ -145,7 +145,7 @@ def test_batched_pause_timeout_stops_before_the_next_chunk(monkeypatch):
         ],
     )
     monkeypatch.setattr(runner, "resolve_batch", lambda _batch=None: 2)
-    monkeypatch.setattr(runner, "DinoRunner", lambda workers=1: fake)
+    monkeypatch.setattr(runner, "DinoRunner", lambda workers=1, device=None: fake)
     monkeypatch.setattr(
         runner,
         "abort_batch",
