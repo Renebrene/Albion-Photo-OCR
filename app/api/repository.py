@@ -2809,6 +2809,213 @@ def get_photo_address_override(photo_id: str) -> dict | None:
     }
 
 
+def _fingerprint_label_sql(ref: str) -> str:
+    """Адрес слепка одной строкой «№ N · Простой адрес» (или сам слепок)."""
+
+    return (
+        "COALESCE("
+        "  (SELECT max(d.number || ' · ' || coalesce(nullif(d.simple_address, ''), d.legal_address))"
+        f"   FROM public.address_fingerprints AS afx"
+        f"   JOIN public.address_directory AS d ON d.address_id = afx.address_id"
+        f"   WHERE afx.fingerprint_id = {ref} AND afx.active),"
+        f"  {ref})"
+    )
+
+
+def photo_trace(photo_id: str) -> dict | None:
+    """
+    Полная цепочка распознавания одного фото для вкладки «Арбитраж».
+
+    Одним запросом: само фото (путь оригинала), прочитанный номер таблички,
+    последний вердикт DINO, последний вердикт HYBRID и итоговый адрес так,
+    как его показывает грид: ручная/номерная правка (override) важнее
+    вердикта HYBRID (арбитраж пишет финальный слепок обратно в
+    ``hybrid_results.hybrid_final_id``), тот — важнее DINO.
+    """
+
+    label_dino = _fingerprint_label_sql("dr.dino_best_id")
+    label_hybrid_orig = _fingerprint_label_sql("hr.hybrid_original_id")
+    label_hybrid_final = _fingerprint_label_sql("hr.hybrid_final_id")
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT
+                    p.photo_id, p.filename, p.source_path, p.taken_at,
+                    p.size_bytes, p.width, p.height,
+                    pr.plate_number, pr.plate_suffix, pr.plate_status,
+                    pp.plate_number, pp.plate_confidence,
+                    dr.run_id, dr.batch_id, dr.status, dr.dino_best_id,
+                    {label_dino} AS dino_best_label,
+                    dr.dino_score, dr.dino_second_score, dr.dino_margin,
+                    dr.dino_confidence, dr.finished_at, dr.error_message,
+                    hr.hybrid_run_id, hr.status, hr.hybrid_original_id,
+                    {label_hybrid_orig} AS hybrid_original_label,
+                    hr.hybrid_final_id,
+                    {label_hybrid_final} AS hybrid_final_label,
+                    hr.hybrid_changed, hr.hybrid_old_score, hr.hybrid_score,
+                    hr.hybrid_margin, hr.hybrid_neighbors, hr.finished_at,
+                    hr.error_message,
+                    o.address_id, o.legal_address, o.simple_address,
+                    o.source, o.plate_number, o.updated_at
+                FROM public.photos AS p
+                LEFT JOIN LATERAL (
+                    SELECT r.plate_number, r.plate_suffix, r.plate_status
+                    FROM public.photo_regions AS r
+                    WHERE r.photo_id = p.photo_id AND r.kind = 'billboard'
+                      AND r.plate_number IS NOT NULL
+                    ORDER BY r.plate_finished_at DESC NULLS LAST, r.region_id DESC
+                    LIMIT 1
+                ) AS pr ON TRUE
+                LEFT JOIN public.photo_plate AS pp
+                       ON pp.photo_id = p.photo_id
+                LEFT JOIN LATERAL (
+                    SELECT r.*
+                    FROM public.dino_runs AS r
+                    WHERE r.photo_id = p.photo_id
+                    ORDER BY (r.status = 'DONE') DESC,
+                             r.finished_at DESC NULLS LAST, r.run_id DESC
+                    LIMIT 1
+                ) AS dr ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT h.*
+                    FROM public.hybrid_results AS h
+                    WHERE h.photo_id = p.photo_id AND h.status = 'DONE'
+                    ORDER BY h.finished_at DESC NULLS LAST,
+                             h.hybrid_run_id DESC
+                    LIMIT 1
+                ) AS hr ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT o.address_id, d.legal_address, d.simple_address,
+                           o.source, o.plate_number, o.updated_at
+                    FROM public.photo_address_overrides AS o
+                    JOIN public.address_directory AS d
+                      ON d.address_id = o.address_id AND d.active
+                    WHERE o.photo_id = p.photo_id
+                    LIMIT 1
+                ) AS o ON TRUE
+                WHERE p.photo_id = %s
+                """,
+                (photo_id,),
+            )
+            row = cur.fetchone()
+
+    if row is None:
+        return None
+
+    (
+        pid, filename, source_path, taken_at, size_bytes, width, height,
+        region_plate, region_suffix, plate_status,
+        plate_table_number, plate_confidence,
+        dino_run_id, dino_batch_id, dino_status, dino_best_id, dino_best_label,
+        dino_score, dino_second_score, dino_margin, dino_confidence,
+        dino_finished_at, dino_error,
+        hybrid_run_id, hybrid_status, hybrid_original_id, hybrid_original_label,
+        hybrid_final_id, hybrid_final_label, hybrid_changed, hybrid_old_score,
+        hybrid_score, hybrid_margin, hybrid_neighbors, hybrid_finished_at,
+        hybrid_error,
+        override_address_id, override_legal, override_simple, override_source,
+        override_plate, override_updated_at,
+    ) = row
+
+    plate_number = region_plate or plate_table_number
+
+    dino = None
+    if dino_run_id is not None:
+        dino = {
+            "run_id": int(dino_run_id),
+            "batch_id": int(dino_batch_id) if dino_batch_id is not None else None,
+            "status": dino_status,
+            "best_id": dino_best_id,
+            "best_label": dino_best_label,
+            "score": dino_score,
+            "second_score": dino_second_score,
+            "margin": dino_margin,
+            "confidence": dino_confidence,
+            "finished_at": dino_finished_at,
+            "error": dino_error,
+        }
+
+    hybrid = None
+    if hybrid_run_id is not None:
+        hybrid = {
+            "run_id": int(hybrid_run_id),
+            "status": hybrid_status,
+            "original_id": hybrid_original_id,
+            "original_label": hybrid_original_label,
+            "final_id": hybrid_final_id,
+            "final_label": hybrid_final_label,
+            "changed_flag": bool(hybrid_changed),
+            "differs_from_dino": bool(
+                hybrid_original_id
+                and hybrid_final_id
+                and hybrid_final_id != hybrid_original_id
+            ),
+            "old_score": hybrid_old_score,
+            "score": hybrid_score,
+            "margin": hybrid_margin,
+            "neighbors": hybrid_neighbors,
+            "finished_at": hybrid_finished_at,
+            "error": hybrid_error,
+        }
+
+    override = None
+    if override_address_id is not None:
+        override = {
+            "address_id": int(override_address_id),
+            "legal_address": override_legal,
+            "simple_address": override_simple,
+            "source": override_source,
+            "plate_number": override_plate,
+            "updated_at": override_updated_at,
+        }
+
+    if override is not None:
+        final = {
+            "label": override_simple or override_legal,
+            "source": override_source or "override",
+            "fingerprint_id": None,
+        }
+    elif hybrid is not None and hybrid["final_id"]:
+        final = {
+            "label": hybrid["final_label"],
+            "source": "hybrid",
+            "fingerprint_id": hybrid["final_id"],
+        }
+    elif dino is not None and dino["best_id"]:
+        final = {
+            "label": dino["best_label"],
+            "source": "dino",
+            "fingerprint_id": dino["best_id"],
+        }
+    else:
+        final = {"label": None, "source": None, "fingerprint_id": None}
+
+    return {
+        "photo": {
+            "photo_id": pid,
+            "filename": filename,
+            "source_path": source_path,
+            "taken_at": taken_at,
+            "size_bytes": size_bytes,
+            "width": width,
+            "height": height,
+        },
+        "plate": {
+            "number": plate_number,
+            "suffix": region_suffix,
+            "status": plate_status,
+            "confidence": plate_confidence,
+        }
+        if plate_number is not None
+        else None,
+        "dino": dino,
+        "hybrid": hybrid,
+        "arbitration": {"override": override, "final": final},
+    }
+
+
 def set_photo_address_override(photo_id: str, address_id: int) -> dict | None:
     """Create or replace the manual address of one photo."""
 

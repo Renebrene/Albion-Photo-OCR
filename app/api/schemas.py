@@ -571,10 +571,11 @@ class HybridSettingsUpdate(BaseModel):
 
 
 class DinoSettingsUpdate(BaseModel):
-    """Устройство DINO-сортировки: CPU, GPU или оба."""
+    """Устройство DINO-сортировки: CPU, GPU или оба; потоков — 1..число ядер."""
 
     device: str | None = Field(default=None, pattern="^(cpu|gpu|both)$")
     gpu_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    workers: int | None = Field(default=None, ge=1, le=64)
 
 
 class OcrNumberSettingsUpdate(BaseModel):

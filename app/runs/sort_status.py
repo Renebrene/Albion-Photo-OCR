@@ -255,6 +255,123 @@ def _active_batch() -> dict | None:
     return _batch_stats(row[0]) if row is not None else None
 
 
+def _latest_dino_stats() -> dict | None:
+    """
+    Последний DINO-батч: когда запущен и кем (вручную/по расписанию/
+    вне очереди/пайплайн), сколько обработано из общего числа, ошибки.
+    """
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT b.batch_id, b.run_type, b.status,
+                           b.total_count, b.completed_count, b.failed_count,
+                           b.created_at, b.started_at, b.finished_at,
+                           (
+                             SELECT h.mode FROM public.run_history AS h
+                             WHERE h.kind = 'sort'
+                               AND h.source_id = b.batch_id::text
+                             ORDER BY h.started_at DESC NULLS LAST, h.run_id DESC
+                             LIMIT 1
+                           ) AS mode,
+                           EXISTS (
+                             SELECT 1 FROM public.pipeline_run_stages AS s
+                             WHERE s.stage = 'DINO'
+                               AND s.ref ->> 'batch_id' = b.batch_id::text
+                           ) AS is_pipeline
+                    FROM public.dino_batches AS b
+                    ORDER BY b.created_at DESC NULLS LAST, b.batch_id DESC
+                    LIMIT 1
+                    """
+                )
+                row = cur.fetchone()
+    except Exception:  # noqa: BLE001 - статус сортировки не должен падать без БД
+        return None
+
+    if row is None:
+        return None
+
+    mode = row[9] or ("pipeline" if row[10] else None)
+
+    return {
+        "batch_id": int(row[0]),
+        "run_type": row[1],
+        "status": row[2],
+        "total": int(row[3] or 0),
+        "done": int(row[4] or 0),
+        "failed": int(row[5] or 0),
+        "mode": mode,
+        "created_at": row[6],
+        "started_at": row[7],
+        "finished_at": row[8],
+    }
+
+
+def _latest_hybrid_stats() -> dict | None:
+    """
+    Последний HYBRID-прогон и его разногласия с DINO.
+
+    Разногласие считается по слепкам (``hybrid_final_id`` ≠
+    ``hybrid_original_id`` при обоих заданных), а не по флагу
+    ``hybrid_changed``: у старых строк флаг означает ещё и «было применено
+    кастомное правило», поэтому по нему доля расхождений завышена.
+    """
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT h.hybrid_run_id, h.dino_batch_id, h.status,
+                           h.total_count, h.completed_count, h.failed_count,
+                           h.created_at, h.started_at, h.finished_at,
+                           count(r.photo_id) AS done_rows,
+                           count(*) FILTER (
+                               WHERE r.hybrid_original_id IS NOT NULL
+                                 AND r.hybrid_final_id IS NOT NULL
+                                 AND r.hybrid_final_id <> r.hybrid_original_id
+                           ) AS disagreements,
+                           count(*) FILTER (
+                               WHERE r.hybrid_final_id IS NULL
+                           ) AS no_verdict
+                    FROM public.hybrid_runs AS h
+                    LEFT JOIN public.hybrid_results AS r
+                           ON r.hybrid_run_id = h.hybrid_run_id
+                          AND r.status = 'DONE'
+                    GROUP BY h.hybrid_run_id
+                    ORDER BY h.created_at DESC NULLS LAST, h.hybrid_run_id DESC
+                    LIMIT 1
+                    """
+                )
+                row = cur.fetchone()
+    except Exception:  # noqa: BLE001 - статус сортировки не должен падать без БД
+        return None
+
+    if row is None:
+        return None
+
+    done_rows = int(row[9] or 0)
+    disagreements = int(row[10] or 0)
+
+    return {
+        "hybrid_run_id": int(row[0]),
+        "dino_batch_id": int(row[1]) if row[1] is not None else None,
+        "status": row[2],
+        "total": int(row[3] or 0),
+        "done": int(row[4] or 0),
+        "failed": int(row[5] or 0),
+        "created_at": row[6],
+        "started_at": row[7],
+        "finished_at": row[8],
+        "done_rows": done_rows,
+        "disagreements": disagreements,
+        "disagreement_pct": round(disagreements * 100 / done_rows, 2) if done_rows else 0.0,
+        "no_verdict": int(row[11] or 0),
+    }
+
+
 def status() -> dict:
     manual = _latest_run(kind="sort", mode="manual")
     schedule = _latest_run(kind="scheduler")
@@ -278,6 +395,8 @@ def status() -> dict:
 
     return {
         "last": last,
+        "dino": _latest_dino_stats(),
+        "hybrid": _latest_hybrid_stats(),
         "modes": {
             "manual": manual,
             "schedule": schedule,

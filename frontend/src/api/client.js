@@ -509,6 +509,11 @@ export function fetchPhotoDetails(photoId) {
   return getJson(`${BASE}/v1/photos/${photoId}/details`)
 }
 
+// Цепочка распознавания фото: табличка, DINO, HYBRID, итоговый арбитраж.
+export function fetchPhotoTrace(photoId) {
+  return getJson(`${BASE}/v1/photos/${encodeURIComponent(photoId)}/trace`)
+}
+
 // Ручная правка описания в карточке фото (scope photos:write).
 export function savePhotoQwenText(photoId, payload) {
   return putJson(`${BASE}/v1/photos/${photoId}/qwen-text`, payload)

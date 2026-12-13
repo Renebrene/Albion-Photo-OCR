@@ -86,8 +86,8 @@ const canEditClients = computed(() =>
     >
       <span class="tab-sep" />
       <q-tab name="ingest" icon="folder_open" label="Инспектор" />
-      <q-tab name="processing" icon="play_circle" label="Сортировка" />
       <q-tab name="ocr_number" icon="qr_code" label="Нумерация" />
+      <q-tab name="processing" icon="play_circle" label="Сортировка" />
       <q-tab name="arbitration" icon="gavel" label="Арбитраж" />
       <q-tab name="recognition_quality" icon="query_stats" label="Качество" />
       <q-tab name="qwen" icon="auto_awesome" label="Описание" />

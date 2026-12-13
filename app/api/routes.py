@@ -1055,6 +1055,19 @@ def get_photo_details(photo_id: str):
     }
 
 
+@read_router.get("/v1/photos/{photo_id}/trace", response_model=None)
+def get_photo_trace(photo_id: str):
+    """Цепочка распознавания фото: табличка → DINO → HYBRID → арбитраж."""
+
+    photo_id = _validate_photo_id(photo_id)
+    trace = repository.photo_trace(photo_id)
+
+    if trace is None:
+        raise HTTPException(status_code=404, detail="photo not found")
+
+    return trace
+
+
 @jobs_router.put(
     "/v1/photos/{photo_id}/qwen-text",
     response_model=None,
@@ -1560,6 +1573,132 @@ def enqueue_dino_batch(request: DinoBatchRequest):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _archive_sort_state_before_reset() -> dict:
+    """
+    Сохранить текущее DONE-состояние DINO/HYBRID в архивные таблицы.
+
+    Сброс сортировки помечает рабочие строки SUPERSEDED — история остаётся
+    в рабочих таблицах, но понятного снимка «как было до пересчёта» нет.
+    Архив (schema/049) даёт такой снимок: DONE-прогоны с кандидатами,
+    DONE-вердикты гибрида и метаданные батчей/прогонов. Повторный сброс
+    уже заархивированное не дублирует (дедуп по натуральным ключам).
+    """
+
+    from app.ingest.database import get_connection
+
+    statements = (
+        (
+            "dino_batches",
+            """
+            INSERT INTO public.dino_batches_archive (
+                batch_id, run_type, status, total_count, completed_count,
+                failed_count, created_at, started_at, finished_at
+            )
+            SELECT batch_id, run_type, status, total_count, completed_count,
+                   failed_count, created_at, started_at, finished_at
+            FROM public.dino_batches AS b
+            WHERE NOT EXISTS (
+                SELECT 1 FROM public.dino_batches_archive AS a
+                WHERE a.batch_id = b.batch_id
+            )
+            """,
+        ),
+        (
+            "dino_runs",
+            """
+            INSERT INTO public.dino_runs_archive (
+                run_id, photo_id, run_type, status, dino_best_id, dino_score,
+                dino_second_score, dino_margin, dino_confidence, dino_status,
+                started_at, finished_at, dino_time_sec, error_message,
+                created_at, batch_id
+            )
+            SELECT run_id, photo_id, run_type, status, dino_best_id, dino_score,
+                   dino_second_score, dino_margin, dino_confidence, dino_status,
+                   started_at, finished_at, dino_time_sec, error_message,
+                   created_at, batch_id
+            FROM public.dino_runs AS r
+            WHERE r.status = 'DONE'
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.dino_runs_archive AS a
+                  WHERE a.run_id = r.run_id
+              )
+            """,
+        ),
+        (
+            "dino_candidates",
+            """
+            INSERT INTO public.dino_candidates_archive (
+                run_id, rank, fingerprint_id, score, global_score,
+                environment_score, color_score, spatial_score, best_image,
+                best_image_score
+            )
+            SELECT run_id, rank, fingerprint_id, score, global_score,
+                   environment_score, color_score, spatial_score, best_image,
+                   best_image_score
+            FROM public.dino_candidates AS c
+            WHERE c.run_id IN (
+                      SELECT run_id FROM public.dino_runs WHERE status = 'DONE'
+                  )
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.dino_candidates_archive AS a
+                  WHERE a.run_id = c.run_id AND a.rank = c.rank
+                    AND a.fingerprint_id IS NOT DISTINCT FROM c.fingerprint_id
+              )
+            """,
+        ),
+        (
+            "hybrid_runs",
+            """
+            INSERT INTO public.hybrid_runs_archive (
+                hybrid_run_id, dino_batch_id, status, total_count,
+                completed_count, failed_count, created_at, started_at,
+                finished_at
+            )
+            SELECT hybrid_run_id, dino_batch_id, status, total_count,
+                   completed_count, failed_count, created_at, started_at,
+                   finished_at
+            FROM public.hybrid_runs AS h
+            WHERE NOT EXISTS (
+                SELECT 1 FROM public.hybrid_runs_archive AS a
+                WHERE a.hybrid_run_id = h.hybrid_run_id
+            )
+            """,
+        ),
+        (
+            "hybrid_results",
+            """
+            INSERT INTO public.hybrid_results_archive (
+                hybrid_run_id, photo_id, dino_run_id, hybrid_original_id,
+                hybrid_final_id, hybrid_changed, hybrid_old_score,
+                hybrid_score, hybrid_margin, hybrid_neighbors, status,
+                error_message, hybrid_time_sec, created_at, finished_at
+            )
+            SELECT hybrid_run_id, photo_id, dino_run_id, hybrid_original_id,
+                   hybrid_final_id, hybrid_changed, hybrid_old_score,
+                   hybrid_score, hybrid_margin, hybrid_neighbors, status,
+                   error_message, hybrid_time_sec, created_at, finished_at
+            FROM public.hybrid_results AS r
+            WHERE r.status = 'DONE'
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.hybrid_results_archive AS a
+                  WHERE a.hybrid_run_id = r.hybrid_run_id
+                    AND a.photo_id = r.photo_id
+              )
+            """,
+        ),
+    )
+
+    archived: dict[str, int] = {}
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            for name, sql in statements:
+                cur.execute(sql)
+                archived[name] = max(0, int(cur.rowcount or 0))
+
+    return archived
+
+
 @jobs_router.post(
     "/v1/sort/reset",
     status_code=202,
@@ -1592,6 +1731,10 @@ def reset_sorting():
             if not photo_ids:
                 raise HTTPException(status_code=422, detail="no photos to sort")
 
+            # Сначала снимок текущего состояния в архив, потом обнуление:
+            # откатить пересмотр можно сверкой с *_archive.
+            result_archived = _archive_sort_state_before_reset()
+
             result = _enqueue_dino_batch_impl(
                 DinoBatchRequest(
                     run_type="FORCE_RERUN",
@@ -1613,6 +1756,7 @@ def reset_sorting():
             from app.runs import sort_resume
 
             sort_resume.clear()
+            result["archived"] = result_archived
             return result
     except coordination.OperationBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -3901,6 +4045,8 @@ def update_dino_settings(request: DinoSettingsUpdate):
             dino_config.set_device(request.device)
         if request.gpu_ratio is not None:
             dino_config.set_gpu_ratio(request.gpu_ratio)
+        if request.workers is not None:
+            dino_config.set_workers(request.workers)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

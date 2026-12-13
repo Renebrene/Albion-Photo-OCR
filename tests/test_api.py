@@ -445,6 +445,10 @@ def test_sort_reset_creates_force_rerun_for_all_photos(monkeypatch):
         }
 
     monkeypatch.setattr(api_routes, "_enqueue_dino_batch_impl", fake_impl)
+    archived = {"dino_runs": 11, "hybrid_results": 13}
+    monkeypatch.setattr(
+        api_routes, "_archive_sort_state_before_reset", lambda: archived
+    )
     monkeypatch.setattr(
         api_routes.hybrid_db, "supersede_done_results", lambda: 7
     )
@@ -469,6 +473,8 @@ def test_sort_reset_creates_force_rerun_for_all_photos(monkeypatch):
     }
     assert response.json()["superseded_hybrid_results"] == 7
     assert response.json()["superseded_dino_runs"] == 9
+    # Текущее состояние сначала уходит в архив, потом обнуляется.
+    assert response.json()["archived"] == archived
 
 
 def test_fingerprint_picker_capability_requires_a_display(monkeypatch):

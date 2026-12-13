@@ -20,9 +20,25 @@ from app import settings_store
 
 DINO_DEVICE_KEY = "dino_device"
 DINO_GPU_RATIO_KEY = "dino_gpu_ratio"
+DINO_WORKERS_KEY = "dino_workers"
 DEFAULT_DEVICE = "gpu"
 DEFAULT_GPU_RATIO = 0.5
 VALID_DEVICES = ("cpu", "gpu", "both")
+
+
+def cpu_count() -> int:
+    """Логические ядра, доступные процессу (affinity), минимум 1."""
+
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def default_workers() -> int:
+    """По умолчанию — половина ядер: баланс GPU-потоков и системных задач."""
+
+    return max(1, cpu_count() // 2)
 
 
 def cuda_available() -> bool:
@@ -111,6 +127,60 @@ def set_gpu_ratio(value: object) -> float:
     return ratio
 
 
+def _raw_workers() -> object:
+    try:
+        value = settings_store.get(DINO_WORKERS_KEY)
+    except Exception:  # noqa: BLE001 - без БД остаётся env
+        value = None
+
+    if value is None:
+        value = os.getenv("SCENE_DINO_WORKERS")
+
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+
+    return value
+
+
+def resolve_workers_setting() -> int:
+    """
+    Число потоков DINO: настройка вкладки → env → половина ядер.
+
+    0 в env означает «автоматически» (половина ядер), как и раньше.
+    """
+
+    value = _raw_workers()
+
+    if value is None:
+        return default_workers()
+
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default_workers()
+
+    if parsed <= 0:
+        return default_workers()
+
+    return max(1, min(parsed, cpu_count()))
+
+
+def set_workers(value: object) -> int:
+    """Сохранить число потоков DINO; вне 1..число ядер — ошибка 422."""
+
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("workers must be an integer") from exc
+
+    if parsed < 1 or parsed > cpu_count():
+        raise ValueError(f"workers must be between 1 and {cpu_count()}")
+
+    settings_store.set_value(DINO_WORKERS_KEY, parsed)
+
+    return parsed
+
+
 def set_device(device: object) -> str:
     """Сохранить устройство DINO; неизвестное значение — ошибка 422."""
 
@@ -134,5 +204,8 @@ def public_settings() -> dict:
         "default_device": DEFAULT_DEVICE,
         "gpu_ratio": resolve_gpu_ratio(),
         "default_gpu_ratio": DEFAULT_GPU_RATIO,
+        "workers": resolve_workers_setting(),
+        "default_workers": default_workers(),
+        "max_workers": cpu_count(),
         "cuda_available": cuda_available(),
     }

@@ -39,6 +39,7 @@ vi.mock('../src/api/client', () => ({
     run_after_sort: false,
     scan_only_new: true,
   })),
+  fetchJobs: vi.fn(async () => ({ items: [] })),
   pauseOcrNumberJobs: vi.fn(),
   resumeOcrNumberJobs: vi.fn(),
   runOcrNumber: vi.fn(),
@@ -96,8 +97,67 @@ describe('Нумерация: все не видеоэкраны', () => {
   })
 })
 
+describe('Нумерация: компоновка страницы', () => {
+  it('переключатель этапа первым, единая кнопка старт/пауза, без спорных и пула', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+
+    const wrapper = mount(OcrNumberStage, {
+      attachTo: document.body,
+      global: { plugins: [Quasar, pinia] },
+    })
+    await flushPromises()
+
+    const text = wrapper.text()
+
+    // Сначала «Включить этап», дальше — всё остальное в неактивном fieldset при выключении.
+    expect(text.indexOf('Включить этап')).toBeLessThan(text.indexOf('Старт нумерации'))
+    expect(wrapper.find('fieldset').exists()).toBe(true)
+
+    // Одна кнопка вместо отдельных «Пауза OCR» / «Продолжить OCR».
+    expect(text).toContain('Старт нумерации')
+    expect(text).toContain('Только новые фото')
+    expect(text).not.toContain('Пауза OCR')
+    expect(text).not.toContain('Продолжить OCR')
+
+    // Спорные случаи и пул адресов убраны: объёмом управляет режим пайплайна.
+    expect(text).not.toContain('Только спорные случаи')
+    expect(text).not.toContain('Пул адресов для OCR')
+
+    // «Только по нумерации» на месте, внизу — описание и технологии.
+    expect(text).toContain('Только по нумерации: назначить адрес напрямую')
+    expect(text).toContain('Что такое нумерация и технологии')
+
+    wrapper.unmount()
+  })
+
+  it('выключенный этап делает страницу неактивной (fieldset disabled)', async () => {
+    const { fetchOcrNumberSettings } = await import('../src/api/client')
+    fetchOcrNumberSettings.mockResolvedValueOnce({ enabled: false })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+
+    const wrapper = mount(OcrNumberStage, {
+      attachTo: document.body,
+      global: { plugins: [Quasar, pinia] },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('fieldset').attributes('disabled')).toBeDefined()
+
+    wrapper.unmount()
+  })
+})
+
 describe('Нумерация: резюм OCR с фильтром', () => {
   async function mountWithPipeline(runStatus, runId) {
+    const { fetchJobs } = await import('../src/api/client')
+    // Единая кнопка в паузе: опрос заданий показывает PAUSED.
+    fetchJobs.mockResolvedValue({
+      items: [{ job_type: 'OCR_NUMBER', status: 'PAUSED' }],
+    })
+
     const pinia = createPinia()
     setActivePinia(pinia)
 
@@ -121,7 +181,7 @@ describe('Нумерация: резюм OCR с фильтром', () => {
     const wrapper = await mountWithPipeline('STOPPED', 42)
     const button = wrapper
       .findAll('button')
-      .find((item) => item.text().includes('Продолжить OCR'))
+      .find((item) => item.text().includes('Продолжить нумерацию'))
 
     await button.trigger('click')
     await flushPromises()
@@ -138,7 +198,7 @@ describe('Нумерация: резюм OCR с фильтром', () => {
     const wrapper = await mountWithPipeline('DONE', 42)
     const button = wrapper
       .findAll('button')
-      .find((item) => item.text().includes('Продолжить OCR'))
+      .find((item) => item.text().includes('Продолжить нумерацию'))
 
     await button.trigger('click')
     await flushPromises()

@@ -37,7 +37,9 @@ DINO_THRESHOLD = 0.65
 
 
 def default_workers() -> int:
-    return max(1, (os.cpu_count() or 1) // 2)
+    from app.dino import config as dino_config
+
+    return dino_config.default_workers()
 
 
 def resolve_batch(batch: int | None = None) -> int:
@@ -56,12 +58,15 @@ def resolve_workers(workers: int | None = None) -> int:
     """
     Resolve the DINO worker count.
 
-    Explicit value wins; otherwise SCENE_DINO_WORKERS is used (0 = automatic
-    half-CPU, matching the documented default).
+    Explicit value wins; otherwise the «Сортировка» tab setting
+    (``dino_workers`` in app_settings, then SCENE_DINO_WORKERS, then half
+    the cores). Explicit 0 also means automatic half-CPU.
     """
 
     if workers is None:
-        workers = settings.dino_workers
+        from app.dino import config as dino_config
+
+        return dino_config.resolve_workers_setting()
 
     if workers == 0:
         workers = default_workers()

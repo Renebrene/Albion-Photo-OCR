@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { Notify, Quasar } from 'quasar'
+import { Notify, QSelect, Quasar } from 'quasar'
 
 import Processing from '../src/pages/Processing.vue'
 
@@ -45,6 +45,74 @@ describe('сортировка: активный процесс', () => {
 
     expect(button.attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('стадия DINO')
+    wrapper.unmount()
+  })
+})
+
+describe('сортировка: сброс, устройство и статистика', () => {
+  it('одна кнопка сброса, GPU с выбором ядер, блоки DINO/HYBRID', async () => {
+    global.fetch = vi.fn(async (url) => {
+      const path = String(url)
+      if (path.includes('/v1/runs/activity')) return json({ active: null })
+      if (path.includes('/v1/dino/settings')) {
+        return json({
+          device: 'gpu', effective_device: 'gpu', workers: 6,
+          default_workers: 6, max_workers: 12, cuda_available: true,
+        })
+      }
+      if (path.includes('/v1/sort/status')) {
+        return json({
+          last: null, current: null, active: null, resume: null, modes: {},
+          dino: {
+            batch_id: 27, status: 'DONE', total: 100, done: 97, failed: 3,
+            mode: 'manual', started_at: '2026-12-13T10:01:00',
+          },
+          hybrid: {
+            hybrid_run_id: 46, status: 'DONE', total: 100, done: 99, failed: 1,
+            disagreements: 9, disagreement_pct: 9.09, no_verdict: 2,
+            started_at: '2026-12-13T11:00:00',
+          },
+        })
+      }
+      if (path.includes('/v1/hybrid/settings')) {
+        return json({ low_score: 0.8, min_margin: 0.015 })
+      }
+      return json({ items: [], next_cursor: null })
+    })
+
+    const wrapper = mount(Processing, {
+      attachTo: document.body,
+      global: { plugins: [Quasar] },
+    })
+    await flushPromises()
+
+    const text = wrapper.text()
+
+    // Осталась одна кнопка сброса/пересчёта; полного пересчёта базы здесь нет.
+    expect(text).toContain('Сбросить сортировку и пересчитать')
+    expect(text).not.toContain('Полный пересчёт всей базы')
+
+    // Устройство: GPU-процесс + выбор активных ядер, выбора «CPU + GPU» нет.
+    const selectLabels = wrapper
+      .findAllComponents(QSelect)
+      .map((item) => String(item.props('label') || ''))
+    expect(selectLabels).toContain('Активных ядер (потоков DINO)')
+    expect(selectLabels).not.toContain('Считать на')
+    const workerSelect = wrapper
+      .findAllComponents(QSelect)
+      .find((item) => String(item.props('label') || '').includes('Активных ядер'))
+    expect(workerSelect.props('options').map((o) => o.value)).not.toContain('both')
+
+    // Статистика DINO и HYBRID последнего прогона.
+    expect(text).toContain('batch 27')
+    expect(text).toContain('вручную')
+    expect(text).toContain('97')
+    expect(text).toContain('Разногласий с DINO')
+    expect(text).toContain('9.09%')
+    expect(text).toContain('Запустить гибрид по последнему DINO')
+    expect(text).toContain('Параметры DINO и их смысл')
+    expect(text).toContain('Как работает Гибрид')
+
     wrapper.unmount()
   })
 })

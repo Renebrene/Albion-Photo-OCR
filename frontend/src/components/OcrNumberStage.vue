@@ -8,6 +8,7 @@ import { Notify } from 'quasar'
 
 import {
   fetchAddressPickerRows,
+  fetchJobs,
   fetchOcrNumberModels,
   fetchOcrNumberSettings,
   pauseOcrNumberJobs,
@@ -17,6 +18,7 @@ import {
   stopOcrNumberJobs,
 } from '../api/client'
 import { usePipelineStore } from '../stores/pipeline'
+import { usePoller } from '../composables/usePoller'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -51,7 +53,6 @@ const providers = ref(['ollama', 'openai'])
 
 // Выбранные группы верхней панели справочника; отдельный список адресов —
 // поверх групп. Группа добавляет все свои адреса одним кликом.
-const poolGroups = ref([])
 const numberingGroups = ref([])
 
 const runResult = ref(null)
@@ -68,9 +69,16 @@ async function load() {
     settings.value = {
       ...settings.value,
       ...remote,
-      modes: ['off', 'all', 'disputed', 'addresses'],
+      // Спорные случаи и пул адресов больше не выбираются здесь: объёмом OCR
+      // в прогоне управляет режим пайплайна (B — все новые, C — спорные).
+      // Ручной запуск читает все billboard-фото окна.
+      modes: ['off', 'all'],
       backends: ['qwen', 'paddle', 'both'],
       devices: ['cpu', 'gpu', 'both'],
+    }
+
+    if (!['off', 'all'].includes(settings.value.mode)) {
+      settings.value.mode = 'all'
     }
 
     addressGroups.value = picker.groups || []
@@ -78,8 +86,6 @@ async function load() {
 
     loadModels(settings.value.provider)
 
-    // Восстанавливаем группы по сохранённому пулу адресов.
-    poolGroups.value = groupsForAddresses(settings.value.address_ids)
     numberingGroups.value = groupsForAddresses(
       settings.value.numbering_only_address_ids,
     )
@@ -111,7 +117,6 @@ function addressOptions(groups) {
   }))
 }
 
-const poolAddressOptions = computed(() => addressOptions(poolGroups.value))
 const numberingAddressOptions = computed(() => addressOptions(numberingGroups.value))
 
 // Доля GPU в режиме «CPU + GPU»: хранится 0..1, в интерфейсе проценты.
@@ -120,23 +125,6 @@ const gpuPercent = computed({
   set: (value) => {
     const percent = Math.max(0, Math.min(100, Number(value) || 0))
     settings.value.gpu_ratio = percent / 100
-  },
-})
-
-// Выключатели разделов — это те же режимы, а не второй независимый состояние:
-// включил «Только спорные» — режим стал disputed, включил пул — addresses.
-// Поэтому выключатели не могут противоречить селекту «Режим».
-const disputedMode = computed({
-  get: () => settings.value.mode === 'disputed',
-  set: (value) => {
-    settings.value.mode = value ? 'disputed' : 'all'
-  },
-})
-
-const addressesMode = computed({
-  get: () => settings.value.mode === 'addresses',
-  set: (value) => {
-    settings.value.mode = value ? 'addresses' : 'all'
   },
 })
 
@@ -189,10 +177,6 @@ function syncGroups(listKey, groups, previous) {
 
   settings.value[listKey] = Array.from(result)
 }
-
-watch(poolGroups, (groups, previous) => {
-  syncGroups('address_ids', groups, previous)
-})
 
 watch(numberingGroups, (groups, previous) => {
   syncGroups('numbering_only_address_ids', groups, previous)
@@ -269,6 +253,7 @@ async function stopOcrNow() {
     Notify.create({ type: 'negative', message: err.message })
   } finally {
     ocrJobBusy.value.stop = false
+    void loadOcrJobs()
   }
 }
 
@@ -311,11 +296,70 @@ async function resumeOcrNow() {
   }
 }
 
+// --- Состояние заданий OCR для единой кнопки старт/пауза ------------------
+const ocrJobs = ref([])
+
+const ocrActivity = computed(() => {
+  const jobs = ocrJobs.value || []
+  const active = jobs.filter((job) => ['PENDING', 'RUNNING'].includes(job.status))
+  const paused = jobs.filter((job) => job.status === 'PAUSED')
+
+  if (active.length) {
+    return { state: 'running', label: `идёт (${active.length} заданий)` }
+  }
+
+  if (paused.length) {
+    return { state: 'paused', label: `пауза (${paused.length} заданий)` }
+  }
+
+  return { state: 'idle', label: 'нет активных заданий' }
+})
+
+const ocrToggleLabel = computed(() => {
+  if (ocrActivity.value.state === 'running') return 'Пауза нумерации'
+  if (ocrActivity.value.state === 'paused') return 'Продолжить нумерацию'
+  return 'Старт нумерации'
+})
+
+const ocrToggleIcon = computed(() =>
+  ocrActivity.value.state === 'running' ? 'pause' : 'play_arrow',
+)
+
+const ocrActivityColor = computed(() => {
+  if (ocrActivity.value.state === 'running') return 'primary'
+  if (ocrActivity.value.state === 'paused') return 'orange-9'
+  return 'grey-7'
+})
+
+async function loadOcrJobs() {
+  try {
+    // fetchJobs может отсутствовать в моках тестов — индикация необязательна.
+    if (typeof fetchJobs !== 'function') return
+    const data = await fetchJobs()
+    ocrJobs.value = (data.items || []).filter(
+      (job) => job.job_type === 'OCR_NUMBER',
+    )
+  } catch {
+    // Опрос состояния не должен мешать настройкам.
+  }
+}
+
+const ocrPoller = usePoller(loadOcrJobs, { intervalMs: 3000, immediate: true })
+
+async function toggleOcrNow() {
+  if (ocrActivity.value.state === 'running') {
+    await pauseOcrNow()
+  } else if (ocrActivity.value.state === 'paused') {
+    await resumeOcrNow()
+  } else {
+    await runNow()
+  }
+  await loadOcrJobs()
+}
+
 const modeOptions = computed(() => [
   { label: 'Выключен', value: 'off' },
   { label: 'Все billboard-фото', value: 'all' },
-  { label: 'Только спорные кадры', value: 'disputed' },
-  { label: 'По пулу адресов', value: 'addresses' },
 ])
 
 const providerOptions = computed(() => [
@@ -384,21 +428,18 @@ const groupOptions = computed(() =>
   })),
 )
 
-onMounted(load)
+onMounted(() => {
+  load()
+  ocrPoller.start()
+})
 </script>
 
 <template>
   <q-card flat bordered>
     <q-card-section>
       <div class="text-subtitle2 q-mb-xs">Нумерация</div>
-      <div class="text-caption text-grey-8 q-mb-md">
-        Этап читает номер таблички «Разр. № …» под рекламным щитом и сохраняет
-        его в регионы. Не обязателен: без включения пайплайн работает как
-        раньше, Гибрид — без номера. Номер сопоставляется с колонкой «Номер»
-        справочника адресов; для выбранных адресов можно присвоить адрес
-        напрямую, минуя Дино и Гибрид.
-      </div>
 
+      <!-- Сначала — включение этапа: выключен — вся страница ниже неактивна. -->
       <div class="row items-center q-gutter-md q-mb-md">
         <q-toggle
           :model-value="settings.enabled"
@@ -414,6 +455,51 @@ onMounted(load)
           @click="save"
         />
       </div>
+
+      <div class="text-caption text-grey-8 q-mb-md">
+        Этап читает номер таблички «Разр. № …» под рекламным щитом и сохраняет
+        его в регионы. Не обязателен: без включения пайплайн работает как
+        раньше, Гибрид — без номера. Номер сопоставляется с колонкой «Номер»
+        справочника адресов; для выбранных адресов можно присвоить адрес
+        напрямую, минуя Дино и Гибрид.
+      </div>
+
+      <fieldset class="ocr-fieldset" :disabled="!settings.enabled">
+      <!-- Старт/пауза одной кнопкой с индикацией, рядом стоп и «только новые». -->
+      <div class="row items-center q-gutter-md q-mb-xs">
+        <q-btn
+          :icon="ocrToggleIcon"
+          :label="ocrToggleLabel"
+          color="primary"
+          no-caps
+          :loading="running || ocrJobBusy.pause || ocrJobBusy.resume"
+          @click="toggleOcrNow"
+        />
+        <q-badge :color="ocrActivityColor" :label="`Сейчас: ${ocrActivity.label}`" />
+        <q-separator vertical />
+        <q-btn
+          color="negative"
+          outline
+          no-caps
+          icon="stop_circle"
+          label="Стоп OCR"
+          :loading="ocrJobBusy.stop"
+          @click="stopOcrNow"
+        />
+        <q-toggle
+          v-model="settings.scan_only_new"
+          label="Только новые фото"
+          color="primary"
+        />
+      </div>
+      <div class="text-caption text-grey-8 q-mb-md">
+        Одна кнопка по фактическому состоянию заданий: старт → пауза →
+        продолжить. «Только новые фото»: повторный запуск обрабатывает лишь
+        фото без успешного результата OCR; уже прочитанные номера не
+        перезаписываются. Настройки выше сохраняются кнопкой «Сохранить».
+      </div>
+
+      <q-separator class="q-my-md" />
 
       <div class="row items-center q-gutter-md q-mb-md">
         <q-select
@@ -541,61 +627,8 @@ onMounted(load)
         ({{ settings.default_workers }}); на GPU-прогоне оно не ускоряет чтение.
       </div>
 
-      <q-separator class="q-my-md" />
-
-      <div class="row items-center q-gutter-md q-mb-xs">
-        <q-toggle
-          v-model="disputedMode"
-          label="Только спорные случаи"
-          color="primary"
-        />
-      </div>
-      <div class="text-caption text-grey-8 q-mb-sm">
-        Режим «Только спорные кадры» читает номер там, где Дино/Гибрид сменил
-        адрес или уверенность ниже порога.
-      </div>
-
-      <q-separator class="q-my-md" />
-
-      <div class="row items-center q-gutter-md q-mb-xs">
-        <q-toggle
-          v-model="addressesMode"
-          label="Пул адресов для OCR"
-          color="primary"
-        />
-      </div>
-      <div class="text-caption text-grey-8 q-mb-sm">
-        Действует в режиме «По пулу адресов». Группа выбирает все свои адреса,
-        ниже можно снять отдельные.
-      </div>
-
-      <div class="row items-start q-gutter-md q-mb-md">
-        <q-select
-          v-model="poolGroups"
-          :options="groupOptions"
-          :disable="!addressesMode"
-          multiple
-          use-chips
-          dense
-          outlined
-          emit-value
-          map-options
-          label="Группы"
-          style="min-width: 260px; max-width: 420px"
-        />
-        <q-select
-          v-model="settings.address_ids"
-          :options="poolAddressOptions"
-          :disable="!addressesMode"
-          multiple
-          use-chips
-          dense
-          outlined
-          emit-value
-          map-options
-          label="Адреса пула"
-          style="min-width: 340px; max-width: 640px"
-        />
+      <div class="text-caption text-grey-7 q-mb-md">
+        Объём чтения в прогоне определяет режим пайплайна на вкладке «Инспектор» (B — все новые фото, C — только спорные вердикты), поэтому отдельные переключатели здесь не нужны.
       </div>
 
       <q-separator class="q-my-md" />
@@ -645,7 +678,7 @@ onMounted(load)
           emit-value
           map-options
           label="Адреса только по нумерации"
-          class="numbering-address-select"
+          class="numbering-address-select numbering-address-field"
           style="min-width: 0; width: 100%; max-width: none; flex: 1 1 100%"
           menu-shrink
           popup-content-class="numbering-address-menu"
@@ -655,60 +688,44 @@ onMounted(load)
       <div class="text-caption text-grey-7 q-mb-md">
         Этап всегда идёт отдельным шагом между Дино и Гибридой; при отключённом
         или сбойном OCR Гибрид продолжает без номеров. OCR можно также
-        запустить самостоятельно, вне порядка прогона, кнопкой ниже.
-      </div>
-
-      <q-btn
-        color="secondary"
-        no-caps
-        label="Запустить нумерацию сейчас"
-        :loading="running"
-        :disable="!settings.enabled"
-        @click="runNow"
-      />
-
-      <q-separator class="q-my-md" />
-
-      <div class="row items-center q-gutter-md q-mb-md">
-        <q-toggle
-          v-model="settings.scan_only_new"
-          label="Сканировать только новые фото"
-          color="primary"
-        />
-      </div>
-      <div class="text-caption text-grey-8 q-mb-md">
-        При включённом флаге повторный прогон обрабатывает только фото без
-        успешного результата OCR (новые для стадии); уже прочитанные номера
-        не перезаписываются.
-      </div>
-
-      <div class="row items-center q-gutter-md q-mb-md">
-        <q-btn
-          color="negative"
-          no-caps
-          label="Стоп OCR"
-          :loading="ocrJobBusy.stop"
-          @click="stopOcrNow"
-        />
-        <q-btn
-          color="secondary"
-          no-caps
-          label="Пауза OCR"
-          :loading="ocrJobBusy.pause"
-          @click="pauseOcrNow"
-        />
-        <q-btn
-          color="secondary"
-          no-caps
-          label="Продолжить OCR"
-          :loading="ocrJobBusy.resume"
-          @click="resumeOcrNow"
-        />
+        запустить самостоятельно, вне порядка прогона, кнопкой выше.
       </div>
 
       <div v-if="runError" class="text-caption text-negative q-mt-sm">Ошибка: {{ runError }}</div>
       <div v-if="runResult" class="text-caption text-grey-7 q-mt-sm">
         Запущено: {{ runResult.photos }} фото · заданий: {{ runResult.jobs }} · режим: {{ runResult.mode }}
+      </div>
+      </fieldset>
+
+      <q-separator class="q-my-md" />
+
+      <!-- Что такое нумерация и на чём она работает. -->
+      <div class="text-subtitle2 q-mb-xs">Что такое нумерация и технологии</div>
+      <div class="text-caption text-grey-8 q-mb-sm">
+        <b>Что это.</b> Под каждым рекламным щитом висит табличка «Разр. № …».
+        Нумерация находит её и читает номер; номер сопоставляется с колонкой
+        «Номер» справочника адресов. Однозначный владелец номера решает адрес
+        без DINO (режим пайплайна B), в режиме C номер уточняет спорные
+        вердикты в Арбитраже, а для выбранных не-видеоэкранов номер назначает
+        адрес напрямую (источник <code>numbering</code>, ручные правки не
+        трогаются). Без номера фото идёт обычным путём DINO → Гибрид.
+      </div>
+      <div class="text-caption text-grey-8 q-mb-sm">
+        <b>Как находит табличку.</b> Детектор щитов (YOLO-World) даёт рамку щита;
+        зона таблички вырезается из оригинала ниже рамки. Варианты чтения —
+        <i>strip</i> (вся полоса под щитом), <i>edges</i> (левая и правая оконечности
+        полосы, где табличка обычно стоит) и <i>cv</i> (поиск светлых прямоугольников).
+        Подготовка кропа (усиление тёмных/всех кадров) включается настройкой ниже;
+        при пустом чтении strip автоматически догоняется edges.
+      </div>
+      <div class="text-caption text-grey-8">
+        <b>Чем читает.</b> Основной бэкенд — зрительная модель Qwen3-VL через Ollama
+        на GPU (по умолчанию strip, GPU-процесс): она надёжно читает размытые и мелкие
+        таблички. PaddleOCR оставлен запасным быстрым вариантом (на стенде слабых
+        табличек дал 0/80 и в прод не пошёл). «CPU-процессов» — это воркеры подготовки
+        кропов; само чтение на GPU от них почти не зависит. Замер: ~1,5 с на фото
+        (154 с на 100 фото), в дневном инкременте нумерация — самая долгая GPU-стадия
+        после QWEN.
       </div>
     </q-card-section>
   </q-card>
@@ -718,17 +735,36 @@ onMounted(load)
 .numbering-address-select {
   min-width: 0;
 }
+
+/* Выбранные адреса: не выше 5 строк чипсов, дальше — вертикальная прокрутка. */
+.numbering-address-field :deep(.q-field__control) {
+  max-height: 185px;
+  overflow-y: auto;
+  align-items: flex-start;
+}
+
+/* Всё ниже переключателя этапа неактивно, пока этап выключен. */
+.ocr-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.ocr-fieldset:disabled {
+  opacity: 0.55;
+}
 </style>
 
 <style>
-/* Выпадающий список «Адреса только по нумерации»: широкий, с прокруткой.
+/* Выпадающий список «Адреса только по нумерации»: широкий, 5 строк, прокрутка.
    QMenu позиционируется инлайном, поэтому здесь нужны !important. */
 .numbering-address-menu {
   left: 16px !important;
   right: auto !important;
   width: calc(100vw - 32px) !important;
   max-width: calc(100vw - 32px) !important;
-  max-height: 32vh !important;
+  max-height: 265px !important;
   overflow-y: auto !important;
   overflow-x: hidden !important;
 }

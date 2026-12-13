@@ -24,7 +24,6 @@ import {
   pauseJob,
   resetSorting,
   resumeJob,
-  startPipeline,
   stopSorting,
 } from '../api/client'
 import { useAsyncAction } from '../composables/useAsyncAction'
@@ -40,13 +39,22 @@ const minMarginSaved = ref(0)
 const lowScoreBusy = ref(false)
 const reviewCount = ref(0)
 
-// Устройство DINO: CPU / GPU / оба. GPU опционален и без CUDA откатывается
-// на CPU; «оба» делит пачки между двумя раннерами.
-const dinoDevice = ref('cpu')
-const dinoDeviceSaved = ref('cpu')
-const dinoDevices = ref(['cpu', 'gpu', 'both'])
+// Устройство DINO: всегда GPU-процесс; без доступной CUDA раннер сам
+// откатывается на CPU. Режима «CPU + GPU» в выборе больше нет — вместо него
+// настраивается число активных ядер/потоков (по умолчанию половина).
+const dinoEffective = ref('gpu')
+const dinoWorkers = ref(6)
+const dinoWorkersSaved = ref(6)
+const dinoMaxWorkers = ref(12)
 const dinoCuda = ref(false)
 const dinoDeviceBusy = ref(false)
+
+const dinoWorkerOptions = computed(() =>
+  Array.from({ length: dinoMaxWorkers.value }, (_, index) => ({
+    label: `${index + 1}`,
+    value: index + 1,
+  })),
+)
 // Предпросмотр: сколько фото попадёт в корзину при введённом значении.
 const previewCount = ref(null)
 const previewBusy = ref(false)
@@ -160,14 +168,16 @@ function schedulePreview() {
 async function loadDinoSettings() {
   try {
     const data = await fetchDinoSettings()
-    dinoDevice.value = data.device || 'cpu'
-    dinoDeviceSaved.value = data.device || 'cpu'
-    dinoDevices.value = data.devices || ['cpu', 'gpu', 'both']
+    dinoEffective.value = data.effective_device || data.device || 'gpu'
+    dinoWorkers.value = data.workers ?? data.default_workers ?? 6
+    dinoWorkersSaved.value = dinoWorkers.value
+    dinoMaxWorkers.value = data.max_workers || 12
     dinoCuda.value = Boolean(data.cuda_available)
   } catch {
-    // Настройка необязательная: без неё DINO работает на CPU.
-    dinoDevice.value = 'cpu'
-    dinoDeviceSaved.value = 'cpu'
+    // Настройка необязательная: без неё DINO работает на GPU с фолбэком.
+    dinoEffective.value = 'gpu'
+    dinoWorkers.value = 6
+    dinoWorkersSaved.value = 6
   }
 }
 
@@ -176,13 +186,19 @@ async function saveDinoDevice() {
 
   dinoDeviceBusy.value = true
   try {
-    const data = await saveDinoSettings({ device: dinoDevice.value })
-    dinoDevice.value = data.device
-    dinoDeviceSaved.value = data.device
+    const data = await saveDinoSettings({ device: 'gpu', workers: dinoWorkers.value })
+    dinoEffective.value = data.effective_device || data.device || 'gpu'
+    dinoWorkers.value = data.workers ?? dinoWorkers.value
+    dinoWorkersSaved.value = dinoWorkers.value
+    if (data.max_workers) dinoMaxWorkers.value = data.max_workers
     dinoCuda.value = Boolean(data.cuda_available)
     Notify.create({
       type: 'positive',
-      message: `Устройство DINO сохранено: ${data.device}`,
+      message:
+        `Сохранено: GPU-процесс, активных ядер ${dinoWorkers.value}` +
+        (dinoEffective.value === 'gpu'
+          ? ''
+          : ' (CUDA недоступна — работает CPU-фолбэк)'),
     })
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
@@ -315,6 +331,37 @@ const sortState = computed(() => {
 
   return { label: status === 'STOPPED' ? 'ПРЕРВАНО' : status, color: 'orange', stats }
 })
+
+const dinoStats = computed(() => sortStatus.value?.dino || null)
+const hybridStats = computed(() => sortStatus.value?.hybrid || null)
+
+function triggerLabel(mode) {
+  return (
+    {
+      manual: 'вручную',
+      schedule: 'по расписанию',
+      outofqueue: 'вне очереди',
+      pipeline: 'обновление базы',
+    }[mode] || mode || '—'
+  )
+}
+
+function percentOf(done, total) {
+  if (!total) return 0
+  return Math.round((Number(done || 0) * 1000) / Number(total)) / 10
+}
+
+const lastDoneBatchId = computed(
+  () =>
+    dinoStats.value?.batch_id ||
+    dinoBatches.value.find((batch) => batch.status === 'DONE')?.batch_id ||
+    null,
+)
+
+async function startHybridForLastBatch() {
+  if (!lastDoneBatchId.value || operationActive.value) return
+  await startHybrid({ batch_id: lastDoneBatchId.value })
+}
 
 const sortSource = computed(() => {
   const last = sortStatus.value?.last
@@ -540,15 +587,32 @@ const resetting = ref(false)
 async function resetSort() {
   if (resetting.value || operationActive.value) return
 
+  const totalPhotos =
+    sortStatus.value?.stats?.total ||
+    sortStatus.value?.dino?.total ||
+    dinoBatches.value[0]?.total_count ||
+    null
+  const estimate = totalPhotos
+    ? ` Для ~${Number(totalPhotos).toLocaleString('ru-RU')} фото DINO стеной — `
+      + `ориентировочно ${Math.max(1, Math.round((totalPhotos * 0.035) / 60))}`
+      + `–${Math.round((totalPhotos * 0.15) / 60)} мин `
+      + '(GPU-батчи идут 0,03–0,15 с/фото), плюс HYBRID.'
+    : ' Время зависит от числа фото и устройства DINO — ориентир: '
+      + '0,03–0,15 с на фото по DINO стеной плюс HYBRID.'
+
   const confirmed = await confirmDialog({
     title: 'Сбросить сортировку и пересчитать?',
     message:
-      'Текущие результаты сортировки и адресная колонка будут очищены, '
-      + 'затем все фотографии заново сопоставятся со всеми активными слепками '
-      + 'и выполнится HYBRID. Пока идёт пересчёт, адрес может быть пустым. '
-      + 'Это может занять длительное время. Оригиналы и история прошлых '
-      + 'прогонов сохраняются.',
-    okLabel: 'Пересчитать',
+      'Текущее состояние сначала сохраняется в архив базы данных '
+      + '(*_archive: прогоны DINO с кандидатами и вердикты HYBRID), затем '
+      + 'помечается SUPERSEDED: адресная колонка очистится, пока идёт '
+      + 'пересчёт, и заполнится заново после HYBRID. Все фотографии '
+      + 'сопоставляются со всеми активными слепками заново (FORCE_RERUN).'
+      + estimate
+      + ' Превью, кропы, номера табличек, QWEN, ручные правки адресов и '
+      + 'оригиналы не затрагиваются. Это не полный пересчёт базы: '
+      + 'Инспекция, Нумерация, Арбитраж и QWEN здесь не повторяются.',
+    okLabel: 'Сбросить и пересчитать',
     color: 'negative',
   })
 
@@ -559,9 +623,16 @@ async function resetSort() {
     const result = await resetSorting()
 
     if (result.job_id) {
+      const archived = result.archived || {}
+      const archivedText =
+        archived.dino_runs || archived.hybrid_results
+          ? ` В архив: DINO ${archived.dino_runs ?? 0}, HYBRID ${archived.hybrid_results ?? 0}.`
+          : ''
       Notify.create({
         type: 'positive',
-        message: `Пересчёт запущен: ${result.total_count} фото, задание ${result.job_id}`,
+        message:
+          `Пересчёт запущен: ${result.total_count} фото, задание ${result.job_id}.`
+          + archivedText,
       })
     } else {
       Notify.create({ type: 'info', message: 'Нет фотографий для пересчёта' })
@@ -571,50 +642,6 @@ async function resetSort() {
     await loadActivity()
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
-  } finally {
-    resetting.value = false
-  }
-}
-
-async function startFullRecalc() {
-  if (operationActive.value || resetting.value) return
-
-  const confirmed = await confirmDialog({
-    title: 'Полный пересчёт всей базы?',
-    message:
-      'Одна кнопка: проверить новые, удалённые и переименованные оригиналы; '
-      + 'создать недостающие превью; пересоздать crops; заново собрать DINO '
-      + 'по всем активным слепкам; '
-      + 'перечитать номера табличек; выполнить HYBRID, Арбитраж, QWEN, Уточнение; '
-      + 'применить новые номера из Адресов; учесть правило «один номер на две '
-      + 'стороны не-экрана без слепков — сторона A»; пересобрать CLIP. '
-      + 'Ручные правки (`manual`), `legacy` и QWEN `manual-edit` не стираются; '
-      + 'автоматические назначения `numbering` будут пересозданы по текущим '
-      + 'слепкам и номерам; история сохраняется. Неочитаемые и неоднозначные '
-      + 'оригиналы отдельно видны в отчёте; перед массовыми изменениями сделайте backup.',
-    okLabel: 'Пересчитать всё',
-    color: 'negative',
-  })
-
-  if (!confirmed) return
-
-  resetting.value = true
-  try {
-    const result = await startPipeline({
-      full_recheck: true,
-      scan_days: null,
-      skip_qwen: false,
-      skip_refine: false,
-    })
-
-    Notify.create({
-      type: 'positive',
-      message: `Полный пересчёт запущен: ${result.total_count ?? result.run_id ?? ''}`,
-    })
-    await loadDino()
-    await loadActivity()
-  } catch (err) {
-    Notify.create({ type: 'negative', message: err.message || 'Не удалось запустить полный пересчёт' })
   } finally {
     resetting.value = false
   }
@@ -720,20 +747,6 @@ onBeforeUnmount(() => {
         </q-tooltip>
       </q-btn>
       <q-btn
-        color="accent"
-        unelevated
-        icon="restart_alt"
-        label="Полный пересчёт всей базы"
-        :loading="resetting"
-        :disable="resetting || operationActive"
-        @click="startFullRecalc"
-      >
-        <q-tooltip>
-          Одна кнопка для новых, удалённых и переименованных оригиналов,
-          изменений слепков и номеров, пересоздания crops и полного пересчёта.
-        </q-tooltip>
-      </q-btn>
-      <q-btn
         color="negative"
         outline
         icon="restart_alt"
@@ -743,9 +756,11 @@ onBeforeUnmount(() => {
         @click="resetSort"
       >
         <q-tooltip>
-          Заново сопоставляет все фотографии со всеми активными слепками и
-          запускает HYBRID. Нужно после добавления новых слепков: обычная
-          сортировка не трогает фото, у которых уже есть DINO-результат.
+          Единственный сброс сортировки: текущие вердикты DINO/HYBRID сначала
+          сохраняются в архив базы (*_archive), затем все фотографии заново
+          сопоставляются со всеми активными слепками и запускается HYBRID.
+          Нужно после добавления новых слепков: обычная сортировка не трогает
+          фото, у которых уже есть DINO-результат.
         </q-tooltip>
       </q-btn>
       <q-btn
@@ -803,40 +818,49 @@ onBeforeUnmount(() => {
       </q-banner>
     </div>
 
-    <!-- Устройство DINO: CPU / GPU / оба. -->
+    <!-- Устройство DINO: GPU-процесс с фолбэком на CPU + число активных ядер. -->
     <q-card flat bordered class="q-mb-md">
       <q-card-section>
         <div class="text-subtitle2 q-mb-xs">Устройство DINO</div>
         <div class="row items-center q-gutter-md">
+          <div class="text-body2">
+            Счёт: <b>GPU</b>
+            <span class="text-caption text-grey-7">
+              (без доступной CUDA — автоматический фолбэк на CPU; сейчас эффективно:
+              {{ dinoEffective === 'gpu' ? 'GPU' : 'CPU (фолбэк)' }})
+            </span>
+          </div>
           <q-select
-            v-model="dinoDevice"
-            :options="[
-              { label: 'CPU', value: 'cpu' },
-              { label: 'GPU (если доступен)', value: 'gpu' },
-              { label: 'CPU + GPU', value: 'both' },
-            ]"
+            v-model="dinoWorkers"
+            :options="dinoWorkerOptions"
             dense
             outlined
             emit-value
             map-options
-            label="Считать на"
+            label="Активных ядер (потоков DINO)"
             style="max-width: 240px"
-          />
+          >
+            <q-tooltip>
+              Сколько потоков одновременно считают фото. По умолчанию — половина
+              ядер машины ({{ dinoMaxWorkers }} всего).
+            </q-tooltip>
+          </q-select>
           <q-btn
             color="primary"
             no-caps
             label="Сохранить"
             :loading="dinoDeviceBusy"
-            :disable="dinoDevice === dinoDeviceSaved"
+            :disable="dinoWorkers === dinoWorkersSaved"
             @click="saveDinoDevice"
           />
           <div class="text-caption" :class="dinoCuda ? 'text-grey-8' : 'text-orange-8'">
-            {{ dinoCuda ? 'CUDA доступна' : 'CUDA не найдена: GPU и «оба» работают на CPU' }}
+            {{ dinoCuda ? 'CUDA доступна' : 'CUDA не найдена: работает CPU-фолбэк' }}
           </div>
         </div>
         <div class="text-caption text-grey-7 q-mt-xs">
-          «CPU + GPU» делит пачки фото между двумя раннерами: чётные — GPU,
-          нечётные — CPU. Режим требует больше памяти и включается только явно.
+          Режима «CPU + GPU» в выборе больше нет: счёт всегда идёт GPU-процессом
+          (при недоступности CUDA — CPU). Число потоков по умолчанию — половина
+          ядер; на GPU замер на 6 потоков давал лучшую стеновую скорость.
         </div>
       </q-card-section>
     </q-card>
@@ -966,6 +990,96 @@ onBeforeUnmount(() => {
           По расписанию — {{ modeDate('schedule') }} ·
           Вне очереди — {{ modeDate('outofqueue') }} ·
           Обновление базы — {{ modeDate('pipeline') }}
+        </div>
+
+        <q-separator class="q-my-sm" />
+
+        <div class="text-subtitle2 q-mb-xs">DINO</div>
+        <template v-if="dinoStats">
+          <div class="text-body2">
+            Последний прогон: batch {{ dinoStats.batch_id }} ·
+            {{ fmtDate(dinoStats.started_at || dinoStats.created_at) }}
+            (<b>{{ triggerLabel(dinoStats.mode) }}</b>) · статус {{ dinoStats.status }}
+          </div>
+          <div class="text-body2">
+            Обработано: <b>{{ dinoStats.done }}</b> из <b>{{ dinoStats.total }}</b>
+            ({{ percentOf(dinoStats.done, dinoStats.total) }}%)
+            <span v-if="dinoStats.failed" class="text-negative">
+              · ошибок: {{ dinoStats.failed }}
+            </span>
+          </div>
+        </template>
+        <div v-else class="text-caption text-grey-7">Данных о прогонах DINO нет.</div>
+        <div class="text-caption text-grey-8 q-mt-xs">
+          <b>Параметры DINO и их смысл.</b> Для каждого фото DINO возвращает кандидатов
+          (слепки адресов) с оценками: <i>score</i> — сходство лучшего слепка (0…1),
+          <i>second_score</i> — сходство второго, <i>margin</i> = score − second_score —
+          отрыв лидера, <i>confidence</i> — класс уверенности (HIGH ≥0,90 при отрыве
+          ≥0,03; PROBABLE ≥0,80 при отрыве ≥0,015; ниже — AMBIGUOUS, без лидера —
+          NO_MATCH), <i>best_image_score</i> — лучший отдельный эталонный кадр лидера.
+          Ниже порога 0,65 вердикта нет. Гибрид строит свой выбор именно на этих
+          кандидатах и оценках, а пороги «Требуют проверки» выше (low_score/min_margin)
+          отсекают слабые и почти равные исходы.
+        </div>
+
+        <q-separator class="q-my-sm" />
+
+        <div class="row items-center q-gutter-sm">
+          <div class="text-subtitle2">HYBRID (Гибрид)</div>
+          <q-btn
+            dense
+            outline
+            size="sm"
+            color="primary"
+            icon="play_arrow"
+            label="Запустить гибрид по последнему DINO"
+            :loading="hybridBusy"
+            :disable="!lastDoneBatchId || operationActive"
+            @click="startHybridForLastBatch"
+          >
+            <q-tooltip>
+              Отдельный запуск HYBRID по последнему завершённому DINO-батчу,
+              без повторного DINO.
+            </q-tooltip>
+          </q-btn>
+        </div>
+        <template v-if="hybridStats">
+          <div class="text-body2 q-mt-xs">
+            Последний прогон: run {{ hybridStats.hybrid_run_id }} ·
+            {{ fmtDate(hybridStats.started_at || hybridStats.created_at) }} ·
+            статус {{ hybridStats.status }}
+          </div>
+          <div class="text-body2">
+            Обработано: <b>{{ hybridStats.done }}</b> из <b>{{ hybridStats.total }}</b>
+            ({{ percentOf(hybridStats.done, hybridStats.total) }}%)
+            <span v-if="hybridStats.failed" class="text-negative">
+              · ошибок: {{ hybridStats.failed }}
+            </span>
+          </div>
+          <div class="text-body2">
+            Разногласий с DINO: <b>{{ hybridStats.disagreements }}</b>
+            ({{ hybridStats.disagreement_pct }}% от обработанных) ·
+            без вердикта: {{ hybridStats.no_verdict }}
+          </div>
+        </template>
+        <div v-else class="text-caption text-grey-7 q-mt-xs">
+          Данных о прогонах HYBRID нет.
+        </div>
+        <div class="text-caption text-grey-8 q-mt-xs">
+          <b>Как работает Гибрид.</b> Он берёт кандидатов DINO и взвешенно суммирует
+          компоненты слепка (global / environment / color / spatial), учитывает
+          <i>соседей и серии</i>: адреса соседних кадров съёмки голосуют за свои слепки,
+          устойчивая серия заполняет пропуски и подтверждает лидера. Лидер меняется
+          только при достаточном выигрыше (правило best_image и порог смены), поэтому
+          разногласия с DINO — мера того, как часто соседи/серия перебивают одиночный
+          визуальный выбор. Итог гибрида уточняет Арбитраж (номер таблички и серии).
+          Отдельный запуск выше пересчитывает HYBRID по сохранённым кандидатам DINO
+          без повторного DINO — полезно после изменения правил гибрида и чтобы
+          сравнить разногласия на том же батче.
+          <span class="text-grey-7">
+            Сводка по последнему прогону: согласие с DINO —
+            {{ hybridStats ? 100 - Number(hybridStats.disagreement_pct || 0) : '—' }}%.
+          </span>
         </div>
       </q-card-section>
     </q-card>
