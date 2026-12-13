@@ -120,6 +120,56 @@ def test_no_copy_means_nothing_to_do(tmp_path, monkeypatch):
     assert result["repairable"] == []
 
 
+def test_candidates_for_broken_skips_metadata_when_nothing_broken(tmp_path, monkeypatch):
+    """Штатная проверка (оригиналы на месте) не открывает ни одного файла."""
+
+    def fail(_path):
+        raise AssertionError("process_file_metadata не должна вызываться")
+
+    monkeypatch.setattr(repair, "process_file_metadata", fail)
+
+    assert repair._candidates_for_broken(str(tmp_path), []) == {}
+
+
+def test_candidates_for_broken_filters_by_size_and_keeps_order(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    probed = []
+
+    def fake_metadata(path):
+        probed.append(str(path))
+        return SimpleNamespace(photo_id="PH_x")
+
+    monkeypatch.setattr(repair, "process_file_metadata", fake_metadata)
+
+    wanted = tmp_path / "wanted.jpg"
+    wanted.write_bytes(b"x" * 5)
+    other = tmp_path / "other.jpg"
+    other.write_bytes(b"x" * 99)
+
+    broken = [{**_row("PH_x", tmp_path / "gone.jpg"), "size_bytes": 5}]
+    candidates = repair._candidates_for_broken(str(tmp_path), broken)
+
+    assert candidates == {"PH_x": [("wanted.jpg", str(wanted))]}
+    assert probed == [str(wanted)]
+
+
+def test_candidates_parallel_probe_keeps_walk_order(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(repair, "process_file_metadata", lambda p: SimpleNamespace(photo_id="PH_x"))
+    monkeypatch.setenv("SCENE_REPOINT_WORKERS", "4")
+
+    names = [f"img_{i:03d}.jpg" for i in range(70)]
+
+    for name in names:
+        (tmp_path / name).write_bytes(b"x")
+
+    candidates = repair._candidates(str(tmp_path))
+
+    assert [name for name, _path in candidates["PH_x"]] == sorted(names)
+
+
 def test_inside_allowed_roots_does_not_match_a_sibling_prefix(tmp_path, monkeypatch):
     allowed = tmp_path / "video"
     allowed.mkdir()

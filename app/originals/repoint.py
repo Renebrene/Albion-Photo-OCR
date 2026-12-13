@@ -32,8 +32,15 @@ def run(
     mod = _script_module()
     report("scan_db", {"folder": str(folder), "apply": apply})
     rows = mod._rows(scope)
-    report("scan_folder", {"checked": len(rows), "folder": str(folder)})
-    candidates = mod._candidates(str(folder))
+    broken_rows = [row for row in rows if not mod._row_present(row)]
+    report(
+        "scan_folder",
+        {"checked": len(rows), "broken": len(broken_rows), "folder": str(folder)},
+    )
+    # Метаданные читаются только для кандидатов сломанных записей (и только
+    # с совпадающим размером) — в штатном случае проверка не открывает ни
+    # одного файла. Потоки — внутри _candidates_for_broken.
+    candidates = mod._candidates_for_broken(str(folder), broken_rows)
     report("plan", {"checked": len(rows), "candidates": len(candidates)})
     result = mod.plan(rows, candidates)
 
