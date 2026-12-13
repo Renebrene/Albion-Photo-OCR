@@ -178,7 +178,108 @@ def test_scan_reports_empty_supported_files_as_problems(tmp_path):
     assert body["photos"] == 1
     assert body["videos"] == 1
     assert body["problem_count"] == 1
-    assert body["problems"] == [{"filename": "empty.mp4", "reason": "файл пуст"}]
+    assert body["photo_problem_count"] == 0
+    assert body["video_problem_count"] == 1
+    assert body["problems"] == [
+        {"filename": "empty.mp4", "reason": "файл пуст", "kind": "video"}
+    ]
+
+
+def _jpeg_bytes(width: int, height: int) -> bytes:
+    """Минимальный JPEG с настоящим SOF-сегментом (заголовок без декодирования)."""
+
+    import struct
+
+    sof = (
+        b"\xff\xc0"
+        + struct.pack(">H", 17)
+        + bytes([8])
+        + struct.pack(">HH", height, width)
+        + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    )
+    app1 = b"\xff\xe1" + struct.pack(">H", 8) + b"Exif\x00\x00"
+    return b"\xff\xd8" + app1 + sof + b"\xff\xd9"
+
+
+def test_image_resolution_reads_headers_without_decoding(tmp_path):
+    from app.api import sources
+
+    png = tmp_path / "shot.jpg"
+    png.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + (13).to_bytes(4, "big")
+        + b"IHDR"
+        + (4032).to_bytes(4, "big")
+        + (3024).to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00\x00\x00\x00\x00"
+    )
+    jpg = tmp_path / "photo.jpg"
+    jpg.write_bytes(_jpeg_bytes(1920, 1080))
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"not a jpeg at all")
+
+    assert sources._image_resolution(png) == (4032, 3024)
+    assert sources._image_resolution(jpg) == (1920, 1080)
+    # Нечитаемый заголовок — не ошибка скана, просто нет разрешения.
+    assert sources._image_resolution(broken) is None
+
+
+def test_scan_reports_resolutions_and_monthly_totals(tmp_path, monkeypatch):
+    from app.api import sources
+
+    monkeypatch.setattr(
+        sources, "_video_resolution", lambda _entry: (1280, 720)
+    )
+
+    dec_photo = tmp_path / "dec.jpg"
+    dec_photo.write_bytes(_jpeg_bytes(4032, 3024))
+
+    nov_photo = tmp_path / "nov.jpg"
+    nov_photo.write_bytes(_jpeg_bytes(4032, 3024))
+
+    dec_video = tmp_path / "dec.mp4"
+    dec_video.write_bytes(b"v" * 20)
+
+    # Разрешение dec.jpg — из БД (зарегистрирован): заголовок файла намеренно
+    # не читается. nov.jpg не зарегистрирован — разрешение по заголовку.
+    monkeypatch.setattr(
+        sources,
+        "_registered_resolutions",
+        lambda _path: {str(dec_photo): (4032, 3024)},
+    )
+    # Месяцы — по дате съёмки из базы, не по mtime файлов.
+    monkeypatch.setattr(
+        sources,
+        "_monthly_from_db",
+        lambda _path: [
+            {"month": "2026-11", "photos": 1, "videos": 0, "bytes": 111},
+            {"month": "2026-12", "photos": 1, "videos": 1, "bytes": 222},
+        ],
+    )
+
+    body = client.post("/api/v1/ingest/scan", json={"path": str(tmp_path)}).json()
+
+    assert body["resolutions"] == {"4032x3024": 2, "1280x720": 1}
+    assert body["monthly"] == [
+        {"month": "2026-11", "photos": 1, "videos": 0, "bytes": 111},
+        {"month": "2026-12", "photos": 1, "videos": 1, "bytes": 222},
+    ]
+    assert body["photo_problem_count"] == 0
+    assert body["video_problem_count"] == 0
+
+
+def test_merge_monthly_rows_combines_photos_and_videos():
+    from app.api import sources
+
+    merged = sources._merge_monthly_rows(
+        [("2026-12", 2, 100), ("2026-11", 1, 40)],
+        [("2026-12", 1, 50), (None, 3, 999)],
+    )
+
+    assert merged == [
+        {"month": "2026-11", "photos": 1, "videos": 0, "bytes": 40},
+        {"month": "2026-12", "photos": 2, "videos": 1, "bytes": 150},
+    ]
 
 
 def test_scan_counts_files_that_appeared_after_the_last_inspection(tmp_path):

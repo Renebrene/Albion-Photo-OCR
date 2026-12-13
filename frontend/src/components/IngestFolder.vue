@@ -12,7 +12,6 @@ import {
   fetchJob,
   fetchPipelineMode,
   fetchPreviewsInventory,
-  pickFolderNative,
   purgeOrphanPreviews,
   repointOriginals as repointOriginalsApi,
   runIngest,
@@ -37,7 +36,11 @@ const state = ref({
   photo_bytes: 0,
   video_bytes: 0,
   extensions: {},
+  resolutions: {},
+  monthly: [],
   problem_count: 0,
+  photo_problem_count: null,
+  video_problem_count: null,
   problems: [],
   preliminary: true,
   truncated: false,
@@ -52,8 +55,10 @@ const state = ref({
   new_bytes: null,
 })
 const busy = ref(false)
-const nativeBusy = ref(false)
 const jobId = ref(null)
+// Когда пользователь нажал «Проверить» (или статистика загрузилась):
+// подпись «Инспекция <дата> выявила: N фото / M видео» в статистике папки.
+const checkedAt = ref(null)
 // Итог задания: без него «зарегистрировано 0» выглядит так, будто инспектор
 // не увидел файлы, хотя они просто уже есть в базе (владелец, 21.11.2026).
 const job = ref(null)
@@ -188,12 +193,90 @@ const canScan = computed(() => Boolean(path.value.trim()) && !busy.value)
 const hasProblems = computed(() => Number(state.value.problem_count) > 0)
 const extensionEntries = computed(() => Object.entries(state.value.extensions || {}))
 
+// Ошибки отдельно по фото и видео. Старый сервер отдаёт только общий
+// problem_count и проблемы без kind — тогда считаем по образцу проблем,
+// а если и образца нет — относим всё к фото (прежнее поведение).
+const photoProblemCount = computed(() => {
+  if (state.value.photo_problem_count != null) {
+    return Number(state.value.photo_problem_count) || 0
+  }
+
+  const problems = state.value.problems || []
+  const derived = problems.filter((item) => item.kind === 'photo').length
+
+  if (derived || problems.some((item) => item.kind === 'video')) return derived
+  return Number(state.value.problem_count) || 0
+})
+
+const videoProblemCount = computed(() => {
+  if (state.value.video_problem_count != null) {
+    return Number(state.value.video_problem_count) || 0
+  }
+
+  return (state.value.problems || []).filter((item) => item.kind === 'video').length
+})
+
+// Разрешения: сначала самые частые, при равенстве — по ключу «WxH».
+const resolutionEntries = computed(() =>
+  Object.entries(state.value.resolutions || {}).sort(
+    (a, b) => Number(b[1]) - Number(a[1]) || String(a[0]).localeCompare(String(b[0])),
+  ),
+)
+
+const monthlyEntries = computed(() =>
+  [...(state.value.monthly || [])].sort((a, b) =>
+    String(a.month).localeCompare(String(b.month)),
+  ),
+)
+
+const MONTH_NAMES_RU = [
+  'Январь',
+  'Февраль',
+  'Март',
+  'Апрель',
+  'Май',
+  'Июнь',
+  'Июль',
+  'Август',
+  'Сентябрь',
+  'Октябрь',
+  'Ноябрь',
+  'Декабрь',
+]
+
+function monthLabel(key) {
+  const [year, month] = String(key || '').split('-')
+  const index = Number(month) - 1
+
+  if (!year || !(index >= 0 && index < 12)) return String(key || '')
+  return `${MONTH_NAMES_RU[index]} ${year}`
+}
+
+const inspectionDateLabel = computed(() => {
+  if (checkedAt.value) return fmtDateTime(checkedAt.value)
+  if (state.value.last_inspection_at) return fmtWhen(state.value.last_inspection_at)
+  return '—'
+})
+
 function humanBytes(bytes) {
   const value = Number(bytes) || 0
   if (value < 1024) return `${value} Б`
   if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} КБ`
   if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(1)} МБ`
   return `${(value / 1024 ** 3).toFixed(2)} ГБ`
+}
+
+function fmtDateTime(value) {
+  const date = value instanceof Date ? value : new Date(value)
+
+  if (Number.isNaN(date.getTime())) return String(value || '')
+
+  const pad = (part) => String(part).padStart(2, '0')
+
+  return (
+    `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  )
 }
 
 // «21.11 01:26» — время последней инспекции без года: в панели оно рядом с
@@ -214,6 +297,8 @@ async function load() {
     state.value = await fetchIngestFolder()
     path.value = state.value.configured || ''
     checkedPath.value = state.value.exists ? state.value.configured : ''
+    // Статистика только что посчитана сервером — это и есть «текущий запуск».
+    if (state.value.exists) checkedAt.value = new Date()
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
   }
@@ -245,6 +330,7 @@ async function check() {
     const stats = await scanIngestFolder(target, period)
     state.value = { ...state.value, ...stats, configured: target, exists: true }
     checkedPath.value = target
+    checkedAt.value = new Date()
 
     // Дельта к прошлой инспекции: главное число для ответа «что добавится».
     const fresh = stats.last_inspection_at
@@ -343,8 +429,8 @@ const repointBusy = ref('') // '' | 'check' | 'apply'
 const repointResult = ref(null)
 const repointError = ref('')
 
-async function repointOriginalsAction(apply) {
-  const fromFolder = (repointPath.value || path.value || '').trim()
+async function repointOriginalsAction(apply, folderOverride = null) {
+  const fromFolder = (folderOverride || repointPath.value || path.value || '').trim()
   if (!fromFolder) {
     Notify.create({ type: 'warning', message: 'Укажите папку для перевески путей' })
     return
@@ -391,6 +477,21 @@ async function repointOriginalsAction(apply) {
   } finally {
     repointBusy.value = ''
   }
+}
+
+/**
+ * «Проверить» у превью без оригиналов: не были ли оригиналы просто
+ * перемещены/переименованы. Запускает тот же перевес (dry-run) по текущей
+ * папке инспектора и опрашивает задание до результата; найденные копии
+ * перевешиваются кнопкой «Перевесить» в модуле перевеса выше. Очищать
+ * превью до этой проверки нельзя — живые превью можно потерять зря.
+ */
+async function checkMovedOriginals() {
+  const folder = (checkedPath.value || path.value || '').trim()
+
+  if (folder) repointPath.value = folder
+
+  await repointOriginalsAction(false, folder || null)
 }
 
 async function confirmRepoint() {
@@ -484,21 +585,6 @@ async function chooseBrowsed() {
   path.value = browsed.value.path
   browseOpen.value = false
   await save()
-}
-
-async function pickNative() {
-  nativeBusy.value = true
-  try {
-    const result = await pickFolderNative()
-    if (result?.path) {
-      path.value = result.path
-      await save()
-    }
-  } catch (err) {
-    Notify.create({ type: 'warning', message: err.message })
-  } finally {
-    nativeBusy.value = false
-  }
 }
 
 // ---- режим пайплайна ------------------------------------------------------
@@ -596,19 +682,6 @@ onMounted(() => {
           />
           <q-btn
             dense
-            outline
-            color="primary"
-            icon="computer"
-            label="Системное окно"
-            :loading="nativeBusy"
-            @click="pickNative"
-          >
-            <q-tooltip>
-              Открывает диалог на машине сервера (нужен SCENE_NATIVE_PICKER=1)
-            </q-tooltip>
-          </q-btn>
-          <q-btn
-            dense
             color="primary"
             icon="fact_check"
             label="Проверить"
@@ -697,22 +770,11 @@ onMounted(() => {
           </span>
         </div>
 
-        <!-- Итог проверки -->
+        <!-- Итог проверки без ошибок показывает «Статистика папки» справа
+             («Все ОК. Переходите к этапу «Нумерация»»); здесь остаются только
+             действия при ошибках. -->
         <q-banner
-          v-if="showStats && !hasProblems"
-          dense
-          rounded
-          class="bg-green-1 text-positive q-mt-md"
-        >
-          <div class="text-weight-medium">Всё ОК</div>
-          <div class="text-caption">
-            Проверено: {{ state.photos }} фото, {{ state.videos }} видео.
-            Переходите к этапу «Сортировка».
-          </div>
-        </q-banner>
-
-        <q-banner
-          v-else-if="showStats && hasProblems"
+          v-if="showStats && hasProblems"
           dense
           rounded
           class="bg-orange-1 text-dark q-mt-md"
@@ -722,8 +784,7 @@ onMounted(() => {
           </div>
           <div class="text-caption q-mb-xs">
             Такие файлы будут пропущены при инспектировании. Можно пересканировать
-            папку или всё равно запустить инспектирование, а затем перейти к этапу
-            «Сортировка».
+            папку или всё равно запустить инспектирование.
           </div>
           <div class="row q-gutter-sm">
             <q-btn
@@ -778,12 +839,9 @@ onMounted(() => {
           <div v-if="jobError" class="text-caption text-negative q-mt-xs">{{ jobError }}</div>
         </div>
 
-        <div class="text-caption text-grey-7 q-mt-sm">
-          Фоновый вотчер не подключён: обход запускается кнопкой или командой
-          <code>scene-fingerprint ingest &lt;папка&gt;</code>.
-        </div>
-
-        <div class="q-mt-sm">
+        <!-- Модуль «Перевес путей/названий» -->
+        <div class="q-mt-md">
+          <div class="text-subtitle2 q-mb-xs">Перевес путей/названий</div>
           <div class="text-caption text-grey-7 q-mb-xs">
             Перевеска путей/названий после переименования, перекладки или удаления файлов
             (меняются только source_path и filename; photo_id/превью/DINO/HYBRID/QWEN не трогаются).
@@ -829,26 +887,31 @@ onMounted(() => {
           <div v-if="repointError" class="text-caption text-negative q-mt-xs">{{ repointError }}</div>
         </div>
 
-        <div class="row q-gutter-sm q-mt-sm items-center">
-          <q-btn
-            dense
-            outline
-            color="primary"
-            icon="image"
-            label="Пересоздать превью"
-            :loading="busy"
-            @click="rebuildPreviews"
-          >
-            <q-tooltip>
-              Поставить задания PREVIEW для фото, у которых файлы превью
-              отсутствуют. Работает по photo_id, папка не сканируется; фото с
-              недоступным оригиналом не трогаются.
-            </q-tooltip>
-          </q-btn>
-          <span class="text-caption text-grey-7">
-            Пригодится после переноса хранилища или очистки производных файлов.
-          </span>
-        </div>
+        <!-- Модуль «Превью» -->
+        <div class="q-mt-md">
+          <div class="text-subtitle2 q-mb-xs">Превью</div>
+          <div class="text-caption text-grey-7 q-mb-sm">
+            Превью создаются Инспектором при инспектировании новых фото.
+            Пересоздание может пригодиться в некоторых случаях: после очистки
+            производных файлов или переноса хранилища.
+          </div>
+          <div class="row q-gutter-sm items-center">
+            <q-btn
+              dense
+              outline
+              color="primary"
+              icon="image"
+              label="Пересоздать превью"
+              :loading="busy"
+              @click="rebuildPreviews"
+            >
+              <q-tooltip>
+                Поставить задания PREVIEW для фото, у которых файлы превью
+                отсутствуют. Работает по photo_id, папка не сканируется; фото с
+                недоступным оригиналом не трогаются.
+              </q-tooltip>
+            </q-btn>
+          </div>
 
         <!-- Превью: сколько создано, сколько занимают и есть ли «сироты».
              Счёт по всей базе: производные файлы не привязаны к папке. -->
@@ -860,8 +923,8 @@ onMounted(() => {
           <div v-else-if="previews" class="text-caption text-grey-8">
             Превью: <b>{{ previews.previews.photos }}</b> фото ·
             <b>{{ humanBytes(previews.previews.bytes) }}</b>
-            (SMALL {{ humanBytes(previews.previews.small.bytes) }} ·
-            MIDDLE {{ humanBytes(previews.previews.middle.bytes) }})
+            (small {{ humanBytes(previews.previews.small.bytes) }} ·
+            middle {{ humanBytes(previews.previews.middle.bytes) }})
           </div>
 
           <div v-if="previewsError" class="text-caption text-negative q-mt-xs">
@@ -881,10 +944,28 @@ onMounted(() => {
                 {{ humanBytes(previews.orphans.purgeable_bytes) }}.
               </template>
               <template v-else>
-                Удаление недоступно: {{ orphanBreakdown }} — сначала верните
-                оригиналы на место.
+                Удаление недоступно: {{ orphanBreakdown }} — сначала нажмите
+                «Проверить»: возможно, оригиналы просто перемещены, тогда их
+                вернёт перевес путей.
               </template>
             </span>
+            <q-btn
+              dense
+              outline
+              color="primary"
+              icon="search"
+              label="Проверить"
+              :loading="repointBusy === 'check'"
+              :disable="repointBusy === 'apply'"
+              @click="checkMovedOriginals"
+            >
+              <q-tooltip>
+                Проверить, не были ли оригиналы перемещены: запустить перевес
+                путей по текущей папке (поиск копий) и дождаться результата.
+                Если копии найдутся, перевесить пути кнопкой «Перевесить» в
+                модуле «Перевес путей/названий» — только после этого очищать.
+              </q-tooltip>
+            </q-btn>
             <q-btn
               v-if="previews.orphans.purgeable"
               dense
@@ -908,6 +989,7 @@ onMounted(() => {
             Превью без оригиналов не найдено.
           </div>
         </div>
+        </div>
       </div>
 
       <!-- Справа: блок статистики -->
@@ -917,24 +999,37 @@ onMounted(() => {
             <div class="text-subtitle2 q-mb-sm">Статистика папки</div>
 
             <template v-if="showStats">
+              <!-- Итоги: фото и видео по отдельности — число, вес, ошибки. -->
               <div class="row q-col-gutter-sm">
                 <div class="col-6">
                   <div class="text-caption text-grey">Фото</div>
                   <div class="text-h6">{{ state.photos }}</div>
+                  <div class="text-caption">
+                    вес: {{ humanBytes(state.photo_bytes) }}
+                  </div>
+                  <div
+                    class="text-caption"
+                    :class="photoProblemCount ? 'text-orange-9' : 'text-grey-7'"
+                  >
+                    с ошибками: {{ photoProblemCount }}
+                  </div>
                 </div>
                 <div class="col-6">
                   <div class="text-caption text-grey">Видео</div>
                   <div class="text-h6">{{ state.videos }}</div>
+                  <div class="text-caption">
+                    вес: {{ humanBytes(state.video_bytes) }}
+                  </div>
+                  <div
+                    class="text-caption"
+                    :class="videoProblemCount ? 'text-orange-9' : 'text-grey-7'"
+                  >
+                    с ошибками: {{ videoProblemCount }}
+                  </div>
                 </div>
                 <div class="col-6">
                   <div class="text-caption text-grey">Суммарный вес</div>
                   <div>{{ humanBytes(state.bytes) }}</div>
-                </div>
-                <div class="col-6">
-                  <div class="text-caption text-grey">С ошибками</div>
-                  <div :class="hasProblems ? 'text-orange-9' : ''">
-                    {{ state.problem_count }}
-                  </div>
                 </div>
                 <div v-if="state.period_applied" class="col-6">
                   <div class="text-caption text-grey">В периоде</div>
@@ -946,7 +1041,61 @@ onMounted(() => {
                 </div>
               </div>
 
-              <div v-if="state.last_inspection_at" class="q-mt-md">
+              <div v-if="extensionEntries.length" class="q-mt-sm">
+                <div class="text-caption text-grey q-mb-xs">По расширениям</div>
+                <div class="row q-gutter-xs">
+                  <q-chip
+                    v-for="[ext, count] in extensionEntries"
+                    :key="ext"
+                    dense
+                    size="sm"
+                    color="grey-3"
+                    text-color="grey-9"
+                  >
+                    {{ ext }}: {{ count }}
+                  </q-chip>
+                </div>
+              </div>
+
+              <div class="q-mt-sm">
+                <div class="text-caption text-grey q-mb-xs">
+                  По разрешению (пиксели)
+                </div>
+                <div v-if="resolutionEntries.length" class="row q-gutter-xs">
+                  <q-chip
+                    v-for="[res, count] in resolutionEntries"
+                    :key="res"
+                    dense
+                    size="sm"
+                    color="grey-3"
+                    text-color="grey-9"
+                  >
+                    {{ String(res).replace('x', '×') }}: {{ count }}
+                  </q-chip>
+                </div>
+                <div v-else class="text-caption text-grey-7">
+                  Разрешение не определено (заголовки не прочитаны).
+                </div>
+              </div>
+
+              <q-separator class="q-my-md" />
+
+              <!-- Этот запуск проверки: что нашлось сейчас. -->
+              <div class="text-caption text-grey">
+                Инспекция {{ inspectionDateLabel }} выявила:
+              </div>
+              <div class="row q-gutter-md items-baseline">
+                <div>
+                  <span class="text-h6">{{ state.photos }}</span>
+                  <span class="text-caption text-grey q-ml-xs">фото</span>
+                </div>
+                <div>
+                  <span class="text-h6">{{ state.videos }}</span>
+                  <span class="text-caption text-grey q-ml-xs">видео</span>
+                </div>
+              </div>
+
+              <div v-if="state.last_inspection_at" class="q-mt-sm">
                 <div class="text-caption text-grey">
                   Новых после инспекции {{ fmtWhen(state.last_inspection_at) }}
                 </div>
@@ -964,38 +1113,47 @@ onMounted(() => {
                   </div>
                 </div>
               </div>
-              <div v-else class="text-caption text-grey-7 q-mt-md">
+              <div v-else class="text-caption text-grey-7 q-mt-xs">
                 Прошлой инспекции этой папки нет — следующая прогонит всё, что
                 найдёт.
               </div>
 
-              <div v-if="extensionEntries.length" class="q-mt-sm">
-                <div class="text-caption text-grey q-mb-xs">Расширения</div>
-                <div class="row q-gutter-xs">
-                  <q-chip
-                    v-for="[ext, count] in extensionEntries"
-                    :key="ext"
-                    dense
-                    size="sm"
-                    color="grey-3"
-                    text-color="grey-9"
-                  >
-                    {{ ext }}: {{ count }}
-                  </q-chip>
-                </div>
-              </div>
+              <q-separator class="q-my-md" />
 
-              <q-btn
-                v-if="hasProblems"
-                dense
-                flat
-                size="sm"
-                color="orange-9"
-                icon="receipt_long"
-                label="Лог ошибок"
-                class="q-mt-sm"
-                @click="logOpen = true"
-              />
+              <!-- Вердикт проверки: дальше — этап «Нумерация». -->
+              <div
+                v-if="!hasProblems"
+                class="row items-center q-gutter-sm text-positive"
+              >
+                <q-icon name="check_circle" size="20px" />
+                <span>Все ОК. Переходите к этапу «Нумерация».</span>
+              </div>
+              <div v-else>
+                <div class="text-weight-medium text-orange-9">
+                  Есть ошибки: фото — {{ photoProblemCount }}, видео —
+                  {{ videoProblemCount }} (всего: {{ state.problem_count }}).
+                </div>
+                <div class="text-caption text-grey-8 q-mt-xs">
+                  Такие файлы будут пропущены при инспектировании:
+                </div>
+                <ul class="q-mt-none q-mb-xs q-pl-md text-caption text-grey-8">
+                  <li
+                    v-for="problem in (state.problems || []).slice(0, 5)"
+                    :key="`${problem.filename}-${problem.reason}`"
+                  >
+                    {{ problem.filename }} — {{ problem.reason }}
+                  </li>
+                </ul>
+                <q-btn
+                  dense
+                  flat
+                  size="sm"
+                  color="orange-9"
+                  icon="receipt_long"
+                  label="Лог ошибок"
+                  @click="logOpen = true"
+                />
+              </div>
 
               <q-banner
                 v-if="state.timed_out"
@@ -1013,11 +1171,47 @@ onMounted(() => {
                 Достигнут лимит предварительного просмотра — показаны не все
                 файлы.
               </q-banner>
+
+              <q-separator class="q-my-md" />
+
+              <!-- Данные по месяцам — по дате съёмки из базы. -->
+              <div class="text-subtitle2 q-mb-sm">
+                Данные по месяцам
+                <span class="text-caption text-grey-7">(по дате съёмки)</span>
+              </div>
+              <q-markup-table
+                v-if="monthlyEntries.length"
+                dense
+                flat
+                bordered
+              >
+                <thead>
+                  <tr>
+                    <th class="text-left">Месяц</th>
+                    <th class="text-right">Фото</th>
+                    <th class="text-right">Видео</th>
+                    <th class="text-right">Объём</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in monthlyEntries" :key="row.month">
+                    <td class="text-left">{{ monthLabel(row.month) }}</td>
+                    <td class="text-right">{{ row.photos }}</td>
+                    <td class="text-right">{{ row.videos }}</td>
+                    <td class="text-right">{{ humanBytes(row.bytes) }}</td>
+                  </tr>
+                </tbody>
+              </q-markup-table>
+              <div v-else class="text-caption text-grey-7">
+                Данных по месяцам нет — появятся после инспектирования
+                (даты съёмки берутся из базы).
+              </div>
             </template>
 
             <div v-else class="text-caption text-grey-7">
               Выберите папку и нажмите «Проверить» — здесь появятся количество
-              фото и видео, суммарный вес, расширения и файлы с ошибками.
+              фото и видео, их вес и ошибки, расширения, разрешения и данные
+              по месяцам. Сводка превью — в модуле «Превью» слева.
             </div>
           </q-card-section>
         </q-card>
@@ -1026,11 +1220,11 @@ onMounted(() => {
 
     <q-separator />
 
-    <!-- Режим пайплайна: старый или number-first. -->
+    <!-- Модуль «Архитектура»: режим пайплайна (старый или number-first). -->
     <q-card-section>
       <div class="row items-center justify-between q-col-gutter-md">
         <div class="col-12 col-md-5">
-          <div class="text-subtitle2">Режим пайплайна</div>
+          <div class="text-subtitle2">Архитектура (режим пайплайна)</div>
           <div class="text-caption text-grey-7 q-mb-sm">
             Применяется к следующему прогону «Обновление базы». Текущий прогон
             доигрывает в том режиме, в котором начат.

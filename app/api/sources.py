@@ -8,6 +8,8 @@ large tree stays cheap and the originals are never touched.
 from __future__ import annotations
 
 import os
+import struct
+import subprocess
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -22,7 +24,7 @@ from app.api.config import (
     SOURCE_SCAN_FILE_LIMIT,
     SOURCE_SCAN_TIMEOUT_SECONDS,
 )
-from app.ingest.integrity import SUPPORTED_EXTENSIONS, date_in_period, file_date
+from app.ingest.integrity import SUPPORTED_EXTENSIONS, date_in_period
 from app.ingest.video_integrity import SUPPORTED_VIDEO_EXTENSIONS
 
 MEDIA_EXTENSIONS = SUPPORTED_EXTENSIONS | SUPPORTED_VIDEO_EXTENSIONS
@@ -110,6 +112,302 @@ def last_ingest_finished_at(directory: str | Path) -> datetime | None:
     return row[0] if row and row[0] is not None else None
 
 
+# --- разрешение по заголовку файла -------------------------------------------
+# «Проверить» остаётся предварительной оценкой: содержимое целиком не
+# читается. Для фото достаточно заголовка (PNG IHDR, JPEG SOF-сегмента,
+# WebP/GIF/BMP — первые десятки байт; JPEG сегменты пропускаются seek'ом,
+# а не чтением). Для остальных форматов — PIL только ради .size. Видео
+# читает ffprobe (метаданные, без декодирования). Неопределённое
+# разрешение — не ошибка файла: такие файлы просто не попадают в счётчик.
+
+_JPEG_SOF_MARKERS = frozenset(
+    {
+        0xC0,
+        0xC1,
+        0xC2,
+        0xC3,
+        0xC5,
+        0xC6,
+        0xC7,
+        0xC9,
+        0xCA,
+        0xCB,
+        0xCD,
+        0xCE,
+        0xCF,
+    }
+)
+
+
+def _jpeg_resolution(handle) -> tuple[int, int] | None:
+    handle.seek(2)  # SOI уже прочитан вызывающим
+
+    for _ in range(512):
+        byte = handle.read(1)
+
+        if not byte:
+            return None
+
+        if byte != b"\xff":
+            continue
+
+        marker = handle.read(1)
+
+        while marker == b"\xff":  # padding перед маркером
+            marker = handle.read(1)
+
+        if not marker:
+            return None
+
+        code = marker[0]
+
+        if code in {0xD9, 0xDA}:  # EOI / SOS: заголовок закончился
+            return None
+
+        if 0xD0 <= code <= 0xD7 or code == 0x01:  # автономные маркеры
+            continue
+
+        length_bytes = handle.read(2)
+
+        if len(length_bytes) < 2:
+            return None
+
+        segment_length = int.from_bytes(length_bytes, "big")
+
+        if segment_length < 2:
+            return None
+
+        if code in _JPEG_SOF_MARKERS:
+            data = handle.read(5)
+
+            if len(data) < 5:
+                return None
+
+            height = int.from_bytes(data[1:3], "big")
+            width = int.from_bytes(data[3:5], "big")
+            return (width, height) if width > 0 and height > 0 else None
+
+        handle.seek(segment_length - 2, 1)
+
+    return None
+
+
+def _webp_resolution(handle, head: bytes) -> tuple[int, int] | None:
+    chunk = head[12:16]
+
+    if chunk == b"VP8X" and len(head) >= 30:
+        width = int.from_bytes(head[24:27], "little") + 1
+        height = int.from_bytes(head[27:30], "little") + 1
+        return (width, height)
+
+    if chunk == b"VP8L" and len(head) >= 25 and head[20] == 0x2F:
+        bits = int.from_bytes(head[21:25], "little")
+        return ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+
+    if chunk == b"VP8 " and len(head) >= 30:
+        width = int.from_bytes(head[26:28], "little") & 0x3FFF
+        height = int.from_bytes(head[28:30], "little") & 0x3FFF
+        return (width, height) if width > 0 and height > 0 else None
+
+    return None
+
+
+def _image_resolution(entry: Path) -> tuple[int, int] | None:
+    """(width, height) по заголовку файла; None — не удалось определить."""
+
+    try:
+        with entry.open("rb") as handle:
+            head = handle.read(32)
+
+            if len(head) >= 24 and head[:8] == b"\x89PNG\r\n\x1a\n":
+                width, height = struct.unpack(">II", head[16:24])
+                return (width, height) if width > 0 and height > 0 else None
+
+            if len(head) >= 10 and head[:6] in {b"GIF87a", b"GIF89a"}:
+                width, height = struct.unpack("<HH", head[6:10])
+                return (width, height) if width > 0 and height > 0 else None
+
+            if len(head) >= 26 and head[:2] == b"BM":
+                width, height = struct.unpack("<ii", head[18:26])
+                height = abs(height)
+                return (width, height) if width > 0 and height > 0 else None
+
+            if len(head) >= 16 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+                return _webp_resolution(handle, head)
+
+            if len(head) >= 2 and head[:2] == b"\xff\xd8":
+                return _jpeg_resolution(handle)
+    except OSError:
+        return None
+
+    # Прочие форматы (TIFF и т.п.): размер даёт PIL, декодирования нет.
+    try:
+        from PIL import Image
+
+        with Image.open(entry) as image:
+            width, height = image.size
+    except Exception:  # noqa: BLE001 - битый/неподдержанный файл не ошибка скана
+        return None
+
+    return (int(width), int(height)) if width and height else None
+
+
+def _video_resolution(entry: Path) -> tuple[int, int] | None:
+    """(width, height) видео через ffprobe; None — не удалось определить."""
+
+    ffprobe = os.getenv("SCENE_FFPROBE_BIN", "ffprobe")
+
+    try:
+        result = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0",
+                str(entry),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            shell=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if result.returncode != 0:
+        return None
+
+    for line in result.stdout.splitlines():
+        parts = [part.strip() for part in line.split(",") if part.strip()]
+
+        if len(parts) >= 2:
+            try:
+                width, height = int(parts[0]), int(parts[1])
+            except ValueError:
+                continue
+
+            return (width, height) if width > 0 and height > 0 else None
+
+    return None
+
+
+def _folder_like_pattern(path: Path) -> str:
+    prefix = str(path).rstrip("/") + "/"
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped + "%"
+
+
+def _registered_resolutions(path: Path) -> dict[str, tuple[int, int]]:
+    """
+    Разрешения уже зарегистрированных файлов папки — из БД, без чтения файлов.
+
+    Инспекция уже прочитала заголовок каждого файла при регистрации, поэтому
+    повторное чтение десятков тысяч заголовков с диска быстрее не станет:
+    на рабочей папке это превращало 0,7-секундный stat-обход в обрезку по
+    10-секундному дедлайну. Заголовки читаются только у незарегистрированных
+    (новых) файлов. База недоступна (тесты без PostgreSQL) — пустой словарь,
+    тогда всё читается с диска, как раньше. Видео лежат в ``video_assets``.
+    """
+
+    try:
+        from app.ingest.database import get_connection
+
+        pattern = _folder_like_pattern(path)
+        rows = []
+
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                for table in ("photos", "video_assets"):
+                    try:
+                        cur.execute(
+                            f"""
+                            SELECT source_path, width, height
+                            FROM public.{table}
+                            WHERE width > 0 AND height > 0
+                              AND source_path LIKE %s ESCAPE '\\'
+                            """,
+                            (pattern,),
+                        )
+                        rows.extend(cur.fetchall())
+                    except Exception:  # noqa: BLE001 - старой БД без таблицы
+                        conn.rollback()
+    except Exception:  # noqa: BLE001 - статистика папки не должна падать без БД
+        return {}
+
+    return {
+        str(row[0]): (int(row[1]), int(row[2]))
+        for row in rows
+        if row[0] and row[1] and row[2]
+    }
+
+
+def _merge_monthly_rows(photo_rows, video_rows) -> list[dict]:
+    """Слить помесячные строки фото и видео: месяц → фото/видео/байты."""
+
+    merged: dict[str, dict[str, int]] = {}
+
+    for rows, kind in ((photo_rows, "photos"), (video_rows, "videos")):
+        for month, count, size_bytes in rows or []:
+            if not month:
+                continue
+
+            bucket = merged.setdefault(
+                str(month), {"photos": 0, "videos": 0, "bytes": 0}
+            )
+            bucket[kind] += int(count or 0)
+            bucket["bytes"] += int(size_bytes or 0)
+
+    return [{"month": key, **merged[key]} for key in sorted(merged)]
+
+
+def _monthly_from_db(path: Path) -> list[dict]:
+    """
+    Помесячная сводка по дате съёмки (``taken_at``) из базы.
+
+    Заполняется при заходе на страницу (``folder_state`` идёт через
+    ``folder_stats``) и при «Проверить». Незарегистрированные файлы в
+    месяцы не попадают — их дата съёмки появится в базе после инспекции.
+    Фото без ``taken_at`` в месяцы не раскладываются.
+    """
+
+    try:
+        from app.ingest.database import get_connection
+
+        pattern = _folder_like_pattern(path)
+        grouped: dict[str, list] = {"photos": [], "videos": []}
+
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                for table, kind in (
+                    ("photos", "photos"),
+                    ("video_assets", "videos"),
+                ):
+                    try:
+                        cur.execute(
+                            f"""
+                            SELECT to_char(date_trunc('month', taken_at), 'YYYY-MM'),
+                                   count(*), COALESCE(sum(size_bytes), 0)
+                            FROM public.{table}
+                            WHERE taken_at IS NOT NULL
+                              AND source_path LIKE %s ESCAPE '\\'
+                            GROUP BY 1
+                            """,
+                            (pattern,),
+                        )
+                        grouped[kind] = cur.fetchall()
+                    except Exception:  # noqa: BLE001 - старой БД без таблицы
+                        conn.rollback()
+    except Exception:  # noqa: BLE001 - статистика папки не должна падать без БД
+        return []
+
+    return _merge_monthly_rows(grouped["photos"], grouped["videos"])
+
+
 def folder_stats(
     path: Path,
     *,
@@ -118,10 +416,12 @@ def folder_stats(
     appeared_after: datetime | None = None,
 ) -> dict:
     """
-    Count supported photos and videos below *path* without reading contents.
+    Count supported photos and videos below *path* without decoding contents.
 
     This is a preliminary check for the folder picker: sizes come from stat(),
-    so a corrupt image/video is not detected until the INSPECT worker decodes it.
+    resolutions and monthly capture-date totals maximally from the database
+    (falling back to file headers / ffprobe for unregistered files), so
+    a corrupt image/video is not detected until the INSPECT worker decodes it.
     Hidden directories are skipped. The walk is bounded by both a time budget
     and SOURCE_SCAN_FILE_LIMIT; either bound sets truncated=True.
 
@@ -145,9 +445,15 @@ def folder_stats(
     new_videos = 0
     new_bytes = 0
     appeared_ts = appeared_after.timestamp() if appeared_after is not None else None
+    registered_resolutions = _registered_resolutions(path)
+    # Месяцы — по дате съёмки из базы (см. _monthly_from_db), не по mtime.
+    monthly_rows = _monthly_from_db(path)
     extensions: dict[str, int] = {}
+    resolutions: dict[str, int] = {}
     problems: list[dict[str, str]] = []
     problem_count = 0
+    photo_problem_count = 0
+    video_problem_count = 0
     truncated = False
     timed_out = False
     processed = 0
@@ -157,12 +463,24 @@ def folder_stats(
         else None
     )
 
-    def note_problem(name: str, reason: str) -> None:
-        nonlocal problem_count
+    def note_problem(name: str, reason: str, *, is_video: bool) -> None:
+        nonlocal problem_count, photo_problem_count, video_problem_count
 
         problem_count += 1
+
+        if is_video:
+            video_problem_count += 1
+        else:
+            photo_problem_count += 1
+
         if len(problems) < _PROBLEM_SAMPLE_LIMIT:
-            problems.append({"filename": name, "reason": reason})
+            problems.append(
+                {
+                    "filename": name,
+                    "reason": reason,
+                    "kind": "video" if is_video else "photo",
+                }
+            )
 
     for root, dirs, names in os.walk(path):
         dirs[:] = [name for name in dirs if not name.startswith(".")]
@@ -196,9 +514,32 @@ def folder_stats(
             try:
                 info = entry.stat()
             except OSError:
-                note_problem(name, "не удалось прочитать размер файла")
+                note_problem(
+                    name, "не удалось прочитать размер файла", is_video=is_video
+                )
             else:
                 size = info.st_size
+
+                # Месяц по mtime нужен только фильтру периода ниже (дата
+                # загрузки); помесячная сводка берётся из БД по taken_at.
+                month_dt = datetime.fromtimestamp(info.st_mtime)
+
+                # Разрешение: сначала БД (файл уже зарегистрирован), иначе
+                # по заголовку (фото) или ffprobe (видео) — без
+                # декодирования. Не определилось — не ошибка, просто нет в
+                # счётчике. Дедлайн ограничивает чтение заголовков.
+                dims = registered_resolutions.get(str(entry))
+
+                if dims is None and (deadline is None or _now() < deadline):
+                    dims = (
+                        _video_resolution(entry)
+                        if is_video
+                        else _image_resolution(entry)
+                    )
+
+                if dims is not None:
+                    res_key = f"{dims[0]}x{dims[1]}"
+                    resolutions[res_key] = resolutions.get(res_key, 0) + 1
 
                 # «Появился после инспекции» — по ctime и независимо от
                 # периода: это ответ на вопрос «что добавит следующий прогон».
@@ -209,7 +550,9 @@ def folder_stats(
                     else:
                         new_photos += 1
 
-                if not date_in_period(file_date(entry), since, until):
+                # Дата файла — из уже сделанного stat() (month_dt выше), без
+                # второго обращения к файловой системе на каждый файл.
+                if not date_in_period(month_dt.date(), since, until):
                     excluded += 1
                 else:
                     if is_video:
@@ -218,7 +561,7 @@ def folder_stats(
                         photo_bytes += size
 
                     if size <= 0:
-                        note_problem(name, "файл пуст")
+                        note_problem(name, "файл пуст", is_video=is_video)
 
         if truncated:
             break
@@ -235,6 +578,12 @@ def folder_stats(
         "photo_bytes": photo_bytes,
         "video_bytes": video_bytes,
         "extensions": dict(sorted(extensions.items())),
+        # Разрешения ("WxH" → число файлов), сначала самые частые.
+        "resolutions": dict(
+            sorted(resolutions.items(), key=lambda item: (-item[1], item[0]))
+        ),
+        # Помесячная сводка по дате съёмки из базы: месяц → фото/видео/байты.
+        "monthly": monthly_rows,
         # Scan depth by time: the counters above describe the whole folder,
         # these two say how much of it the selected period would scan.
         "excluded_by_period": excluded,
@@ -246,6 +595,8 @@ def folder_stats(
         "new_videos": new_videos if appeared_ts is not None else None,
         "new_bytes": new_bytes if appeared_ts is not None else None,
         "problem_count": problem_count,
+        "photo_problem_count": photo_problem_count,
+        "video_problem_count": video_problem_count,
         "problems": problems,
         "preliminary": True,
         "truncated": truncated,
@@ -278,7 +629,11 @@ def folder_state() -> dict:
         "photo_bytes": 0,
         "video_bytes": 0,
         "extensions": {},
+        "resolutions": {},
+        "monthly": [],
         "problem_count": 0,
+        "photo_problem_count": 0,
+        "video_problem_count": 0,
         "problems": [],
         "preliminary": True,
         "truncated": False,
@@ -307,7 +662,11 @@ def folder_state() -> dict:
         photo_bytes=stats["photo_bytes"],
         video_bytes=stats["video_bytes"],
         extensions=stats["extensions"],
+        resolutions=stats["resolutions"],
+        monthly=stats["monthly"],
         problem_count=stats["problem_count"],
+        photo_problem_count=stats["photo_problem_count"],
+        video_problem_count=stats["video_problem_count"],
         problems=stats["problems"],
         preliminary=stats["preliminary"],
         truncated=stats["truncated"],

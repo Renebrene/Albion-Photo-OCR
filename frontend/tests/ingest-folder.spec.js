@@ -29,7 +29,11 @@ const folderState = {
   photo_bytes: 30,
   video_bytes: 0,
   extensions: { '.jpg': 2 },
+  resolutions: { '4032x3024': 2 },
+  monthly: [{ month: '2026-12', photos: 2, videos: 0, bytes: 30 }],
   problem_count: 0,
+  photo_problem_count: 0,
+  video_problem_count: 0,
   problems: [],
   preliminary: true,
   truncated: false,
@@ -46,8 +50,15 @@ const scanWithErrors = {
   photo_bytes: 40,
   video_bytes: 60,
   extensions: { '.jpg': 3, '.mov': 1, '.mp4': 1 },
+  resolutions: { '4032x3024': 2, '1920x1080': 1 },
+  monthly: [
+    { month: '2026-11', photos: 1, videos: 1, bytes: 40 },
+    { month: '2026-12', photos: 2, videos: 1, bytes: 60 },
+  ],
   problem_count: 1,
-  problems: [{ filename: 'empty.mp4', reason: 'файл пуст' }],
+  photo_problem_count: 0,
+  video_problem_count: 1,
+  problems: [{ filename: 'empty.mp4', reason: 'файл пуст', kind: 'video' }],
 }
 
 const healthyInventory = {
@@ -92,6 +103,15 @@ function installFetch({
     }
     if (path.includes('/v1/jobs/42')) {
       return json(job || { id: 42, status: 'RUNNING', progress: {}, result: null })
+    }
+    if (path.includes('/v1/originals/repoint')) return json({ job_id: 99 })
+    if (path.includes('/v1/jobs/99')) {
+      return json({
+        id: 99,
+        status: 'DONE',
+        progress: {},
+        result: { checked: 3, already_ok: 3, broken: 0, repairable_count: 0 },
+      })
     }
     if (path.includes('/v1/ingest/scan')) return json(scan)
     if (path.includes('/v1/ingest/run')) return json({ job_id: 42 })
@@ -159,7 +179,25 @@ describe('папка INGEST', () => {
     expect(text).toContain('Видео')
     expect(text).toContain('.mp4: 1')
     expect(text).toContain('ОК, но есть ошибки: 1')
-    expect(text).toContain('«Сортировка»')
+    // Статистика папки: ошибки по видам, разрешения, инспекция этого запуска,
+    // помесячные данные и сводка превью.
+    expect(text).toContain('с ошибками: 0')
+    expect(text).toContain('с ошибками: 1')
+    expect(text).toContain('4032×3024: 2')
+    expect(text).toContain('Инспекция')
+    expect(text).toContain('выявила:')
+    expect(text).toContain('Есть ошибки: фото — 0, видео — 1')
+    expect(text).toContain('empty.mp4')
+    expect(text).toContain('Данные по месяцам')
+    expect(text).toContain('по дате съёмки')
+    expect(text).toContain('Ноябрь 2026')
+    expect(text).toContain('Декабрь 2026')
+    // Сводка превью живёт в модуле «Превью», а не в статистике папки.
+    expect(text).not.toContain('Информация о превью')
+    expect(text).toContain('Превью: 2 фото')
+    expect(text).not.toContain('Переходите к этапу «Сортировка»')
+    expect(text).not.toContain('Системное окно')
+    expect(text).not.toContain('Фоновый вотчер')
 
     // Лог ошибок открывается отдельным окном.
     await clickButton(wrapper, 'Лог ошибок')
@@ -167,15 +205,30 @@ describe('папка INGEST', () => {
     expect(document.body.textContent).toContain('файл пуст')
   })
 
-  it('показывает «Всё ОК», когда ошибок нет', async () => {
+  it('показывает «Все ОК. Переходите к этапу „Нумерация“» в статистике, когда ошибок нет', async () => {
     installFetch({ scan: { ...folderState, photos: 5, videos: 1 } })
     const wrapper = mountFolder()
     await flushPromises()
 
     await clickButton(wrapper, 'Проверить')
 
-    expect(wrapper.text()).toContain('Всё ОК')
-    expect(wrapper.text()).toContain('Переходите к этапу «Сортировка»')
+    expect(wrapper.text()).toContain('Все ОК. Переходите к этапу «Нумерация».')
+    expect(wrapper.text()).not.toContain('Переходите к этапу «Сортировка»')
+  })
+
+  it('модули названы по-новому, системного окна и вотчера нет', async () => {
+    installFetch()
+    const wrapper = mountFolder()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('Перевес путей/названий')
+    expect(text).toContain('Архитектура (режим пайплайна)')
+    // Модуль «Превью» начинается с кнопки пересоздания и пояснения про Инспектор.
+    expect(text).toContain('Превью создаются Инспектором')
+    expect(text).toContain('Пересоздание может пригодиться')
+    expect(text).not.toContain('Системное окно')
+    expect(text).not.toContain('Фоновый вотчер')
   })
 
   it('сканирование активно сразу после выбора пути', async () => {
@@ -447,6 +500,50 @@ describe('сводка превью', () => {
     expect(Notify.create).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining('Удалено превью: 2') }),
     )
+  })
+
+  it('перед очисткой кнопка «Проверить» запускает перевес по папке инспектора', async () => {
+    const calls = installFetch({
+      inventory: {
+        previews: healthyInventory.previews,
+        orphans: {
+          count: 3,
+          bytes: 900,
+          purgeable: 2,
+          purgeable_bytes: 600,
+          reasons: { file_missing: 2 },
+          samples: [],
+        },
+      },
+    })
+    const wrapper = mountFolder()
+    await flushPromises()
+
+    const checkButtons = wrapper
+      .findAll('button')
+      .filter((button) => button.text().includes('Проверить'))
+    // Главная «Проверить», перевес «Проверить» и превью «Проверить».
+    expect(checkButtons.length).toBeGreaterThanOrEqual(3)
+    const previewCheck = checkButtons.at(-1)
+    const cleanButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('Очистить'))
+    expect(cleanButton).toBeTruthy()
+
+    await previewCheck.trigger('click')
+    // Перевесм опрашивает задание с паузой 1500 мс.
+    await new Promise((resolve) => setTimeout(resolve, 1700))
+    await flushPromises()
+
+    const call = calls.find((item) => item.path.includes('/v1/originals/repoint'))
+    expect(call).toBeTruthy()
+    expect(call.method).toBe('POST')
+    expect(call.body).toEqual({ from_folder: '/photos', apply: false })
+    expect(
+      Notify.create.mock.calls.some((item) =>
+        String(item[0]?.message || '').includes('Совпадений нет'),
+      ),
+    ).toBe(true)
   })
 
   it('без безопасных случаев кнопку не показывает, а объясняет причину', async () => {
