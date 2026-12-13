@@ -87,6 +87,59 @@ def test_resume_jobs_only_unmarked_manual_pauses(monkeypatch):
     assert captured["params"] == ["OCR_NUMBER"]
 
 
+def test_enqueue_repoint_casts_payload_to_jsonb(monkeypatch):
+    """Дедуп перевеса сравнивает jsonb-колонку с параметром Json.
+
+    Без ``::jsonb`` PostgreSQL падает с ``operator does not exist:
+    jsonb = json`` — кнопка «Проверить» перевеса/превью отдавала 500
+    (13.12.2026, живой журнал scene-api).
+    """
+
+    captured = {}
+    _fake_connection(monkeypatch, captured)
+
+    job_id = jobs_db.enqueue_repoint_originals(
+        from_folder="/photos", apply=False
+    )
+
+    assert job_id == 7
+    assert "payload = %s::jsonb" in captured["sql"]
+
+
+def test_repoint_worker_adapts_stage_control(monkeypatch):
+    """Модуль перевеса зовёт control(stage, progress), job_control — наоборот.
+
+    Без адаптера в воркере задание падало с TypeError на первом report
+    (13.12.2026): кнопка «Проверить» перевеса уходила в FAILED.
+    """
+
+    from app.jobs import worker
+    from app.originals import repoint as repoint_module
+
+    seen = []
+
+    def fake_run(*, from_folder, scope=None, apply=False, control=None):
+        seen.append((from_folder, scope, apply))
+        control("scan_db", {"folder": from_folder})
+        control("plan", {"checked": 3})
+        return {"checked": 3, "repairable_count": 0}
+
+    monkeypatch.setattr(repoint_module, "run", fake_run)
+    monkeypatch.setattr(worker.jobs, "set_progress", lambda *_a, **_k: None)
+    monkeypatch.setattr(worker.jobs, "job_status", lambda _id: "RUNNING")
+
+    result = worker._execute(
+        {
+            "id": 5,
+            "job_type": "REPOINT_ORIGINALS",
+            "payload": {"from_folder": "/tmp/x", "apply": False, "scope": None},
+        }
+    )
+
+    assert result == {"checked": 3, "repairable_count": 0}
+    assert seen == [("/tmp/x", None, False)]
+
+
 def test_resume_returns_only_jobs_of_this_run(monkeypatch):
     captured = {}
     _fake_connection(monkeypatch, captured)

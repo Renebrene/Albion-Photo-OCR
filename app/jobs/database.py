@@ -379,7 +379,7 @@ def enqueue_repoint_originals(
                     SELECT 1 FROM public.job_queue
                     WHERE job_type = 'REPOINT_ORIGINALS'
                       AND status IN ('PENDING', 'RUNNING')
-                      AND payload = %s
+                      AND payload = %s::jsonb
                 )
                 RETURNING id
                 """,
@@ -394,7 +394,7 @@ def enqueue_repoint_originals(
                 SELECT id FROM public.job_queue
                 WHERE job_type = 'REPOINT_ORIGINALS'
                   AND status IN ('PENDING', 'RUNNING')
-                  AND payload = %s
+                  AND payload = %s::jsonb
                 ORDER BY id
                 LIMIT 1
                 """,

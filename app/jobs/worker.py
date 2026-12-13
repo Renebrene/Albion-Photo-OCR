@@ -446,11 +446,19 @@ def _execute(job: dict) -> dict:
     if job_type == "REPOINT_ORIGINALS":
         from app.originals import repoint as originals_repoint
 
+        # Модуль перевеса отчитывается стадиями control(stage, progress),
+        # а job_control ждёт (done, total, stage): без адаптера задание
+        # падало с TypeError на первом же report (13.12.2026).
+        base_control = job_control(int(job["id"]))
+
+        def repoint_control(stage, _progress=None):
+            base_control(0, 0, stage)
+
         return originals_repoint.run(
             from_folder=str(payload.get("from_folder") or ""),
             scope=(str(payload["scope"]).strip() or None) if payload.get("scope") is not None else None,
             apply=bool(payload.get("apply")),
-            control=job_control(int(job["id"])),
+            control=repoint_control,
         )
 
     raise ValueError(f"Unsupported job type: {job_type}")
