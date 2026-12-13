@@ -343,7 +343,7 @@ Accessibility, Best Practices и PWA — 100; SEO 92 намеренно из-з�
 - OCR нумерации по умолчанию: Qwen3-VL 2B + strip на GPU, догонка edges при
   пустом номере (~41.5 фото/мин, ~89% распознавания на пуле run 13).
 - Ежедневный режим: +500–1000 новых фото обычным прогоном (окно после прошлого
-  DONE, `scan_only_new=true`); теоретически финальный пайплайн (B) — ≈9.2 мин
+  DONE, `scan_only_new=true`); теоретически финальный пайплайн (B) — ≈9.0 мин
   на 100 фото с учётом инспекции, превью, детекта щитов и QWEN (детали —
   `docs/pipeline_control.md`, `docs/requirements.md`).
 - Эксперименты хранятся в БД (`experiment_results`, `experiment_photo_rows`),

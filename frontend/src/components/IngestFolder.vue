@@ -1128,16 +1128,17 @@ onMounted(() => {
               <tr><td class="text-left">Инспекция (регистрация)</td><td class="text-right">1.5</td><td class="text-left">2539 фото / 36.9с</td></tr>
               <tr><td class="text-left">Превью</td><td class="text-right">54</td><td class="text-left">0.54с × 100</td></tr>
               <tr><td class="text-left">Нумерация OCR</td><td class="text-right">154</td><td class="text-left">~99 billboard, job wall 156с/100</td></tr>
-              <tr><td class="text-left">DINO (только ~20 фото)</td><td class="text-right">17</td><td class="text-left">0.81с × 20</td></tr>
+              <tr><td class="text-left">DINO (только ~20 фото)</td><td class="text-right">~1</td><td class="text-left">стеной 0.03–0.15с/фото × 20</td></tr>
               <tr><td class="text-left">Гибрид + Арбитраж</td><td class="text-right">1</td><td class="text-left">оценка ≤1с</td></tr>
               <tr><td class="text-left">Детект щитов (кропы под QWEN)</td><td class="text-right">46</td><td class="text-left">0.46с × 100</td></tr>
               <tr><td class="text-left">Описание QWEN</td><td class="text-right">281</td><td class="text-left">2.81с × 100</td></tr>
-              <tr><td class="text-left"><b>Итого B</b></td><td class="text-right"><b>≈554 (≈9.2 мин)</b></td><td class="text-left">A ≈10.3 мин, C ≈8.3 мин</td></tr>
+              <tr><td class="text-left"><b>Итого B</b></td><td class="text-right"><b>≈538 (≈9.0 мин)</b></td><td class="text-left">A ≈9.0 мин, C ≈7.0 мин</td></tr>
             </tbody>
           </q-markup-table>
           <p class="q-mt-sm q-mb-none text-grey-7">
-            Сумма последовательной работы стадий. Превью и детект идут параллельными
-            воркерами; GPU-стадии (OCR + DINO + QWEN ≈ 452с из 554) сериализуются.
+            Сумма последовательной работы стадий (DINO — стеновая пропускная
+            способность батчей, не сумма латентностей). Превью и детект идут параллельными
+            воркерами; GPU-стадии (OCR + DINO + QWEN ≈ 436с из 538) сериализуются.
             Разовый скан папки (~35с) и загрузка моделей — на прогон, не на 100 фото.
             Уточнение (REFINE) в расчёт не входит.
           </p>
