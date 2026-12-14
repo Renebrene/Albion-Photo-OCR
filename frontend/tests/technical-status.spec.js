@@ -44,6 +44,7 @@ it('планировщик: режим интервала/времени и по
     mode: 'interval',
     daily_time: null,
     auto_qwen: false,
+    timers: [{ timer_id: 1, time: '09:00', enabled: true }],
     last_tick: null,
     last_run: {
       run_id: 5,
@@ -59,7 +60,10 @@ it('планировщик: режим интервала/времени и по
 
   global.fetch = vi.fn(async (url, options = {}) => {
     calls.push({ url: String(url), method: options.method || 'GET' })
-    if (options.method === 'PUT') return json(settings)
+    if (options.method === 'PUT') {
+      const body = options.body ? JSON.parse(options.body) : {}
+      return json({ ...settings, ...body, timers: settings.timers })
+    }
     if (String(url).includes('/v1/automation')) return json(settings)
     return json({ items: [] })
   })
@@ -70,7 +74,9 @@ it('планировщик: режим интервала/времени и по
   const text = wrapper.text()
   expect(text).toContain('Планировщик')
   expect(text).toContain('По интервалу')
-  expect(text).toContain('Запускать QWEN автоматически')
+  // Тик — прогон «Обновление базы» целиком; отдельного авто-QWEN больше нет.
+  expect(text).toContain('имитирует «Обновление базы»')
+  expect(text).not.toContain('Запускать QWEN автоматически')
   expect(text).toContain('Последний запуск')
   expect(text).toContain('успешно')
 
@@ -83,6 +89,11 @@ it('планировщик: режим интервала/времени и по
   expect(
     calls.some((call) => call.method === 'PUT' && call.url.includes('/v1/automation')),
   ).toBe(true)
+
+  // Режим «В определённое время»: список таймеров и добавление новых.
+  await flushPromises()
+  expect(wrapper.text()).toContain('09:00')
+  expect(wrapper.text()).toContain('Добавить таймер')
 
   wrapper.unmount()
 })

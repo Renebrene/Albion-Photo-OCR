@@ -20,6 +20,10 @@ class _Cursor:
                 2, 0, "2024-01-01", "2026-10-15", 0, 0, 1, 0, 0, 0,
                 1, 0, 1, 0, "2026-10-15T10:00:00", None,
             )
+        elif "WITH resolved" in sql:
+            from datetime import date
+
+            self.rows = [(date(2026, 10, 1), 2, 0, 4096, 1, 0)]
         elif "GROUP BY month" in sql:
             self.rows = [("2024-01-01", 1, 0), ("2026-10-01", 1, 0)]
         else:

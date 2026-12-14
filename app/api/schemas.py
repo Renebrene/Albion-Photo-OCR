@@ -709,6 +709,17 @@ class NlSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
 
 
+class AutomationTimerCreate(BaseModel):
+    """Таймер запуска планировщика в определённое время суток (HH:MM)."""
+
+    time: str = Field(min_length=4, max_length=5)
+    enabled: bool = True
+
+
+class AutomationTimerUpdate(BaseModel):
+    enabled: bool
+
+
 class AutomationUpdate(BaseModel):
     """Partial update of the automation scheduler settings."""
 

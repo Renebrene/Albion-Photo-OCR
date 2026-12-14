@@ -3,10 +3,13 @@ import { computed, onMounted, ref } from 'vue'
 import { Notify } from 'quasar'
 
 import {
+  addAutomationTimer,
+  deleteAutomationTimer,
   fetchAutomation,
   fetchRunLog,
   runAutomation,
   updateAutomation,
+  updateAutomationTimer,
 } from '../api/client'
 import { useSessionStore } from '../stores/session'
 
@@ -15,7 +18,8 @@ const settings = ref(null)
 // Enter: раньше каждое нажатие клавиши отправляло запрос, а поле на время
 // запроса само себя блокировало — ввод «120» превращался в сохранённое «1».
 const intervalDraft = ref(null)
-const timeDraft = ref(null)
+const newTimerTime = ref('09:00')
+const timersBusy = ref(false)
 // Номер последнего сохранения: ответ на старый запрос не должен перетирать
 // значение, которое ввели позже.
 let saveToken = 0
@@ -120,24 +124,71 @@ function commitInterval() {
   save({ interval_minutes: value })
 }
 
-function commitTime() {
-  const value = timeDraft.value
-
-  timeDraft.value = null
-
-  if (!value || value === settings.value?.daily_time) return
-
-  save({ daily_time: value })
+async function applyTimers(response) {
+  if (response?.timers && settings.value) {
+    settings.value = { ...settings.value, timers: response.timers }
+  }
 }
 
+async function addTimer() {
+  if (timersBusy.value || !newTimerTime.value) return
+
+  timersBusy.value = true
+  try {
+    applyTimers(await addAutomationTimer(newTimerTime.value, true))
+    Notify.create({ type: 'positive', message: `Таймер ${newTimerTime.value} добавлен` })
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+  } finally {
+    timersBusy.value = false
+  }
+}
+
+async function toggleTimer(timer, enabled) {
+  if (timersBusy.value) return
+
+  timersBusy.value = true
+  try {
+    applyTimers(await updateAutomationTimer(timer.timer_id, enabled))
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+    await load()
+  } finally {
+    timersBusy.value = false
+  }
+}
+
+async function removeTimer(timer) {
+  if (timersBusy.value) return
+
+  timersBusy.value = true
+  try {
+    applyTimers(await deleteAutomationTimer(timer.timer_id))
+    Notify.create({ type: 'info', message: `Таймер ${timer.time} удалён` })
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+  } finally {
+    timersBusy.value = false
+  }
+}
+
+/** Тик — имитация кнопки «Обновление базы»: прогон пайплайна целиком. */
 async function runNow() {
   busy.value = true
   try {
     const result = await runAutomation(true)
-    Notify.create({
-      type: 'info',
-      message: `Тик выполнен: QWEN заданий ${result.qwen_jobs ?? 0}`,
-    })
+
+    if (result.skipped) {
+      Notify.create({
+        type: 'warning',
+        message: `Тик пропущен: ${result.skipped}`,
+      })
+    } else {
+      Notify.create({
+        type: 'positive',
+        message: `Тик запущен: прогон «Обновление базы» №${result.pipeline_run_id ?? '—'}`,
+      })
+    }
     await load()
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
@@ -187,8 +238,8 @@ onMounted(load)
             @update:model-value="(v) => save({ enabled: v })"
           />
           <div class="text-caption text-grey q-mt-xs">
-            Планировщик только ставит в очередь уже поддержанные операции.
-            Новые файлы он не импортирует; watcher папки не реализуется.
+            Один тик — один прогон «Обновление базы»: этапы идут последовательно,
+            QWEN — последним; выключенные в своих вкладках этапы пропускаются.
           </div>
         </q-card-section>
       </q-card>
@@ -225,29 +276,66 @@ onMounted(load)
             @keyup.enter="commitInterval"
           />
 
-          <q-input
-            v-else
-            :model-value="(timeDraft ?? settings.daily_time) || '09:00'"
-            type="time"
-            dense
-            outlined
-            label="Время запуска"
-            style="max-width: 220px"
-            :disable="!canConfigure"
-            @update:model-value="(v) => (timeDraft = v)"
-            @blur="commitTime"
-            @keyup.enter="commitTime"
-          />
+          <div v-else>
+            <div class="text-caption text-grey-8 q-mb-xs">
+              Таймеры запуска в определённое время суток — можно несколько:
+            </div>
+            <div v-if="(settings.timers || []).length" class="column q-gutter-xs q-mb-sm">
+              <div
+                v-for="timer in settings.timers"
+                :key="timer.timer_id"
+                class="row items-center q-gutter-sm"
+              >
+                <q-toggle
+                  :model-value="timer.enabled"
+                  :label="timer.time"
+                  :disable="!canConfigure || timersBusy"
+                  @update:model-value="(v) => toggleTimer(timer, v)"
+                />
+                <q-btn
+                  dense
+                  flat
+                  size="sm"
+                  color="negative"
+                  icon="delete"
+                  label="Удалить"
+                  :disable="!canConfigure || timersBusy"
+                  @click="removeTimer(timer)"
+                />
+              </div>
+            </div>
+            <div v-else class="text-caption text-grey q-mb-sm">
+              Таймеров пока нет — запуск по времени не сработает, пока не добавите.
+            </div>
+            <div class="row q-gutter-sm items-center">
+              <q-input
+                v-model="newTimerTime"
+                type="time"
+                dense
+                outlined
+                label="Новый таймер"
+                style="max-width: 180px"
+                :disable="!canConfigure"
+                @keyup.enter="addTimer"
+              />
+              <q-btn
+                dense
+                outline
+                color="primary"
+                icon="add"
+                label="Добавить таймер"
+                :loading="timersBusy"
+                :disable="!canConfigure || !newTimerTime"
+                @click="addTimer"
+              />
+            </div>
+          </div>
 
-          <q-toggle
-            :model-value="settings.auto_qwen"
-            label="Запускать QWEN автоматически"
-            :disable="busy"
-            @update:model-value="(v) => save({ auto_qwen: v })"
-          />
           <div class="text-caption text-grey">
-            По умолчанию выключено. Если включено, QWEN запускается сразу после
-            Инспектирование (после получения ID) и идёт параллельно DINO/HYBRID.
+            Тик (по расписанию или кнопкой ниже) имитирует «Обновление базы»:
+            все этапы идут последовательно — Инспекция → Превью → Нумерация →
+            DINO → Гибрид → Арбитраж → QWEN самым последним. Этап, выключенный
+            в своей вкладке, пропускается.
           </div>
 
           <div class="text-caption text-grey">

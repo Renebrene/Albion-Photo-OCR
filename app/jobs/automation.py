@@ -1,13 +1,16 @@
 """
-Automation scheduler (single-row `automation_settings`).
+Automation scheduler (single-row `automation_settings` + таймеры).
 
-The scheduler is a thin orchestrator: it only *enqueues* jobs that the manual
-flows already produce (a NORMAL DINO batch for photos never recognised, QWEN
-metadata for photos missing it). It never reads a source folder, never ingests
-new files and never deletes data. Disabled by default; enable explicitly.
+Один тик — это нажатие кнопки «Обновление базы»: создаётся обычный прогон
+пайплайна (mode=``schedule``), этапы идут последовательно (Инспекция →
+Превью → Нумерация → DINO → Гибрид → Арбитраж → QWEN последним), а этапы,
+выключенные в своих вкладках (Нумерация, QWEN в пайплайне), пропускаются
+самими стадиями. Планировщик ничего не читает и не удаляет сам — только
+ставит прогон в работу. Выключен по умолчанию; включить явно.
 
-Intended to be driven by `python -m app.jobs.worker --automation`, but a single
-tick can also be triggered via POST /v1/automation/run.
+Расписание: интервал либо несколько таймеров в определённое время суток
+(таблица ``automation_timers``, schema/070; прежнее ``daily_time`` — фолбэк).
+Тик вручную: POST /v1/automation/run.
 """
 
 from __future__ import annotations
@@ -17,7 +20,6 @@ import datetime
 from typing import Any
 
 from app.ingest.database import get_connection
-from app.jobs import database as jobs_db
 
 _SETTINGS_COLUMNS = (
     "enabled, interval_minutes, mode, daily_time, auto_qwen, last_tick, "
@@ -74,6 +76,91 @@ def last_run() -> dict | None:
     }
 
 
+def list_timers() -> list[dict]:
+    """Таймеры запуска в определённое время суток, по возрастанию времени."""
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT timer_id, run_at, enabled
+                    FROM public.automation_timers
+                    ORDER BY run_at, timer_id
+                    """
+                )
+                rows = cur.fetchall()
+    except Exception:  # noqa: BLE001 - БД без миграции 070: таймеров нет
+        return []
+
+    return [
+        {
+            "timer_id": int(row[0]),
+            "time": row[1].strftime("%H:%M") if hasattr(row[1], "strftime") else str(row[1])[:5],
+            "enabled": bool(row[2]),
+        }
+        for row in rows
+    ]
+
+
+def _validate_time(value: str) -> str:
+    text = str(value).strip()
+
+    try:
+        parsed = datetime.time.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError("time must be HH:MM") from exc
+
+    return parsed.strftime("%H:%M")
+
+
+def add_timer(value: str, *, enabled: bool = True) -> list[dict]:
+    """Добавить таймер (дубль времени обновляет включённость)."""
+
+    run_at = _validate_time(value)
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.automation_timers (run_at, enabled)
+                VALUES (%s::time, %s)
+                ON CONFLICT (run_at) DO UPDATE SET enabled = EXCLUDED.enabled
+                """,
+                (run_at, bool(enabled)),
+            )
+
+    return list_timers()
+
+
+def set_timer_enabled(timer_id: int, enabled: bool) -> list[dict]:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE public.automation_timers SET enabled = %s WHERE timer_id = %s",
+                (bool(enabled), int(timer_id)),
+            )
+
+            if cur.rowcount == 0:
+                raise ValueError("timer not found")
+
+    return list_timers()
+
+
+def delete_timer(timer_id: int) -> list[dict]:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.automation_timers WHERE timer_id = %s",
+                (int(timer_id),),
+            )
+
+            if cur.rowcount == 0:
+                raise ValueError("timer not found")
+
+    return list_timers()
+
+
 def get_settings() -> dict:
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -84,6 +171,7 @@ def get_settings() -> dict:
             row = cur.fetchone()
 
     result = _row_to_settings(row)
+    result["timers"] = list_timers()
     result["last_run"] = last_run()
     return result
 
@@ -155,18 +243,39 @@ def is_due(settings: dict) -> bool:
     now = datetime.datetime.now()
     last = settings["last_tick"]
 
-    if settings.get("mode") == "daily" and settings.get("daily_time"):
-        target = datetime.time.fromisoformat(settings["daily_time"])
+    if settings.get("mode") == "daily":
+        targets: list[datetime.time] = []
 
-        if now.time() < target:
-            return False
+        for timer in settings.get("timers") or []:
+            if not timer.get("enabled", True):
+                continue
 
-        if last is None:
-            return True
+            raw = timer.get("time") or timer.get("run_at")
 
-        return last.date() < now.date() or (
-            last.date() == now.date() and last.time() < target
-        )
+            if raw:
+                try:
+                    targets.append(
+                        raw if isinstance(raw, datetime.time) else datetime.time.fromisoformat(str(raw)[:5])
+                    )
+                except ValueError:
+                    continue
+
+        if not targets and settings.get("daily_time"):
+            targets = [datetime.time.fromisoformat(settings["daily_time"])]
+
+        for target in targets:
+            if now.time() < target:
+                continue
+
+            if last is None:
+                return True
+
+            if last.date() < now.date() or (
+                last.date() == now.date() and last.time() < target
+            ):
+                return True
+
+        return False
 
     if last is None:
         return True
@@ -175,19 +284,25 @@ def is_due(settings: dict) -> bool:
     return elapsed >= datetime.timedelta(minutes=settings["interval_minutes"])
 
 
-def _photos_without_qwen() -> list[str]:
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT p.photo_id
-                FROM public.photos AS p
-                LEFT JOIN public.photo_qwen AS q ON q.photo_id = p.photo_id
-                WHERE q.photo_id IS NULL
-                ORDER BY p.photo_id
-                """
-            )
-            return [row[0] for row in cur.fetchall()]
+def _start_pipeline_run() -> int:
+    """
+    Имитация кнопки «Обновление базы»: обычный прогон mode=``schedule``.
+
+    Папку берём настроенную в Инспекторе, глубину — стандартную (неделя по
+    дате файла), окно incremental — как у ручного запуска (после прошлого
+    завершённого прогона). Этапы выключенные в своих вкладках пропускают
+    сами стадии пайплайна.
+    """
+
+    from app.api.sources import current_folder
+    from app.supervisor import runs as pipeline_runs
+
+    run = pipeline_runs.create_run(
+        mode="schedule",
+        folder=current_folder() or None,
+    )
+
+    return int(run["run_id"])
 
 
 # Advisory lock key so only one tick can create work at a time.
@@ -293,47 +408,36 @@ def _finalize_scheduler_failure(run_id: int | None, exc: Exception) -> None:
 
 
 def _run_tick_locked(settings: dict, *, history_id: int | None = None) -> dict:
-    result: dict = {"dino_batch_id": None, "qwen_jobs": 0}
-    job_ids: list[int] = []
-    target = 0
-    skipped = 0
+    """
+    Один тик = один прогон «Обновление базы».
 
-    def link_added_jobs() -> None:
-        if history_id is None or not job_ids:
-            return
-        try:
-            from app.runs import history
+    Этапы идут последовательно в порядке пайплайна, QWEN — последним;
+    выключенные в своих вкладках этапы пропускаются. Если прогон уже идёт,
+    тик пропускается (``skipped=pipeline_active``), а не ставит второй.
+    """
 
-            history.add_jobs(history_id, job_ids)
-            job_ids.clear()
-        except Exception:
-            # History is best-effort; keep queue work authoritative.
-            return
+    from app.supervisor.runs import PipelineBusy
 
-    # Auto-DINO (watcher for new files) is intentionally not implemented:
-    # sorting is started explicitly by «Обновление базы» or the Sorting tab.
-    if settings["auto_qwen"]:
-        photo_ids = _photos_without_qwen()
-        target += len(photo_ids)
-        created = 0
+    result: dict = {
+        "pipeline_run_id": None,
+        "dino_batch_id": None,
+        "qwen_jobs": 0,
+    }
 
-        for photo_id in photo_ids:
-            job_id = jobs_db.enqueue_qwen(
-                photo_id,
-                source="automation",
-                run_history_id=history_id,
-            )
-            if job_id is not None:
-                job_ids.append(job_id)
-                link_added_jobs()
-                created += 1
-            else:
-                skipped += 1
+    try:
+        run_id = _start_pipeline_run()
+    except PipelineBusy:
+        result["skipped"] = "pipeline_active"
 
-        result["qwen_jobs"] = created
+        if history_id is not None:
+            _finish_scheduler_history(history_id, total=0, skipped=1)
+
+        return result
+
+    result["pipeline_run_id"] = run_id
 
     if history_id is not None:
-        _finish_scheduler_history(history_id, total=target, skipped=skipped)
+        _finish_scheduler_history(history_id, total=1, skipped=0)
 
     with get_connection() as conn:
         with conn.cursor() as cur:

@@ -16,6 +16,7 @@ Rules that this module enforces, not the UI:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -24,14 +25,15 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from datetime import datetime, timezone
+from collections import deque
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
 DEFAULT_BACKUP_DIR = "/media/alexice/TEST/albion-photobase-backups"
-DEFAULT_RETENTION = {"keep_daily": 14, "keep_weekly": 8, "keep_monthly": 6}
+DEFAULT_RETENTION = {"keep_daily": 5, "keep_weekly": 0, "keep_monthly": 0}
 TIMER_UNIT = "scene-backup.timer"
 SETTING_KEY = "backup"
 
@@ -308,6 +310,151 @@ def logs_state() -> dict:
         "newest": files[:10],
         "shadow_log": str(shadow),
     }
+
+
+def _log_process_name(name: str) -> str:
+    """Процесс по имени файла лога: ``12-pipeline.log`` → ``pipeline``."""
+
+    stem = name
+
+    for suffix in (".log.gz", ".jsonl.gz", ".log", ".jsonl", ".gz"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+
+    if stem.startswith("identity"):
+        return "identity"
+
+    return stem.rsplit("-", 1)[-1] if "-" in stem else stem
+
+
+def list_logs(
+    *,
+    process: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> dict:
+    """Все файлы логов с фильтрами по процессу и датам (по mtime)."""
+
+    directory = logs_dir()
+    entries: list[dict] = []
+    processes: set[str] = set()
+
+    if directory.is_dir():
+        for path in directory.iterdir():
+            if not path.is_file():
+                continue
+
+            if not path.name.endswith((".log", ".jsonl", ".log.gz", ".jsonl.gz")):
+                continue
+
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+
+            proc = _log_process_name(path.name)
+            processes.add(proc)
+            modified = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
+            day = modified.date().isoformat()
+
+            if process and proc != process:
+                continue
+            if date_from and day < date_from:
+                continue
+            if date_to and day > date_to:
+                continue
+
+            entries.append(
+                {
+                    "name": path.name,
+                    "process": proc,
+                    "size": info.st_size,
+                    "modified": modified.isoformat(timespec="seconds"),
+                }
+            )
+
+    entries.sort(key=lambda item: item["modified"], reverse=True)
+
+    return {
+        "directory": str(directory),
+        "processes": sorted(processes),
+        "files": entries,
+        "total_bytes": sum(item["size"] for item in entries),
+    }
+
+
+def read_log(name: str, *, tail: int = 2000) -> dict:
+    """Содержимое одного лога (последние ``tail`` строк), включая .gz."""
+
+    safe = Path(name).name
+
+    if not safe or safe != name:
+        raise ValueError("недопустимое имя файла лога")
+
+    path = logs_dir() / safe
+
+    if not path.is_file():
+        raise FileNotFoundError(name)
+
+    opener = gzip.open if safe.endswith(".gz") else open
+    lines: deque[str] = deque(maxlen=max(1, int(tail)))
+
+    with opener(path, "rt", encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            lines.append(line.rstrip("\n"))
+
+    return {
+        "name": safe,
+        "process": _log_process_name(safe),
+        "lines": list(lines),
+    }
+
+
+def compress_old_logs(*, days: int = 7) -> dict:
+    """Сжать gzip'ом логи старше ``days`` дней (освобождает место каталога)."""
+
+    directory = logs_dir()
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
+    compressed: list[str] = []
+    freed = 0
+
+    if not directory.is_dir():
+        return {"compressed": compressed, "freed_bytes": 0}
+
+    for path in sorted(directory.iterdir()):
+        if not path.is_file() or path.suffix not in {".log", ".jsonl"}:
+            continue
+
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+
+        if info.st_size < 65536:
+            continue
+
+        if datetime.fromtimestamp(info.st_mtime, tz=timezone.utc) >= cutoff:
+            continue
+
+        target = path.with_suffix(path.suffix + ".gz")
+
+        try:
+            with path.open("rb") as source, gzip.open(target, "wb") as sink:
+                shutil.copyfileobj(source, sink)
+        except OSError:
+            target.unlink(missing_ok=True)
+            continue
+
+        if target.stat().st_size >= info.st_size:
+            target.unlink(missing_ok=True)
+            continue
+
+        freed += info.st_size - target.stat().st_size
+        path.unlink()
+        compressed.append(target.name)
+
+    return {"compressed": compressed, "freed_bytes": freed}
 
 
 # --- inventory ---------------------------------------------------------------
@@ -604,7 +751,7 @@ def _safe_member(name: str) -> bool:
 def _in_place_destination(member: str) -> Path:
     """Where a member goes when it is restored over the working installation."""
 
-    if member.startswith("data/"):
+    if member.startswith("data/") or member.startswith("docs/"):
         return REPO / member
 
     if member == "env/scene-fingerprint.env":

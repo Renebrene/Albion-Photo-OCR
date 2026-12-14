@@ -1,4 +1,4 @@
-// Раздел СТАТИСТИКА технической страницы: сводка и месяцы.
+// Раздел СТАТИСТИКА технической страницы: сводка и данные по дате съёмки.
 // @vitest-environment happy-dom
 
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -14,19 +14,10 @@ const stats = {
   period_end: '2026-10-17T09:30:00',
   last_photo_at: '2026-10-17T09:30:00',
   last_video_at: '2026-09-02T12:00:00',
-  today_photos: 2,
-  today_videos: 1,
-  yesterday_photos: 3,
-  yesterday_videos: 0,
-  day_before_photos: 4,
-  day_before_videos: 2,
-  last_7_days_photos: 20,
-  last_7_days_videos: 3,
-  this_month_photos: 50,
-  this_month_videos: 4,
-  months: [
-    { month: '2026-09-01', photos: 10, videos: 1 },
-    { month: '2026-10-01', photos: 20, videos: 2 },
+  by_capture_date: [
+    { date: '2026-10-17', photos: 12, videos: 1, bytes: 5242880, addresses: 4, errors: 0 },
+    { date: '2026-10-16', photos: 30, videos: 0, bytes: 1048576, addresses: 7, errors: 2 },
+    { date: null, photos: 3, videos: 0, bytes: 2048, addresses: 1, errors: 3 },
   ],
 }
 
@@ -38,7 +29,7 @@ beforeEach(() => {
   }))
 })
 
-it('показывает последние загрузки, итоги и периоды', async () => {
+it('показывает последние загрузки, итоги и таблицу по дате съёмки', async () => {
   const wrapper = mount(MediaStatistics, {
     global: { plugins: [Quasar] },
   })
@@ -54,19 +45,15 @@ it('показывает последние загрузки, итоги и пе
   expect(text).toContain('326 фото · 9 видео')
   expect(text).toContain('01.04.2025 — 17.10.2026')
 
-  // Периоды: сегодня/вчера/позавчера/неделя/месяц.
-  expect(text).toContain('Сегодня')
-  expect(text).toContain('Вчера')
-  expect(text).toContain('Позавчера')
-  expect(text).toContain('За неделю')
-  expect(text).toContain('Текущий месяц')
-
-  // Месяцы: новые сверху.
-  expect(text).toContain('Октябрь 2026')
-  expect(text).toContain('Сентябрь 2026')
-  expect(text.indexOf('Октябрь 2026')).toBeLessThan(
-    text.indexOf('Сентябрь 2026'),
-  )
+  // Периодов и месяцев больше нет — одна таблица по дате съёмки.
+  expect(text).not.toContain('По периодам')
+  expect(text).not.toContain('Сегодня')
+  expect(text).toContain('По дате съёмки')
+  expect(text).toContain('17.10.2026')
+  expect(text).toContain('Общий объём')
+  expect(text).toContain('5.0 МБ')
+  expect(text).toContain('без даты съёмки')
+  expect(text).toContain('Ошибки файлов')
 
   wrapper.unmount()
 })

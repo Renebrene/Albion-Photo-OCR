@@ -59,6 +59,8 @@ from app.api.schemas import (
     AddressUpdate,
     ArbitrationRunRequest,
     ArchiveRequest,
+    AutomationTimerCreate,
+    AutomationTimerUpdate,
     AutomationUpdate,
     ClientAliasRequest,
     CollectionCreate,
@@ -3100,6 +3102,45 @@ def update_automation(request: AutomationUpdate):
         daily_time=request.daily_time,
         auto_qwen=request.auto_qwen,
     )
+
+
+@jobs_router.post(
+    "/v1/automation/timers",
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def create_automation_timer(request: AutomationTimerCreate):
+    try:
+        timers = automation.add_timer(request.time, enabled=request.enabled)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {"timers": timers}
+
+
+@jobs_router.put(
+    "/v1/automation/timers/{timer_id}",
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def update_automation_timer(timer_id: int, request: AutomationTimerUpdate):
+    try:
+        timers = automation.set_timer_enabled(timer_id, request.enabled)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return {"timers": timers}
+
+
+@jobs_router.delete(
+    "/v1/automation/timers/{timer_id}",
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def delete_automation_timer(timer_id: int):
+    try:
+        timers = automation.delete_timer(timer_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return {"timers": timers}
 
 
 @jobs_router.post(

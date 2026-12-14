@@ -648,7 +648,7 @@ onMounted(() => {
     <q-card-section class="row q-col-gutter-md">
       <!-- Слева: выбор папки и действия -->
       <div class="col-12 col-md-7">
-        <div class="text-subtitle2 q-mb-sm">Инспектор: папка с рабочими фотографиями</div>
+        <div class="text-subtitle2 q-mb-sm">Инспекция: папка с рабочими фотографиями</div>
 
         <q-input
           v-model="path"

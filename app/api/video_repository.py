@@ -249,6 +249,7 @@ def media_statistics() -> dict:
                 {"month": item[0], "photos": int(item[1]), "videos": int(item[2])}
                 for item in cur.fetchall()
             ]
+            by_capture_date = _by_capture_date(cur, has_video_table)
     names = (
         "photos", "videos", "period_start", "period_end", "today_photos", "today_videos",
         "yesterday_photos", "yesterday_videos", "day_before_photos", "day_before_videos",
@@ -264,7 +265,95 @@ def media_statistics() -> dict:
         for key, value in zip(names, row)
     }
     result["months"] = months
+    result["by_capture_date"] = by_capture_date
     return result
+
+
+def _by_capture_date(cur, has_video_table: bool) -> list[dict]:
+    """
+    Сводка по дате съёмки: фото, видео, объём, адреса по арбитражу, ошибки.
+
+    Адрес фото считается назначенным по арбитражу/override: сначала
+    ``photo_address_overrides``, иначе слепок последнего DONE-вердикта
+    HYBRID (арбитраж пишет финальный слепок туда же). distinct address_id
+    в день. Ошибки: последний DINO-прогон фото FAILED; строки без даты
+    съёмки (day IS NULL) — тоже ошибки данных. Видео в арбитраж не ходят,
+    их адреса не считаются.
+    """
+
+    video_part = (
+        """
+        SELECT v.taken_at::date AS day, 'video'::text AS kind,
+               v.size_bytes, NULL::int AS address_id,
+               (v.taken_at IS NULL)::int AS is_error
+        FROM public.video_assets AS v
+        """
+        if has_video_table
+        else "SELECT NULL::date AS day, 'video'::text AS kind, 0 AS size_bytes, NULL::int AS address_id, 0 AS is_error WHERE FALSE"
+    )
+    cur.execute(
+        f"""
+        WITH resolved AS (
+            SELECT p.taken_at::date AS day, 'photo'::text AS kind,
+                   p.size_bytes,
+                   COALESCE(
+                     o.address_id,
+                     (
+                       SELECT min(af.address_id)
+                       FROM public.address_fingerprints AS af
+                       WHERE af.active
+                         AND af.fingerprint_id = (
+                           SELECT h.hybrid_final_id
+                           FROM public.hybrid_results AS h
+                           WHERE h.photo_id = p.photo_id AND h.status = 'DONE'
+                           ORDER BY h.finished_at DESC NULLS LAST,
+                                    h.hybrid_run_id DESC
+                           LIMIT 1
+                         )
+                    )
+                   ) AS address_id,
+                   (
+                     (p.taken_at IS NULL)
+                     OR EXISTS (
+                       SELECT 1
+                       FROM public.dino_runs AS r
+                       WHERE r.photo_id = p.photo_id AND r.status = 'FAILED'
+                         AND NOT EXISTS (
+                           SELECT 1 FROM public.dino_runs AS ok
+                           WHERE ok.photo_id = p.photo_id AND ok.status = 'DONE'
+                             AND ok.finished_at > r.finished_at
+                         )
+                   )
+                   )::int AS is_error
+            FROM public.photos AS p
+            LEFT JOIN public.photo_address_overrides AS o
+                   ON o.photo_id = p.photo_id
+            UNION ALL
+            {video_part}
+        )
+        SELECT day,
+               count(*) FILTER (WHERE kind = 'photo'),
+               count(*) FILTER (WHERE kind = 'video'),
+               COALESCE(sum(size_bytes), 0),
+               count(DISTINCT address_id),
+               COALESCE(sum(is_error), 0)
+        FROM resolved
+        GROUP BY day
+        ORDER BY day DESC NULLS LAST
+        """
+    )
+
+    return [
+        {
+            "date": item[0].isoformat() if item[0] else None,
+            "photos": int(item[1]),
+            "videos": int(item[2]),
+            "bytes": int(item[3]),
+            "addresses": int(item[4]),
+            "errors": int(item[5]),
+        }
+        for item in cur.fetchall()
+    ]
 
 
 

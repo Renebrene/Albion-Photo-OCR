@@ -3,10 +3,13 @@ import { computed, onMounted, ref } from 'vue'
 
 import { fetchMediaStatistics } from '../api/client'
 
-const MONTH_NAMES = [
-  'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
-  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь',
-]
+function humanBytes(value) {
+  const num = Number(value) || 0
+  if (num < 1024) return `${num} Б`
+  if (num < 1024 ** 2) return `${(num / 1024).toFixed(1)} КБ`
+  if (num < 1024 ** 3) return `${(num / 1024 ** 2).toFixed(1)} МБ`
+  return `${(num / 1024 ** 3).toFixed(2)} ГБ`
+}
 
 const stats = ref(null)
 const error = ref(null)
@@ -46,10 +49,10 @@ function stamp(value) {
   return clock ? `${d}.${m}.${y} ${clock}` : `${d}.${m}.${y}`
 }
 
-function monthLabel(value) {
-  if (!value) return '—'
-  const [year, month] = String(value).split('-')
-  return `${MONTH_NAMES[Number(month) - 1] || month} ${year}`
+function captureDateLabel(value) {
+  if (!value) return 'без даты съёмки'
+  const [year, month, day] = String(value).split('-')
+  return `${day}.${month}.${year}`
 }
 
 function periodLabel() {
@@ -61,23 +64,8 @@ function periodLabel() {
   return `${day(start)} — ${day(end)}`
 }
 
-const rows = computed(() => {
-  const s = stats.value
-
-  if (!s) return []
-
-  return [
-    { label: 'Сегодня', photos: s.today_photos, videos: s.today_videos },
-    { label: 'Вчера', photos: s.yesterday_photos, videos: s.yesterday_videos },
-    { label: 'Позавчера', photos: s.day_before_photos, videos: s.day_before_videos },
-    { label: 'За неделю', photos: s.last_7_days_photos, videos: s.last_7_days_videos },
-    { label: 'Текущий месяц', photos: s.this_month_photos, videos: s.this_month_videos },
-  ]
-})
-
-const months = computed(() =>
-  (stats.value?.months || []).slice().reverse(),
-)
+// Данные по дате съёмки (taken_at из базы), свежайшие сверху.
+const captureRows = computed(() => stats.value?.by_capture_date || [])
 </script>
 
 <template>
@@ -138,63 +126,60 @@ const months = computed(() =>
         </div>
       </div>
 
-      <div class="row q-col-gutter-md">
-        <div class="col-12 col-md-5">
-          <q-card flat bordered>
-            <q-card-section>
-              <div class="text-subtitle2 q-mb-sm">По периодам</div>
-              <q-table
-                :rows="rows"
-                :columns="[
-                  { name: 'label', label: 'Период', field: 'label', align: 'left' },
-                  { name: 'photos', label: 'Фото', field: 'photos', align: 'right' },
-                  { name: 'videos', label: 'Видео', field: 'videos', align: 'right' },
-                ]"
-                row-key="label"
-                dense
-                flat
-                hide-bottom
-                :pagination="{ rowsPerPage: 0 }"
-              />
-            </q-card-section>
-          </q-card>
-        </div>
-
-        <div class="col-12 col-md-7">
-          <q-card flat bordered>
-            <q-card-section>
-              <div class="text-subtitle2 q-mb-sm">
-                Месяцы ({{ months.length }})
-              </div>
-              <q-table
-                :rows="months"
-                :columns="[
-                  {
-                    name: 'month',
-                    label: 'Месяц',
-                    field: (row) => monthLabel(row.month),
-                    align: 'left',
-                    sortable: false,
-                  },
-                  { name: 'photos', label: 'Фото', field: 'photos', align: 'right' },
-                  { name: 'videos', label: 'Видео', field: 'videos', align: 'right' },
-                  {
-                    name: 'total',
-                    label: 'Всего',
-                    field: (row) => row.photos + row.videos,
-                    align: 'right',
-                  },
-                ]"
-                row-key="month"
-                dense
-                flat
-                hide-bottom
-                :pagination="{ rowsPerPage: 0 }"
-              />
-            </q-card-section>
-          </q-card>
-        </div>
-      </div>
+      <q-card flat bordered>
+        <q-card-section>
+          <div class="text-subtitle2 q-mb-sm">
+            По дате съёмки ({{ captureRows.length }} дн.)
+          </div>
+          <div class="text-caption text-grey q-mb-sm">
+            Адреса — distinct адресов по арбитражу в этот день; ошибки — фото,
+            чей последний DINO-прогон FAILED, и записи без даты съёмки.
+          </div>
+          <q-table
+            :rows="captureRows"
+            :columns="[
+              {
+                name: 'date',
+                label: 'Дата съёмки',
+                field: (row) => captureDateLabel(row.date),
+                align: 'left',
+                sortable: false,
+              },
+              { name: 'photos', label: 'Фото', field: 'photos', align: 'right' },
+              { name: 'videos', label: 'Видео', field: 'videos', align: 'right' },
+              {
+                name: 'bytes',
+                label: 'Общий объём',
+                field: (row) => humanBytes(row.bytes),
+                align: 'right',
+              },
+              { name: 'addresses', label: 'Адреса', field: 'addresses', align: 'right' },
+              {
+                name: 'errors',
+                label: 'Ошибки файлов',
+                field: 'errors',
+                align: 'right',
+              },
+            ]"
+            row-key="date"
+            dense
+            flat
+            hide-bottom
+            :pagination="{ rowsPerPage: 0 }"
+          >
+            <template #body-cell-errors="props">
+              <q-td :props="props">
+                <span :class="props.row.errors ? 'text-negative text-weight-medium' : ''">
+                  {{ props.row.errors }}
+                </span>
+              </q-td>
+            </template>
+          </q-table>
+          <div v-if="!captureRows.length" class="text-caption text-grey q-mt-sm">
+            Данных по дате съёмки нет.
+          </div>
+        </q-card-section>
+      </q-card>
     </template>
   </div>
 </template>

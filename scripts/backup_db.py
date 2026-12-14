@@ -6,9 +6,9 @@ then atomically published. A JSON manifest records the database name, size,
 timestamp and dump version.
 
 Retention keeps:
-  * the newest --keep-daily dumps (default 14),
-  * the newest dump of each ISO week (--keep-weekly, default 8),
-  * the newest dump of each month (--keep-monthly, default 6).
+  * the newest --keep-daily dumps (default 5),
+  * the newest dump of each ISO week (--keep-weekly, default 0),
+  * the newest dump of each month (--keep-monthly, default 0).
 Nothing is deleted unless it is older than the union of those sets.
 
 The target directory is created only when it is safe: a missing directory is
@@ -167,9 +167,9 @@ def select_retention(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_DIR)
-    parser.add_argument("--keep-daily", type=int, default=14)
-    parser.add_argument("--keep-weekly", type=int, default=8)
-    parser.add_argument("--keep-monthly", type=int, default=6)
+    parser.add_argument("--keep-daily", type=int, default=5)
+    parser.add_argument("--keep-weekly", type=int, default=0)
+    parser.add_argument("--keep-monthly", type=int, default=0)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--allow-same-filesystem", action="store_true")

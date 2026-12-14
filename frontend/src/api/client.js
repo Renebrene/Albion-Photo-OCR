@@ -1042,6 +1042,18 @@ export function runAutomation(force = false) {
   return postJson(`${BASE}/v1/automation/run?force=${force}`, {})
 }
 
+export function addAutomationTimer(time, enabled = true) {
+  return postJson(`${BASE}/v1/automation/timers`, { time, enabled })
+}
+
+export function updateAutomationTimer(timerId, enabled) {
+  return putJson(`${BASE}/v1/automation/timers/${timerId}`, { enabled })
+}
+
+export function deleteAutomationTimer(timerId) {
+  return deleteJson(`${BASE}/v1/automation/timers/${timerId}`)
+}
+
 export function fetchDataStorage() {
   return getJson(`${BASE}/v1/data/storage`)
 }
@@ -1097,6 +1109,48 @@ export function runRestoreNow(payload) {
 
 export function saveBackupSettings(payload) {
   return putJson(`${BASE}/v1/backup/settings`, payload)
+}
+
+/** Скачать файл бэкапа (дамп, манифест JSON или архив) с авторизацией. */
+export async function downloadBackupFile(name) {
+  const response = await fetch(
+    `${BASE}/v1/backup/download/${encodeURIComponent(name)}`,
+    { headers: authHeaders() },
+  )
+
+  if (!response.ok) {
+    throw new Error(`Не удалось скачать бэкап (код ${response.status})`)
+  }
+
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+// Логи процессов: список с фильтрами, просмотр файла, сжатие старых.
+export function fetchLogs({ process = '', dateFrom = '', dateTo = '' } = {}) {
+  const params = new URLSearchParams()
+  if (process) params.set('process', process)
+  if (dateFrom) params.set('date_from', dateFrom)
+  if (dateTo) params.set('date_to', dateTo)
+  const query = params.toString()
+  return getJson(`${BASE}/v1/logs${query ? `?${query}` : ''}`)
+}
+
+export function fetchLogContent(name, tail = 2000) {
+  return getJson(
+    `${BASE}/v1/logs/content?name=${encodeURIComponent(name)}&tail=${tail}`,
+  )
+}
+
+export function compressLogs(days = 7) {
+  return postJson(`${BASE}/v1/logs/compress`, { days })
 }
 
 export async function fetchDataExport(format = 'json') {

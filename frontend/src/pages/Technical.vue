@@ -18,7 +18,9 @@ import FingerprintsList from '../components/FingerprintsList.vue'
 import RecognitionQuality from '../components/RecognitionQuality.vue'
 import LastRun from '../components/LastRun.vue'
 import MediaStatistics from '../components/MediaStatistics.vue'
-import DataModule from '../components/DataModule.vue'
+import BackupModule from '../components/BackupModule.vue'
+import LogsModule from '../components/LogsModule.vue'
+import StorageMaintenance from '../components/StorageMaintenance.vue'
 import Automation from '../components/Automation.vue'
 import DisplaySettings from '../components/DisplaySettings.vue'
 import AddressDirectory from '../components/AddressDirectory.vue'
@@ -85,7 +87,8 @@ const canEditClients = computed(() =>
       class="text-primary q-mb-sm technical-tabs"
     >
       <span class="tab-sep" />
-      <q-tab name="ingest" icon="folder_open" label="Инспектор" />
+      <q-tab name="automation" icon="schedule" label="Автоматизация" />
+      <q-tab name="ingest" icon="folder_open" label="Инспекция" />
       <q-tab name="ocr_number" icon="qr_code" label="Нумерация" />
       <q-tab name="processing" icon="play_circle" label="Сортировка" />
       <q-tab name="arbitration" icon="gavel" label="Арбитраж" />
@@ -93,12 +96,10 @@ const canEditClients = computed(() =>
       <q-tab name="qwen" icon="auto_awesome" label="Описание" />
       <q-tab name="refine" icon="tune" label="Уточнение" />
       <span class="tab-sep" />
-      <q-tab name="automation" icon="schedule" label="Автоматизация" />
       <q-tab name="last_run" icon="history" label="Последний запуск" />
       <q-tab name="statistics" icon="insights" label="Статистика" />
       <q-tab name="system" icon="monitor_heart" label="Система" />
       <q-tab name="base" icon="tune" label="Настройки" />
-      <q-tab name="data" icon="storage" label="Данные" />
       <span class="tab-sep" />
       <q-tab name="fingerprints" icon="fingerprint" label="Слепки" />
       <q-tab name="addresses" icon="place" label="Адреса" />
@@ -143,7 +144,24 @@ const canEditClients = computed(() =>
       </q-tab-panel>
 
       <q-tab-panel name="base">
-        <BaseSettings />
+        <div class="column q-gutter-md">
+          <BaseSettings />
+          <q-card flat bordered>
+            <q-card-section>
+              <BackupModule />
+            </q-card-section>
+          </q-card>
+          <q-card flat bordered>
+            <q-card-section>
+              <StorageMaintenance />
+            </q-card-section>
+          </q-card>
+          <q-card flat bordered>
+            <q-card-section>
+              <LogsModule />
+            </q-card-section>
+          </q-card>
+        </div>
       </q-tab-panel>
 
       <q-tab-panel name="fingerprints">
@@ -204,9 +222,6 @@ const canEditClients = computed(() =>
         <VisitsAdmin />
       </q-tab-panel>
 
-      <q-tab-panel name="data">
-        <DataModule />
-      </q-tab-panel>
     </q-tab-panels>
   </q-page>
 </template>

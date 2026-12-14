@@ -17,6 +17,96 @@ from app.backup import service
 
 
 ENV_MEMBER = "env/scene-fingerprint.env"
+
+
+def test_list_logs_filters_by_process_and_date(tmp_path, monkeypatch):
+    import os
+    import time as time_mod
+    from datetime import datetime, timedelta
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(service, "logs_dir", lambda: logs)
+
+    recent = logs / "20-pipeline.log"
+    recent.write_text("line\n", encoding="utf-8")
+    old = logs / "10-sort.log"
+    old.write_text("x" * 10, encoding="utf-8")
+    old_ts = (datetime.now() - timedelta(days=10)).timestamp()
+    os.utime(old, (old_ts, old_ts))
+    gz = logs / "11-qwen.log.gz"
+    gz.write_bytes(b"not really gz")
+
+    listed = service.list_logs()
+    assert listed["processes"] == ["pipeline", "qwen", "sort"]
+    assert {item["name"] for item in listed["files"]} == {
+        "20-pipeline.log", "10-sort.log", "11-qwen.log.gz",
+    }
+
+    only_sort = service.list_logs(process="sort")
+    assert [item["name"] for item in only_sort["files"]] == ["10-sort.log"]
+
+    from_date = (datetime.now() - timedelta(days=5)).date().isoformat()
+    recent_only = service.list_logs(date_from=from_date)
+    assert "10-sort.log" not in {item["name"] for item in recent_only["files"]}
+
+    assert time_mod.monotonic() > 0  # sanity
+
+
+def test_read_log_tail_and_gzip(tmp_path, monkeypatch):
+    import gzip
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(service, "logs_dir", lambda: logs)
+
+    plain = logs / "30-ingest.log"
+    plain.write_text("\n".join(f"line {i}" for i in range(10)) + "\n", encoding="utf-8")
+    assert service.read_log("30-ingest.log", tail=3)["lines"] == [
+        "line 7", "line 8", "line 9",
+    ]
+
+    packed = logs / "maint.log.gz"
+    with gzip.open(packed, "wt", encoding="utf-8") as stream:
+        stream.write("a\nb\n")
+
+    content = service.read_log("maint.log.gz")
+    assert content["lines"] == ["a", "b"]
+    assert content["process"] == "maint"
+
+    with pytest.raises(FileNotFoundError):
+        service.read_log("missing.log")
+
+    with pytest.raises(ValueError):
+        service.read_log("../secret.log")
+
+
+def test_compress_old_logs_gzips_aged_files(tmp_path, monkeypatch):
+    import gzip as gzip_mod
+    import os
+    from datetime import datetime, timedelta
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(service, "logs_dir", lambda: logs)
+
+    aged = logs / "40-pipeline.log"
+    aged.write_text("x\n" * 5000, encoding="utf-8")  # >64 КБ за счёт строк
+    aged.write_bytes(b"y" * 200_000)
+    old_ts = (datetime.now() - timedelta(days=30)).timestamp()
+    os.utime(aged, (old_ts, old_ts))
+
+    fresh = logs / "41-pipeline.log"
+    fresh.write_bytes(b"z" * 200_000)
+
+    result = service.compress_old_logs(days=7)
+
+    assert result["compressed"] == ["40-pipeline.log.gz"]
+    assert result["freed_bytes"] > 0
+    assert not aged.exists()
+    assert fresh.exists()
+    with gzip_mod.open(logs / "40-pipeline.log.gz", "rb") as stream:
+        assert stream.read(1) == b"y"
 FINGERPRINT_MEMBER = "data/fingerprints/56_v33/faiss.index"
 MODEL_MEMBER = "models/dinov2/config.json"
 DETECTOR_MEMBER = "models/data/yolov8s-worldv2.pt"
@@ -280,7 +370,7 @@ def test_retention_defaults_and_clamps(monkeypatch):
     assert service.retention() == service.DEFAULT_RETENTION
 
     monkeypatch.setattr(service, "_stored", lambda: {"retention": {"keep_daily": 0, "keep_weekly": 3, "keep_monthly": -5}})
-    assert service.retention() == {"keep_daily": 14, "keep_weekly": 3, "keep_monthly": 6}
+    assert service.retention() == {"keep_daily": 5, "keep_weekly": 3, "keep_monthly": 0}
 
     monkeypatch.setattr(service, "_stored", lambda: {"retention": {"keep_daily": "много", "keep_weekly": True}})
     assert service.retention() == service.DEFAULT_RETENTION

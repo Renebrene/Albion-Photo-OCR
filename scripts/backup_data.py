@@ -136,6 +136,9 @@ def _sources(
         ("data/fingerprints", data_dir / "fingerprints"),
         ("data/logs", data_dir / "logs"),
         ("data/reports", data_dir / "reports"),
+        # Описание пайплайна и требования (docs/*.md) — часть конфигурации
+        # установки: без них бэкап не восстанавливает «как был устроен проект».
+        ("docs", REPO / "docs"),
         ("env/scene-fingerprint.env", env_file),
     ]
 
@@ -221,8 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_DIR)
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE)
-    parser.add_argument("--keep-daily", type=int, default=14)
-    parser.add_argument("--keep-monthly", type=int, default=6)
+    parser.add_argument("--keep-daily", type=int, default=5)
+    parser.add_argument("--keep-monthly", type=int, default=0)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--allow-same-filesystem", action="store_true")
@@ -292,6 +295,13 @@ def main(argv: list[str] | None = None) -> int:
         "sha256": digest,
         "with_models": bool(args.with_models),
         "sources": [{"name": name, "path": str(path)} for name, path in sources],
+        # Информация о сервере-источнике: где крутился этот бэкап.
+        "server": {
+            "hostname": __import__("socket").gethostname(),
+            "platform": __import__("platform").platform(),
+            "python": __import__("platform").python_version(),
+            "repo": str(REPO),
+        },
     }
     target.with_suffix(target.suffix + ".json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"

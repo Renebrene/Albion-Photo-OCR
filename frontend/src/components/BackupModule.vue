@@ -12,6 +12,7 @@ import { computed, onMounted, ref } from 'vue'
 import { Dialog, Notify } from 'quasar'
 
 import {
+  downloadBackupFile,
   fetchBackupArchive,
   fetchBackupStatus,
   fetchJob,
@@ -38,7 +39,7 @@ const jobKind = ref(null)
 const progress = ref(null)
 
 const dirDraft = ref('')
-const retentionDraft = ref({ keep_daily: 14, keep_weekly: 8, keep_monthly: 6 })
+const retentionDraft = ref({ keep_daily: 5, keep_weekly: 0, keep_monthly: 0 })
 const savingSettings = ref(false)
 
 const archiveOpen = ref(false)
@@ -282,6 +283,14 @@ async function restoreSelected() {
   await restoreFiles(backup, { inPlace: false, members })
 }
 
+async function downloadBackup(backup) {
+  try {
+    await downloadBackupFile(backup.name)
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+  }
+}
+
 async function saveSettings() {
   savingSettings.value = true
 
@@ -512,6 +521,42 @@ onMounted(load)
         </q-card-section>
       </q-card>
 
+      <!-- Что сохраняется: описание под модулем ручного бэкапа. -->
+      <q-card flat bordered>
+        <q-card-section>
+          <div class="text-subtitle2 q-mb-sm">Что сохраняется в резервной копии</div>
+          <div class="text-caption text-grey-8">
+            <p class="q-mt-none q-mb-xs">
+              <b>База данных (дамп PostgreSQL).</b> Вся рабочая база целиком:
+              настройки всех вкладок и интерфейсов пользователей
+              (app_settings, интерфейс на пользователя), справочник адресов и
+              слепков с их настройками, описание пайплайна в настройках,
+              результаты распознавания (DINO/HYBRID/QWEN/OCR), история прогонов
+              и путей оригиналов (source_path — ссылки на то, где лежат файлы
+              оригиналов).
+            </p>
+            <p class="q-mb-xs">
+              <b>Файлы данных (архив).</b> Слепки (data/fingerprints), логи
+              прогонов, отчёты, описание пайплайна (docs/*.md) и env-файл
+              сервера; в манифесте архива — информация о сервере (хост,
+              платформа, пути источников). Модели — только по отметке выше.
+            </p>
+            <p class="q-mb-xs">
+              <b>Не сохраняется.</b> Превью, кропы и сами оригиналы: они
+              восстанавливаются Инспекцией и пересозданием превью/кропов.
+            </p>
+            <p class="q-mb-none">
+              <b>Хранение.</b> Копии лежат в каталоге выше; по умолчанию
+              хранится 5 конфигураций (keep_daily=5, недели/месяцы — 0):
+              следующее создание затирает самую раннюю. Минимум одна копия не
+              удаляется никогда (keep_daily ≥ 1). Автобекап — ежедневно по
+              таймеру systemd (см. «Расписание» выше). Скачать можно любой
+              файл: SQL-дамп базы, JSON-манифест или архив данных.
+            </p>
+          </div>
+        </q-card-section>
+      </q-card>
+
       <!-- Список бэкапов и восстановление -->
       <q-card flat bordered>
         <q-card-section>
@@ -547,6 +592,14 @@ onMounted(load)
                     {{ backup.sha256 ? backup.sha256.slice(0, 12) + '…' : '—' }}
                   </td>
                   <td class="text-right">
+                    <q-btn
+                      dense
+                      flat
+                      color="primary"
+                      icon="download"
+                      label="Скачать"
+                      @click="downloadBackup(backup)"
+                    />
                     <template v-if="canManage">
                       <q-btn
                         v-if="backup.kind === 'database'"
