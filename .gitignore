@@ -101,3 +101,6 @@ deploy/windows/data/
 deploy/windows/photos/*
 !deploy/windows/photos/README.txt
 !deploy/windows/.env.demo.example
+
+# Pylon experiment workdir (separate sqlite/crops, not source)
+pylon-work/
