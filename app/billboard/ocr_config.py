@@ -19,7 +19,10 @@
 
 from __future__ import annotations
 
+import json
 import os
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from app import settings_store
@@ -40,27 +43,58 @@ OCR_NUMBER_NUMBERING_ONLY_ADDRESS_IDS_KEY = "ocr_number_numbering_only_address_i
 OCR_NUMBER_SCAN_ONLY_NEW_KEY = "ocr_number_scan_only_new"
 OCR_NUMBER_PROVIDER_KEY = "ocr_number_provider"
 OCR_NUMBER_MODEL_KEY = "ocr_number_model"
+OCR_NUMBER_BASE_URL_KEY = "ocr_number_base_url"
+OCR_NUMBER_API_KEY_KEY = "ocr_number_api_key"
 
-DEFAULT_ENABLED = False
-DEFAULT_MODE = "off"
+# Снимок рабочих настроек этапа (14.12.2026): именно эти значения считаются
+# «заводскими». Кнопка «Вернуть настройки по умолчанию» записывает их обратно
+# в app_settings; файл читается один раз и остаётся источником истины.
+_DEFAULTS_FILE = Path(__file__).with_name("ocr_number_defaults.json")
+
+
+@lru_cache(maxsize=1)
+def _defaults() -> dict:
+    try:
+        with _DEFAULTS_FILE.open(encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _default(key: str, fallback: Any) -> Any:
+    value = _defaults().get(key, fallback)
+    return fallback if value is None else value
+
+
+DEFAULT_ENABLED = bool(_default("enabled", False))
+DEFAULT_MODE = str(_default("mode", "off"))
 # Массово принятый прогон (аудит 07.12.2026, 42 923 фото): qwen3-vl:2b, GPU, strip.
-DEFAULT_BACKEND = "qwen"
-DEFAULT_VARIANTS = ["strip"]
+DEFAULT_BACKEND = str(_default("backend", "qwen"))
+DEFAULT_VARIANTS = list(_default("variants", ["strip"]))
 # 0 — «половина ядер»: CPU-параллелизм подбирается под машину, а не
 # фиксируется единицей. Один процесс на 2 ядра оставляет запас API/БД.
-DEFAULT_WORKERS = 0
-DEFAULT_GPU_RATIO = 0.5
-DEFAULT_ENHANCE = "auto"
+DEFAULT_WORKERS = int(_default("workers", 0))
+DEFAULT_GPU_RATIO = float(_default("gpu_ratio", 0.5))
+DEFAULT_ENHANCE = str(_default("enhance", "auto"))
 VALID_ENHANCE = ("off", "auto", "always")
-DEFAULT_GPU = False
-DEFAULT_DEVICE = "gpu"
-DEFAULT_ADDRESS_IDS: list[int] = []
-DEFAULT_RUN_AFTER_SORT = True
-DEFAULT_NUMBERING_ONLY_ENABLED = False
-DEFAULT_NUMBERING_ONLY_ADDRESS_IDS: list[int] = []
-DEFAULT_SCAN_ONLY_NEW = False
-DEFAULT_PROVIDER = "ollama"
-DEFAULT_MODEL = "qwen3-vl:2b-instruct"
+DEFAULT_DEVICE = str(_default("device", "gpu"))
+DEFAULT_GPU = DEFAULT_DEVICE == "gpu"
+DEFAULT_ADDRESS_IDS: list[int] = [
+    int(item) for item in (_default("address_ids", []) or [])
+    if str(item).strip().isdigit()
+]
+DEFAULT_RUN_AFTER_SORT = bool(_default("run_after_sort", True))
+DEFAULT_NUMBERING_ONLY_ENABLED = bool(_default("numbering_only_enabled", False))
+DEFAULT_NUMBERING_ONLY_ADDRESS_IDS: list[int] = [
+    int(item)
+    for item in (_default("numbering_only_address_ids", []) or [])
+    if str(item).strip().isdigit()
+]
+DEFAULT_SCAN_ONLY_NEW = bool(_default("scan_only_new", False))
+DEFAULT_PROVIDER = str(_default("provider", "ollama"))
+DEFAULT_MODEL = str(_default("model", "qwen3-vl:2b-instruct"))
+DEFAULT_BASE_URL = str(_default("base_url", ""))
 
 VALID_MODES = ("off", "all", "disputed", "addresses")
 VALID_BACKENDS = ("qwen", "paddle", "both")
@@ -289,7 +323,12 @@ def resolve_settings() -> dict:
         ),
         "provider": resolve_ocr_provider(),
         "model": resolve_ocr_model(),
+        "base_url": resolve_ocr_base_url(),
+        "api_key_set": bool(resolve_ocr_api_key()),
+        "api_key_hint": mask_api_key(resolve_ocr_api_key()),
         "providers": list(VALID_PROVIDERS),
+        "default_enabled": DEFAULT_ENABLED,
+        "default_mode": DEFAULT_MODE,
         "default_backend": DEFAULT_BACKEND,
         "default_variants": list(DEFAULT_VARIANTS),
         "default_device": DEFAULT_DEVICE,
@@ -297,10 +336,45 @@ def resolve_settings() -> dict:
         "default_enhance": DEFAULT_ENHANCE,
         "enhance_modes": list(VALID_ENHANCE),
         "default_workers": default_workers(),
+        "default_provider": DEFAULT_PROVIDER,
+        "default_model": DEFAULT_MODEL,
+        "default_base_url": DEFAULT_BASE_URL,
+        "default_numbering_only_enabled": DEFAULT_NUMBERING_ONLY_ENABLED,
+        "default_numbering_only_address_ids": list(DEFAULT_NUMBERING_ONLY_ADDRESS_IDS),
+        "default_scan_only_new": DEFAULT_SCAN_ONLY_NEW,
         "modes": list(VALID_MODES),
-        "backends": list(VALID_BACKENDS),
+        # Бэкенд больше не выбирается в UI: всегда основной (qwen).
+        "backends": [DEFAULT_BACKEND],
         "devices": list(VALID_DEVICES),
     }
+
+
+def reset_settings() -> dict:
+    """Вернуть настройки этапа к запомненному снимку (ocr_number_defaults.json)."""
+
+    settings_store.set_value(OCR_NUMBER_ENABLED_KEY, DEFAULT_ENABLED)
+    settings_store.set_value(OCR_NUMBER_MODE_KEY, DEFAULT_MODE)
+    settings_store.set_value(OCR_NUMBER_BACKEND_KEY, DEFAULT_BACKEND)
+    settings_store.set_value(OCR_NUMBER_VARIANTS_KEY, list(DEFAULT_VARIANTS))
+    settings_store.set_value(OCR_NUMBER_WORKERS_KEY, DEFAULT_WORKERS)
+    settings_store.set_value(OCR_NUMBER_DEVICE_KEY, DEFAULT_DEVICE)
+    settings_store.set_value(OCR_NUMBER_GPU_RATIO_KEY, DEFAULT_GPU_RATIO)
+    settings_store.set_value(OCR_NUMBER_ENHANCE_KEY, DEFAULT_ENHANCE)
+    settings_store.set_value(OCR_NUMBER_ADDRESS_IDS_KEY, list(DEFAULT_ADDRESS_IDS))
+    settings_store.set_value(
+        OCR_NUMBER_NUMBERING_ONLY_ENABLED_KEY, DEFAULT_NUMBERING_ONLY_ENABLED
+    )
+    settings_store.set_value(
+        OCR_NUMBER_NUMBERING_ONLY_ADDRESS_IDS_KEY,
+        list(DEFAULT_NUMBERING_ONLY_ADDRESS_IDS),
+    )
+    settings_store.set_value(OCR_NUMBER_RUN_AFTER_SORT_KEY, DEFAULT_RUN_AFTER_SORT)
+    settings_store.set_value(OCR_NUMBER_SCAN_ONLY_NEW_KEY, DEFAULT_SCAN_ONLY_NEW)
+    settings_store.set_value(OCR_NUMBER_PROVIDER_KEY, DEFAULT_PROVIDER)
+    settings_store.set_value(OCR_NUMBER_MODEL_KEY, DEFAULT_MODEL)
+    settings_store.set_value(OCR_NUMBER_BASE_URL_KEY, DEFAULT_BASE_URL)
+    settings_store.set_value(OCR_NUMBER_API_KEY_KEY, "")
+    return resolve_settings()
 
 
 def set_enabled(enabled: object) -> bool:
@@ -425,6 +499,56 @@ def resolve_ocr_model() -> str:
         or _os.getenv("SCENE_QWEN_MODEL")
         or "qwen3-vl:4b-instruct"
     )
+
+
+def set_ocr_base_url(base_url: object) -> str:
+    value = str(base_url or "").strip().rstrip("/")
+    settings_store.set_value(OCR_NUMBER_BASE_URL_KEY, value)
+    return value
+
+
+def resolve_ocr_base_url() -> str:
+    """Base URL облачного OCR; пусто — берём Base URL из настроек QWEN."""
+
+    value = str(_raw_setting(OCR_NUMBER_BASE_URL_KEY) or "").strip().rstrip("/")
+    if value:
+        return value
+    try:
+        from app.qwen import processor as app_qwen
+
+        return str(app_qwen.resolve_settings().get("base_url") or "").rstrip("/")
+    except Exception:  # noqa: BLE001 - облачный OCR необязателен
+        return ""
+
+
+def set_ocr_api_key(api_key: object) -> str:
+    """Пустая строка очищает ключ; None в API означает «не менять»."""
+
+    value = str(api_key or "")
+    settings_store.set_value(OCR_NUMBER_API_KEY_KEY, value)
+    return value
+
+
+def resolve_ocr_api_key() -> str:
+    """API-ключ облачного OCR; пусто — берём ключ из настроек QWEN."""
+
+    value = str(_raw_setting(OCR_NUMBER_API_KEY_KEY) or "")
+    if value:
+        return value
+    try:
+        from app.qwen import processor as app_qwen
+
+        return str(app_qwen.resolve_settings().get("api_key") or "")
+    except Exception:  # noqa: BLE001 - облачный OCR необязателен
+        return ""
+
+
+def mask_api_key(api_key: str) -> str | None:
+    if not api_key:
+        return None
+    if len(api_key) <= 8:
+        return "…" + api_key[-2:]
+    return "…" + api_key[-4:]
 
 
 def set_scan_only_new(enabled: object) -> bool:

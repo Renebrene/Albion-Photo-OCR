@@ -115,6 +115,57 @@ def test_select_photo_ids_window_uses_registration_time(monkeypatch):
     ]
 
 
+def test_defaults_snapshot_and_reset_restore_working_settings(monkeypatch):
+    """Снимок текущих настроек — заводские значения для кнопки «Вернуть»."""
+
+    store: dict = {}
+
+    monkeypatch.setattr(
+        ocr_config.settings_store, "get", lambda key, default=None: store.get(key, default)
+    )
+    monkeypatch.setattr(
+        ocr_config.settings_store, "set_value", lambda key, value: store.__setitem__(key, value)
+    )
+
+    # Испорченные значения: reset обязан вернуть снимок.
+    store["ocr_number_enabled"] = False
+    store["ocr_number_mode"] = "off"
+    store["ocr_number_backend"] = "paddle"
+    store["ocr_number_numbering_only_address_ids"] = [1]
+
+    restored = ocr_config.reset_settings()
+
+    assert restored["enabled"] == ocr_config.DEFAULT_ENABLED
+    assert restored["mode"] == ocr_config.DEFAULT_MODE
+    assert restored["backend"] == ocr_config.DEFAULT_BACKEND == "qwen"
+    assert restored["numbering_only_address_ids"] == list(
+        ocr_config.DEFAULT_NUMBERING_ONLY_ADDRESS_IDS
+    )
+    assert store["ocr_number_backend"] == "qwen"
+
+
+def test_optional_cloud_credentials_stored_for_ocr(monkeypatch):
+    store: dict = {}
+
+    monkeypatch.setattr(
+        ocr_config.settings_store, "get", lambda key, default=None: store.get(key, default)
+    )
+    monkeypatch.setattr(
+        ocr_config.settings_store, "set_value", lambda key, value: store.__setitem__(key, value)
+    )
+
+    ocr_config.set_ocr_base_url("https://ocr.example/v1/")
+    ocr_config.set_ocr_api_key("secret-token")
+
+    assert ocr_config.resolve_ocr_base_url() == "https://ocr.example/v1"
+    assert ocr_config.resolve_ocr_api_key() == "secret-token"
+    assert ocr_config.resolve_settings()["api_key_hint"] == "…oken"
+
+    # Пустая строка очищает ключ: дальше используется значение QWEN.
+    ocr_config.set_ocr_api_key("")
+    assert store["ocr_number_api_key"] == ""
+
+
 def test_read_region_result_marks_disagreement_for_manual_review():
     rows = [
         {
@@ -483,6 +534,29 @@ def test_qwen_backend_sends_num_gpu(monkeypatch):
     assert options["num_gpu"] == 0
     assert options["temperature"] == 0
     assert options["num_predict"] == 60
+
+
+def test_manual_ocr_run_blocked_during_pipeline(monkeypatch):
+    # Ручной запуск нумерации во время «Обновления базы» запрещён (409):
+    # прогон сам ставит OCR-задания по новым правилам.
+    import pytest
+    from fastapi import HTTPException
+
+    from app.api.routes import run_ocr_number
+    from app.api.schemas import OcrNumberRunRequest
+    from app.runs import coordination
+
+    monkeypatch.setattr(
+        coordination,
+        "active_operation",
+        lambda: {"kind": "pipeline", "run_id": 50, "stage": "OCR"},
+    )
+
+    with pytest.raises(HTTPException) as excinfo:
+        run_ocr_number(OcrNumberRunRequest(photo_ids=["PH_a"]))
+
+    assert excinfo.value.status_code == 409
+    assert "обновление базы" in excinfo.value.detail
 
 
 def test_qwen_backend_omits_num_gpu_when_none(monkeypatch):

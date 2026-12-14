@@ -255,7 +255,10 @@ def _execute(job: dict) -> dict:
     if job_type == "PHOTO_PREVIEW":
         from app.preview.queue import run_photo_preview
 
-        return run_photo_preview(str(payload["photo_id"]))
+        return run_photo_preview(
+            str(payload["photo_id"]),
+            force_small=bool(payload.get("force_small")),
+        )
 
     if job_type == "BILLBOARD_DETECT":
         from app.billboard.pipeline import run_detect

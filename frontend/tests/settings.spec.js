@@ -483,7 +483,9 @@ describe('Settings.vue', () => {
     const wrapper = mountSettings()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Сохранено: qwen3-vl:4b-instruct')
+    // У локальной модели имя и так видно в поле выбора — вторая подпись
+    // «Сохранено: …» дублировала бы его.
+    expect(wrapper.text()).not.toContain('Сохранено: qwen3-vl:4b-instruct')
 
     const modelSelect = wrapper
       .findAllComponents(QSelect)
@@ -494,7 +496,7 @@ describe('Settings.vue', () => {
 
     // Модель запоминается сразу при выборе, без кнопки «Сохранить».
     expect(updated).toContainEqual({ model: 'ling-3.0-flash-vl' })
-    expect(wrapper.text()).toContain('Сохранено: ling-3.0-flash-vl')
+    expect(wrapper.text()).not.toContain('Сохранено: ling-3.0-flash-vl')
   })
 
   it('keeps the billboard crop setting read-only for a Manager', async () => {

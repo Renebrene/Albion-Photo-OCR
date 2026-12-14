@@ -128,13 +128,10 @@ def _backend_list(
         timeout = float(os.getenv("OCR_NUMBER_QWEN_TIMEOUT") or "120")
 
         if provider_name == "openai":
-            # OpenAI-compatible (cloud/local /v1): base_url + api_key из
-            # настроек QWEN; модель — из настроек Нумерации (ocr_number_model).
-            from app.qwen import processor as app_qwen
-
-            qwen_settings = app_qwen.resolve_settings()
-            base_url = str(qwen_settings.get("base_url") or "").strip().rstrip("/")
-            api_key = str(qwen_settings.get("api_key") or "")
+            # OpenAI-compatible (cloud/local /v1): Base URL и токен — из
+            # настроек Нумерации; если там пусто, используются значения QWEN.
+            base_url = ocr_config.resolve_ocr_base_url().strip().rstrip("/")
+            api_key = ocr_config.resolve_ocr_api_key()
             backends.append(
                 QwenOpenAIBackend(
                     model=str(config["qwen"]["model"]),

@@ -595,6 +595,9 @@ class OcrNumberSettingsUpdate(BaseModel):
     provider: str | None = Field(default=None, pattern="^(ollama|openai)$")
     # Модель OCR; пусто — по умолчанию (OCR_NUMBER_QWEN_MODEL / SCENE_QWEN_MODEL).
     model: str | None = None
+    # Облачный OCR: Base URL и API-ключ (None — не менять, "" — очистить).
+    base_url: str | None = Field(default=None, max_length=512)
+    api_key: str | None = Field(default=None, max_length=512)
     workers: int | None = Field(default=None, ge=0, le=64)
     gpu: bool | None = None
     device: str | None = Field(default=None, pattern="^(cpu|gpu|both)$")

@@ -37,6 +37,15 @@ function installFetch() {
       return json({ items: [], configured: true })
     }
 
+    if (path === '/api/v1/data/storage') {
+      return json({
+        rows: { photos: 2 },
+        database_bytes: 1024,
+        previews: { files: 4, bytes: 2048 },
+        fingerprints: { files: 1, bytes: 512 },
+      })
+    }
+
     return json({}, 404)
   })
 }
@@ -47,6 +56,23 @@ afterEach(() => {
 })
 
 describe('вкладка «Настройки»', () => {
+  it('хранилище стоит справа вместо «Резервной копии» настроек', async () => {
+    installFetch()
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useSessionStore().authEnabled = false
+    const wrapper = mount(BaseSettings, {
+      global: { plugins: [[Quasar, { plugins: QUASAR_PLUGINS }], pinia] },
+    })
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('Экспорт метаданных и хранилище')
+    expect(text).not.toContain('Резервная копия')
+    expect(text).not.toContain('Скачать файл настроек')
+    wrapper.unmount()
+  })
+
   it('содержит настройки Albion и список ссылок', async () => {
     installFetch()
     const pinia = createPinia()

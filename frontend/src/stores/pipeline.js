@@ -71,6 +71,8 @@ export const usePipelineStore = defineStore('pipeline', {
   state: () => ({
     available: true,
     active: false,
+    // Что именно идёт: pipeline (обновление базы), scheduler, sort, ocr.
+    kind: '',
     label: '',
     stage: '',
     // Описание (QWEN) идёт своей очередью и часто вне прогона «Обновление
@@ -114,6 +116,17 @@ export const usePipelineStore = defineStore('pipeline', {
     // шапка показывает мигающую точку, а кнопка — паузу.
     stageBusy(state) {
       return Boolean(state.active || this.qwenBusy || this.refineBusy)
+    },
+
+    // Идёт именно «Обновление базы» (последовательный прогон этапов).
+    // Пауза/остановка не блокируют разделы: active_operation для таких
+    // прогонов уже возвращает None.
+    pipelineRunning(state) {
+      return (
+        Boolean(state.active) &&
+        state.kind === 'pipeline' &&
+        !['PAUSED', 'STOPPED'].includes(state.runStatus)
+      )
     },
 
     // Текущая ручная работа: «Сортировка DINO: 1200 / 57495» или
@@ -257,6 +270,7 @@ export const usePipelineStore = defineStore('pipeline', {
           this._clear()
         } else {
           this.active = true
+          this.kind = activity.active?.kind || ''
           this.stage = activity.active?.stage || ''
 
           // Ручная сортировка и нумерация идут своими очередями, без
@@ -384,6 +398,7 @@ export const usePipelineStore = defineStore('pipeline', {
 
     _clear() {
       this.active = false
+      this.kind = ''
       this.label = ''
       this.stage = ''
       this.sort = null

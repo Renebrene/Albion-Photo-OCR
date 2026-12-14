@@ -257,6 +257,7 @@ def generate_previews(
     middle_size: int,
     quality: int | None = None,
     image_format: str | None = None,
+    force_small: bool = False,
 ) -> PreviewResult:
     """
     Create or validate small and middle previews for one photo.
@@ -300,7 +301,7 @@ def generate_previews(
             height=middle_validation.height,
         )
 
-        if small_validation.valid:
+        if small_validation.valid and not force_small:
             small = PreviewFileResult(
                 kind="SMALL",
                 path=str(paths.small),
@@ -347,10 +348,10 @@ def generate_previews(
             error_paths=(record.source_path,),
         )
 
-        # SMALL is cut from the already-resized MIDDLE; if MIDDLE could not
-        # be written, fall back to the decoded original (no second read).
-        base = middle_image if middle.valid else source
-        small_image = _resize_preserving_aspect(base, max_size=small_size)
+        # SMALL режется напрямую из оригинала одним шагом Lanczos. Раньше
+        # он делался из уже уменьшенного MIDDLE (1280 → 320): двойной
+        # Lanczos заметно мягче одношагового при том же размере и весе.
+        small_image = _resize_preserving_aspect(source, max_size=small_size)
 
         small = _save_preview(
             preview=small_image,
@@ -403,11 +404,41 @@ def _small_from_middle(
     image_format: str | None,
 ) -> PreviewFileResult:
     """
-    Build SMALL from an existing MIDDLE preview.
+    Build SMALL, preferably in one Lanczos step from the original.
 
-    Falls back to the original when the MIDDLE file cannot be decoded, so a
-    damaged preview never blocks the small one.
+    The existing MIDDLE file is only a fallback (original gone or
+    undecodable): resizing 1280 → SMALL is softer than original → SMALL
+    at the same output size and weight.
     """
+
+    # Одношаговый путь из оригинала.
+    try:
+        original = _load_visual_source(record)
+    except Exception:
+        original = None
+
+    if original is not None:
+        preview = None
+
+        try:
+            preview = _resize_preserving_aspect(original, max_size=max_size)
+
+            return _save_preview(
+                preview=preview,
+                output_path=output_path,
+                kind="SMALL",
+                action=action,
+                quality=quality,
+                image_format=image_format,
+                error_paths=(record.source_path, middle_path),
+            )
+        except Exception:
+            pass
+        finally:
+            if preview is not None:
+                preview.close()
+
+            original.close()
 
     source = None
     preview = None

@@ -2,13 +2,14 @@
 // Working (source) folder for INGEST: choose the folder on the server (in-app
 // browser or the OS dialog), pre-check its composition and start the scan.
 // The scan itself is a worker job - the browser only enqueues it.
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { Notify } from 'quasar'
 
 import {
   backfillPreviews,
   browseFolders,
   fetchIngestFolder,
+  fetchIngestFolderMonthly,
   fetchJob,
   fetchPipelineMode,
   fetchPreviewsInventory,
@@ -54,6 +55,10 @@ const state = ref({
   new_videos: null,
   new_bytes: null,
 })
+// Месячная сводка живёт отдельно от полного состояния папки: она берётся
+// только из базы (taken_at) и перечитывается при любом изменении данных —
+// дорого стоит файловый обход folder_state, а не группировка по месяцам.
+const monthlyRows = ref([])
 const busy = ref(false)
 const jobId = ref(null)
 // Когда пользователь нажал «Проверить» (или статистика загрузилась):
@@ -74,6 +79,10 @@ const JOB_STATES = {
 }
 const JOB_ACTIVE = ['PENDING', 'RUNNING', 'PAUSED']
 
+// Какой завершившийся job уже обновил статистику, чтобы не перезагружать
+// панель на каждом тике после остановки поллера.
+const refreshedJobId = ref(null)
+
 async function pollJob() {
   const id = jobId.value
   if (!id) return
@@ -85,7 +94,15 @@ async function pollJob() {
   } catch (err) {
     jobError.value = err.message
   } finally {
-    if (!job.value || !JOB_ACTIVE.includes(job.value.status)) jobPoller.stop()
+    const terminal = !job.value || !JOB_ACTIVE.includes(job.value.status)
+    if (terminal) jobPoller.stop()
+    // После инспекции в базе появились новые фото и их даты съёмки:
+    // помесячная сводка и счётчики должны пересчитаться сразу, а не только
+    // после перезагрузки страницы.
+    if (terminal && job.value?.status === 'DONE' && refreshedJobId.value !== id) {
+      refreshedJobId.value = id
+      await Promise.all([load(), loadPreviews(), loadMonthly()])
+    }
   }
 }
 
@@ -223,11 +240,23 @@ const resolutionEntries = computed(() =>
   ),
 )
 
+// От текущего месяца к предыдущим.
 const monthlyEntries = computed(() =>
-  [...(state.value.monthly || [])].sort((a, b) =>
-    String(a.month).localeCompare(String(b.month)),
+  [...(monthlyRows.value.length ? monthlyRows.value : state.value.monthly || [])].sort(
+    (a, b) => String(b.month).localeCompare(String(a.month)),
   ),
 )
+
+async function loadMonthly() {
+  try {
+    const data = await fetchIngestFolderMonthly()
+
+    if (Array.isArray(data?.monthly)) monthlyRows.value = data.monthly
+  } catch {
+    // Месяцы — вспомогательная сводка: не удалось перечитать — показываем
+    // прежние значения, а не роняем панель ошибкой.
+  }
+}
 
 const MONTH_NAMES_RU = [
   'Январь',
@@ -295,6 +324,7 @@ function fmtWhen(value) {
 async function load() {
   try {
     state.value = await fetchIngestFolder()
+    if (Array.isArray(state.value.monthly)) monthlyRows.value = state.value.monthly
     path.value = state.value.configured || ''
     checkedPath.value = state.value.exists ? state.value.configured : ''
     // Статистика только что посчитана сервером — это и есть «текущий запуск».
@@ -308,6 +338,7 @@ async function save() {
   busy.value = true
   try {
     state.value = await saveIngestFolder(path.value.trim())
+    if (Array.isArray(state.value.monthly)) monthlyRows.value = state.value.monthly
     path.value = state.value.configured
     checkedPath.value = state.value.exists ? state.value.configured : ''
     Notify.create({ type: 'positive', message: 'Папка сохранена' })
@@ -329,6 +360,7 @@ async function check() {
   try {
     const stats = await scanIngestFolder(target, period)
     state.value = { ...state.value, ...stats, configured: target, exists: true }
+    if (Array.isArray(stats.monthly)) monthlyRows.value = stats.monthly
     checkedPath.value = target
     checkedAt.value = new Date()
 
@@ -638,9 +670,14 @@ async function changePipelineMode(value) {
 
 onMounted(() => {
   load()
+  loadMonthly()
   loadPreviews()
   loadPipelineMode()
 })
+
+// Вкладка Инспекции живёт в keep-alive: при возврате на неё после любого
+// процесса (инспекция, прогон обновления базы) месяцы перечитываются из БД.
+onActivated(loadMonthly)
 </script>
 
 <template>
@@ -990,6 +1027,39 @@ onMounted(() => {
           </div>
         </div>
         </div>
+
+        <!-- Модуль «Архитектура»: режим пайплайна (старый или number-first). -->
+        <div class="q-mt-md">
+          <div class="text-subtitle2">Архитектура (режим пайплайна)</div>
+          <div class="text-caption text-grey-7 q-mb-sm">
+            Применяется к следующему прогону «Обновление базы». Текущий прогон
+            доигрывает в том режиме, в котором начат.
+          </div>
+          <div class="row items-center q-gutter-sm q-mb-sm">
+            <q-btn-toggle
+              v-model="pipelineMode"
+              :options="pipelineModeOptions"
+              :disable="pipelineModeBusy"
+              :loading="pipelineModeBusy"
+              dense
+              unelevated
+              no-caps
+              toggle-color="primary"
+              @update:model-value="changePipelineMode"
+            />
+            <q-btn
+              flat
+              round
+              dense
+              icon="help_outline"
+              aria-label="Описание режимов и тесты A/B/C"
+              @click="pipelineHelpOpen = true"
+            >
+              <q-tooltip>Описание режимов и тесты A/B/C</q-tooltip>
+            </q-btn>
+          </div>
+          <PipelineModeDiagram :mode="pipelineMode" />
+        </div>
       </div>
 
       <!-- Справа: блок статистики -->
@@ -1215,47 +1285,6 @@ onMounted(() => {
             </div>
           </q-card-section>
         </q-card>
-      </div>
-    </q-card-section>
-
-    <q-separator />
-
-    <!-- Модуль «Архитектура»: режим пайплайна (старый или number-first). -->
-    <q-card-section>
-      <div class="row items-center justify-between q-col-gutter-md">
-        <div class="col-12 col-md-5">
-          <div class="text-subtitle2">Архитектура (режим пайплайна)</div>
-          <div class="text-caption text-grey-7 q-mb-sm">
-            Применяется к следующему прогону «Обновление базы». Текущий прогон
-            доигрывает в том режиме, в котором начат.
-          </div>
-          <q-btn-toggle
-            v-model="pipelineMode"
-            :options="pipelineModeOptions"
-            :disable="pipelineModeBusy"
-            :loading="pipelineModeBusy"
-            dense
-            unelevated
-            no-caps
-            toggle-color="primary"
-            class="q-mb-sm"
-            @update:model-value="changePipelineMode"
-          />
-          <q-btn
-            flat
-            round
-            dense
-            icon="help_outline"
-            aria-label="Описание режимов и тесты A/B/C"
-            @click="pipelineHelpOpen = true"
-          >
-            <q-tooltip>Описание режимов и тесты A/B/C</q-tooltip>
-          </q-btn>
-        </div>
-
-        <div class="col-12 col-md-7">
-          <PipelineModeDiagram :mode="pipelineMode" />
-        </div>
       </div>
     </q-card-section>
 

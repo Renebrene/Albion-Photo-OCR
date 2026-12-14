@@ -951,10 +951,16 @@ onBeforeUnmount(() => {
           :disable="!canConfigure"
           @update:model-value="saveModel"
         />
-        <div class="text-caption text-grey-8 q-mb-md">
-          Сохранено: {{ current || '—' }}
+        <div
+          v-if="provider === 'openai' || modelsUnavailable"
+          class="text-caption text-grey-8 q-mb-md"
+        >
+          <template v-if="provider === 'openai'">
+            Сохранено: {{ current || '—' }}
+          </template>
           <template v-if="modelsUnavailable">
-            · список моделей провайдера недоступен, введите имя вручную
+            <span v-if="provider === 'openai'"> · </span>
+            Список моделей провайдера недоступен, введите имя вручную
           </template>
         </div>
 

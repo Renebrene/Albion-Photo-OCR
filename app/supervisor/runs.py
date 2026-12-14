@@ -1030,6 +1030,205 @@ def _dino_batch_photo_ids(batch_id: int) -> set[str]:
             return {str(row[0]) for row in cur.fetchall()}
 
 
+# Барьер «детектор → OCR»: сколько тиков подряд без движения активной
+# очереди детекта считаем зависанием (3 с на тик — около десяти минут).
+# Дальше OCR идёт без барьера: зависший детектор не должен вешать прогон.
+DETECT_BARRIER_STALL_TICKS = 200
+
+
+def _billboard_detect_enabled() -> bool:
+    try:
+        from app.billboard.config import resolve_settings as billboard_settings
+
+        return bool(billboard_settings().get("enabled"))
+    except Exception:  # noqa: BLE001 - без настроек барьера нет
+        return False
+
+
+def _detect_candidates_sql(run: dict) -> tuple[str, list[Any], str]:
+    """
+    Условие «фото прогона ещё не детектировалось» для SQL ниже.
+
+    Детект завершён, если у фото есть регион щита ИЛИ успешное задание
+    BILLBOARD_DETECT в очереди/архиве (пустой детект регионов не оставляет,
+    поэтому без истории заданий его от «ещё не было» не отличить).
+    Возвращает (clause по алиасу p, params, archive-NOT-EXISTS или '').
+    """
+
+    clause, params = _cutoff_clause(run)
+    sample = _sample_ids(run)
+
+    if sample is not None:
+        clause += " AND p.photo_id = ANY(%s)"
+        params.append(sorted(sample))
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.job_queue_archive')")
+            has_archive = cur.fetchone()[0] is not None
+
+    archive_clause = ""
+    if has_archive:
+        archive_clause = (
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM public.job_queue_archive AS a"
+            "  WHERE a.job_type = 'BILLBOARD_DETECT' AND a.status = 'DONE'"
+            "    AND a.payload_photo_id = p.photo_id"
+            ")"
+        )
+
+    return clause, params, archive_clause
+
+
+def _enqueue_missing_billboard_detects(run: dict) -> int:
+    """Поставить детект фото прогона, у которых его ещё не было."""
+
+    clause, params, archive_clause = _detect_candidates_sql(run)
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.job_queue (job_type, payload, status)
+                SELECT 'BILLBOARD_DETECT',
+                       jsonb_build_object('photo_id', p.photo_id), 'PENDING'
+                FROM public.photos AS p
+                WHERE TRUE
+                """
+                + clause
+                + """
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.photo_regions AS r
+                      WHERE r.photo_id = p.photo_id AND r.kind = 'billboard'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.job_queue AS j
+                      WHERE j.job_type = 'BILLBOARD_DETECT' AND j.status = 'DONE'
+                        AND j.payload ->> 'photo_id' = p.photo_id
+                  )
+                """
+                + archive_clause
+                + """
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.job_queue AS j
+                      WHERE j.job_type = 'BILLBOARD_DETECT'
+                        AND j.status IN ('PENDING', 'RUNNING', 'PAUSED')
+                        AND j.payload ->> 'photo_id' = p.photo_id
+                  )
+                """,
+                params,
+            )
+            return int(cur.rowcount or 0)
+
+
+def _active_billboard_detect_count(run: dict) -> int:
+    """Активные задания детекта по фото-кандидатам барьера."""
+
+    clause, params, archive_clause = _detect_candidates_sql(run)
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT count(*)
+                FROM public.job_queue AS j
+                JOIN public.photos AS p
+                  ON p.photo_id = j.payload ->> 'photo_id'
+                WHERE j.job_type = 'BILLBOARD_DETECT'
+                  AND j.status IN ('PENDING', 'RUNNING', 'PAUSED')
+                """
+                + clause
+                + """
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.photo_regions AS r
+                      WHERE r.photo_id = p.photo_id AND r.kind = 'billboard'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.job_queue AS done
+                      WHERE done.job_type = 'BILLBOARD_DETECT'
+                        AND done.status = 'DONE'
+                        AND done.payload ->> 'photo_id' = p.photo_id
+                  )
+                """
+                + archive_clause,
+                params,
+            )
+            return int(cur.fetchone()[0])
+
+
+def _ocr_detect_barrier(run: dict, stage: dict) -> dict | None:
+    """
+    Последовательность «детектор, затем OCR» внутри стадии OCR.
+
+    Превью ставит детект фоновым заданием на каждое фото, поэтому в момент
+    старта OCR регионы фото из окна прогона ещё могут отсутствовать — и
+    отбор OCR их молча пропускал (прогон №50, 14.12.2026: 1617 из 1920 фото
+    окна не попали в нумерацию, хотя номера на снимках видны). Барьер сначала
+    ставит недостающий детект, затем ждёт опустошения активной очереди по
+    кандидатам — и только потом отбирает фото в OCR.
+
+    Возвращает WAIT-исход, пока детект не завершён, иначе None (идём дальше).
+    Любая ошибка барьера — fail-open: OCR необязателен, прогон не валим.
+    """
+
+    if not _billboard_detect_enabled():
+        return None
+
+    try:
+        ref = dict(stage.get("ref") or {})
+
+        if ref.get("phase") != "detect":
+            _enqueue_missing_billboard_detects(run)
+            active = _active_billboard_detect_count(run)
+            ref = {
+                "phase": "detect",
+                "detect_total": active,
+                "detect_last_active": active,
+                "detect_stall": 0,
+            }
+        else:
+            active = _active_billboard_detect_count(run)
+            last_active = int(ref.get("detect_last_active") or active)
+            stall = int(ref.get("detect_stall") or 0)
+            # Прогресс — убывание активной очереди: новые задания детекта
+            # барьером не ставятся, очередь только пустеет.
+            stall = 0 if active < last_active else stall + 1
+            ref.update({"detect_last_active": active, "detect_stall": stall})
+
+        if active <= 0:
+            return None
+
+        if int(ref.get("detect_stall") or 0) >= DETECT_BARRIER_STALL_TICKS:
+            logger.warning(
+                "OCR detect barrier stalled for run %s (%s active); "
+                "proceeding to OCR without it",
+                run.get("run_id"), active,
+            )
+            return None
+
+        total = int(ref.get("detect_total") or active)
+        done = max(0, total - active)
+        message = f"Детектор щитов перед нумерацией: осталось {active} фото"
+        _set_stage(
+            run["run_id"], "OCR",
+            status="RUNNING", started_at_sql=True, ref=ref,
+            total_count=total, done_count=done, failed_count=0,
+            message=message,
+        )
+        return {
+            "outcome": "WAIT",
+            "total_count": total,
+            "done_count": done,
+            "failed_count": 0,
+            "message": message,
+        }
+    except Exception as exc:  # noqa: BLE001 - барьер не должен валить прогон
+        logger.warning(
+            "OCR detect barrier skipped for run %s: %s", run.get("run_id"), exc
+        )
+        return None
+
+
 def _stage_ocr(run: dict, stage: dict) -> dict:
     """
     OCR_NUMBER: распознавание номера таблички под щитом.
@@ -1044,7 +1243,14 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
     settings = ocr_config_module.resolve_settings()
     full_recheck = bool((run.get("manifest") or {}).get("full_recheck"))
 
-    if stage["status"] == "PENDING":
+    # Фаза detect той же стадии: детектор ещё не дошёл до всех фото окна,
+    # отбор в OCR делать рано — сначала барьер (ниже, перед отбором).
+    detecting = (
+        stage["status"] == "RUNNING"
+        and (stage.get("ref") or {}).get("phase") == "detect"
+    )
+
+    if stage["status"] == "PENDING" or detecting:
         if not full_recheck and not bool(settings.get("enabled")):
             return {
                 "outcome": "SKIPPED",
@@ -1077,6 +1283,12 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
 
         if mode not in ocr_config_module.VALID_MODES:
             mode = "off"
+
+        # Детектор и OCR — последовательные процессы: сначала детект всех
+        # фото окна прогона, только потом отбор по регионам и задания OCR.
+        barrier = _ocr_detect_barrier(run, stage)
+        if barrier is not None:
+            return barrier
 
         numbering_enabled = bool(settings.get("numbering_only_enabled"))
         numbering_ids = list(settings.get("numbering_only_address_ids") or [])

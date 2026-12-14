@@ -235,6 +235,9 @@ const similarPhotoId = ref('')
 // Ленивая подгрузка: сначала страница, остальное — по скроллу в сетке.
 const SIMILAR_PAGE = 60
 const similarHasMore = ref(true)
+// Полное число найденных за период (серверный total): заголовок показывает
+// его сразу, а не число уже загруженных строк страницы.
+const similarTotal = ref(null)
 const similarLoadingMore = ref(false)
 // Диапазон дат съёмки для «Похожих»: цикл переключателем в шапке диалога
 // (владелец, 18.11.2026). days=0 — всё время.
@@ -3211,6 +3214,7 @@ async function openSimilar(photo) {
   similarFavNaming.value = false
   similarFavName.value = ''
   similarHasMore.value = true
+  similarTotal.value = null
   similarLoadingMore.value = false
   similarOpen.value = true
   await loadSimilar()
@@ -3219,6 +3223,7 @@ async function openSimilar(photo) {
 async function loadSimilar() {
   similarLoading.value = true
   similarHasMore.value = true
+  similarTotal.value = null
   similarItems.value = []
 
   try {
@@ -3232,6 +3237,8 @@ async function loadSimilar() {
       SIMILAR_PAGE,
     )
     similarItems.value = result.matches || []
+    similarTotal.value =
+      typeof result.total === 'number' ? result.total : null
     similarHasMore.value = Boolean(result.has_more)
   } catch (err) {
     Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
@@ -3306,6 +3313,17 @@ function clearSimilarChecked() {
   similarChecked.value = {}
 }
 
+/** Отметить все уже загруженные совпадения (догруженные — по мере загрузки). */
+function selectAllSimilar() {
+  const next = { ...similarChecked.value }
+
+  for (const item of similarItems.value) {
+    if (item?.photo_id) next[item.photo_id] = true
+  }
+
+  similarChecked.value = next
+}
+
 function closeSimilar() {
   // «Закрыть» снимает отметки: повторное открытие начинается с чистого.
   clearSimilarChecked()
@@ -3313,6 +3331,7 @@ function closeSimilar() {
   similarFavNaming.value = false
   similarFavName.value = ''
   similarHasMore.value = true
+  similarTotal.value = null
   similarLoadingMore.value = false
   similarOpen.value = false
 }
@@ -4574,6 +4593,22 @@ function tagList(meta) {
                     </template>
                   </q-item-label>
 
+                  <!-- Номер таблички — только администратору (как в плитке). -->
+                  <q-item-label
+                    v-if="isAdmin && photo.plate_number"
+                    caption
+                    class="ellipsis"
+                  >
+                    <q-icon name="numbers" size="14px" color="primary">
+                      <q-tooltip>{{ plateHint(photo) }}</q-tooltip>
+                    </q-icon>
+                    <span class="text-weight-medium">{{ photo.plate_number }}</span>
+                    <span v-if="photo.plate_address_name">
+                      ({{ photo.plate_address_name }})
+                    </span>
+                    <span v-else class="text-grey-8">(адрес не найден)</span>
+                  </q-item-label>
+
                   <!-- Остальные выбранные поля — третьей строкой. -->
                   <q-item-label
                     v-if="listExtraFields(photo).length || photo.source_directory"
@@ -5600,7 +5635,9 @@ function tagList(meta) {
             <div class="text-subtitle1">
               Похожие объявления
               <span class="text-caption text-grey-7">
-                (найдено {{ similarItems.length }} / отмечено {{ similarCheckedCount }})
+                (найдено за период:
+                {{ similarTotal ?? similarItems.length }} · показано
+                {{ similarItems.length }} · отмечено {{ similarCheckedCount }})
               </span>
             </div>
             <div class="text-caption text-grey-7 ellipsis">
@@ -5708,9 +5745,15 @@ function tagList(meta) {
               color="primary"
               size="26px"
             />
-            <span v-else class="text-caption text-grey-7">
-              Прокрутите вниз, чтобы показать ещё
-            </span>
+            <q-btn
+              v-else
+              flat
+              dense
+              no-caps
+              color="primary"
+              label="Показать ещё"
+              @click="loadMoreSimilar"
+            />
           </div>
           <div
             v-else-if="similarItems.length"
@@ -5732,12 +5775,20 @@ function tagList(meta) {
         </div>
         <q-separator />
         <q-card-actions class="row items-center justify-between q-px-md">
-          <q-btn
-            flat
-            label="Очистить"
-            :disable="!similarCheckedCount"
-            @click="clearSimilarChecked"
-          />
+          <div class="row items-center q-gutter-sm">
+            <q-btn
+              flat
+              label="Выбрать все"
+              :disable="!similarItems.length"
+              @click="selectAllSimilar"
+            />
+            <q-btn
+              flat
+              label="Очистить"
+              :disable="!similarCheckedCount"
+              @click="clearSimilarChecked"
+            />
+          </div>
           <div class="row items-center q-gutter-sm">
             <q-btn flat label="Закрыть" @click="closeSimilar" />
             <!-- «Избранное» уходит в список избранных панели фильтров грида.

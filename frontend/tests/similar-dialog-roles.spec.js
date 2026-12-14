@@ -98,6 +98,29 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).not.toContain('0.95')
   })
 
+  it('заголовок показывает общее число за период, «Выбрать все» отмечает загруженные', async () => {
+    const wrapper = await mountGridWithRole('Администратор')
+    const grid = wrapper.findComponent(PhotosGrid)
+
+    // Серверный total за период больше загруженной страницы.
+    grid.vm.similarTotal = 1234
+    grid.vm.similarChecked = {}
+    await nextTick()
+
+    expect(document.body.textContent).toContain('найдено за период: 1234')
+    expect(document.body.textContent).toContain('показано 1')
+
+    const selectAll = wrapper
+      .findAllComponents({ name: 'QBtn' })
+      .find((btn) => btn.text().includes('Выбрать все'))
+    expect(selectAll).toBeTruthy()
+    await selectAll.trigger('click')
+    await nextTick()
+
+    expect(grid.vm.similarChecked[matches[0].photo_id]).toBe(true)
+    expect(document.body.textContent).toContain('отмечено 1')
+  })
+
   it('гость не видит ни номера кропа, ни сходства', async () => {
     await mountGridWithRole('Гость')
 

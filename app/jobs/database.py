@@ -969,6 +969,9 @@ def clear_finished_jobs(
 PIPELINE_JOB_TYPES = (
     "INGEST_DIR",
     "PHOTO_PREVIEW",
+    # Детектор щитов — предпосылка OCR внутри прогона: пауза прогона
+    # приостанавливает и его очередь, возобновление возвращает обратно.
+    "BILLBOARD_DETECT",
     "OCR_NUMBER",
     "DINO_BATCH",
     "HYBRID_RUN",

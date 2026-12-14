@@ -2928,20 +2928,20 @@ def visual_search_status():
 def _visual_validate(
     top_k: int | None, offset: int = 0, limit: int | None = None
 ) -> None:
-    """Проверить страничные параметры выдачи похожих объявлений."""
+    """Проверить страничные параметры выдачи похожих объявлений.
 
-    maximum = clip_service.top_k_max()
+    Потолка на количество найденных нет: top_k/limit/offset ограничиваются
+    только снизу (Query ge=1/ge=0); без параметров выдача не режется.
+    """
 
     for name, value in (("top_k", top_k), ("limit", limit)):
-        if value is not None and value > maximum:
+        if value is not None and value < 1:
             raise HTTPException(
-                status_code=422, detail=f"{name} must be 1..{maximum}"
+                status_code=422, detail=f"{name} must be >= 1"
             )
 
-    if offset > maximum:
-        raise HTTPException(
-            status_code=422, detail=f"offset must be 0..{maximum}"
-        )
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="offset must be >= 0")
 
 
 @searches_router.get(
@@ -2960,8 +2960,8 @@ def visual_search(
 
     Ровно один из region_id / photo_id; для фото берётся его первый кроп.
     ``days`` сужает выдачу окном по дате съёмки (taken_at); 0 — всё время.
-    Без ``top_k`` берётся настройка `SCENE_VISUAL_TOP_K` (по умолчанию 200);
-    потолок — `SCENE_VISUAL_MAX_TOP_K` (по умолчанию 10000).
+    Количество найденных не ограничивается: без ``top_k``/``limit`` отдаётся
+    вся выдача за период, ``total`` — её полное число для заголовка.
     ``offset``/``limit`` — страница для ленивой подгрузки по скроллу.
     """
 
@@ -4116,8 +4116,13 @@ def ocr_number_models(provider: str | None = None):
         raise HTTPException(status_code=422, detail="unknown provider")
 
     try:
-        config = app_qwen.resolve_settings()
-        models = app_qwen.list_models({**config, "provider": provider_name})
+        config = {
+            **app_qwen.resolve_settings(),
+            "provider": provider_name,
+            "base_url": ocr_config.resolve_ocr_base_url(),
+            "api_key": ocr_config.resolve_ocr_api_key(),
+        }
+        models = app_qwen.list_models(config)
     except Exception as exc:
         raise HTTPException(
             status_code=503,
@@ -4162,6 +4167,10 @@ def update_ocr_number_settings(request: OcrNumberSettingsUpdate):
             ocr_config.set_ocr_provider(request.provider)
         if request.model is not None:
             ocr_config.set_ocr_model(request.model)
+        if request.base_url is not None:
+            ocr_config.set_ocr_base_url(request.base_url)
+        if request.api_key is not None:
+            ocr_config.set_ocr_api_key(request.api_key)
         if request.workers is not None:
             ocr_config.set_workers(request.workers)
         if request.device is not None:
@@ -4191,6 +4200,18 @@ def update_ocr_number_settings(request: OcrNumberSettingsUpdate):
 
 
 @jobs_router.post(
+    "/v1/ocr-number/settings/reset",
+    dependencies=[Depends(require_scope("settings:write"))],
+)
+def reset_ocr_number_settings():
+    """Вернуть настройки Нумерации к запомненному снимку (по умолчанию)."""
+
+    from app.billboard import ocr_config
+
+    return ocr_config.reset_settings()
+
+
+@jobs_router.post(
     "/v1/ocr-number/run",
     status_code=202,
     dependencies=[Depends(require_scope("jobs:write"))],
@@ -4206,6 +4227,26 @@ def run_ocr_number(request: OcrNumberRunRequest):
 
     from app.billboard import ocr as ocr_module
     from app.billboard import ocr_config
+
+    # Ручной запуск нумерации во время «Обновления базы» запрещён: прогон
+    # сам ставит свои OCR-задания по новым правилам (детект → отбор), а
+    # параллельный ручной запуск ломает этот порядок. Пауза/остановка
+    # прогона не блокируют: active_operation для них возвращает None.
+    try:
+        from app.runs import coordination
+
+        active = coordination.active_operation()
+    except Exception:  # noqa: BLE001 - без БД не мешаем ручному запуску
+        active = None
+
+    if active and active.get("kind") == "pipeline":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Идёт обновление базы: ручной запуск нумерации недоступен "
+                "до завершения, паузы или прерывания прогона"
+            ),
+        )
 
     settings = ocr_config.resolve_settings()
     mode = str(request.mode or settings.get("mode") or "off")
@@ -4439,6 +4480,13 @@ def get_ingest_folder():
     """Configured working folder plus its preliminary photo/video statistics."""
 
     return sources.folder_state()
+
+
+@read_router.get("/v1/ingest/folder/monthly", response_model=None)
+def get_ingest_folder_monthly():
+    """Месяцы по дате съёмки из базы — без файлового обхода папки."""
+
+    return sources.folder_monthly()
 
 
 @jobs_router.put(

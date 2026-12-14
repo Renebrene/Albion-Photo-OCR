@@ -282,6 +282,29 @@ def test_merge_monthly_rows_combines_photos_and_videos():
     ]
 
 
+def test_folder_monthly_reads_only_database_without_folder_walk(monkeypatch):
+    from app.api import sources
+
+    monkeypatch.setattr(sources, "current_folder", lambda: "/photos")
+    monkeypatch.setattr(
+        sources,
+        "_monthly_from_db",
+        lambda path: [
+            {"month": "2026-12", "photos": 2, "videos": 1, "bytes": 333}
+        ],
+    )
+
+    def fail_walk(*args, **kwargs):  # pragma: no cover - guard
+        raise AssertionError("monthly must not walk the folder")
+
+    monkeypatch.setattr(sources, "folder_stats", fail_walk)
+
+    assert sources.folder_monthly() == {
+        "configured": "/photos",
+        "monthly": [{"month": "2026-12", "photos": 2, "videos": 1, "bytes": 333}],
+    }
+
+
 def test_scan_counts_files_that_appeared_after_the_last_inspection(tmp_path):
     """Проверка отвечает, что добавит следующий прогон: файл, скопированный
     после инспекции, считается новым даже если его дата съёмки старая."""

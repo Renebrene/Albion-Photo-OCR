@@ -83,6 +83,7 @@ function installFetch({
   scan = scanWithErrors,
   previews = null,
   job = null,
+  state = folderState,
   inventory = healthyInventory,
   purge = { photos: 2, deleted_files: 4, freed_bytes: 300, skipped: 0 },
 } = {}) {
@@ -113,6 +114,9 @@ function installFetch({
         result: { checked: 3, already_ok: 3, broken: 0, repairable_count: 0 },
       })
     }
+    if (path.includes('/v1/ingest/folder/monthly')) {
+      return json({ configured: state.configured, monthly: state.monthly })
+    }
     if (path.includes('/v1/ingest/scan')) return json(scan)
     if (path.includes('/v1/ingest/run')) return json({ job_id: 42 })
     if (path.includes('/v1/fingerprints/browse')) {
@@ -123,8 +127,8 @@ function installFetch({
         photos: 2,
       })
     }
-    if (options.method === 'PUT') return json(folderState)
-    return json(folderState)
+    if (options.method === 'PUT') return json({ ...state })
+    return json({ ...state })
   })
 
   return calls
@@ -279,6 +283,45 @@ describe('папка INGEST', () => {
     expect(text).toContain('уже в базе')
     expect(text).toContain('видео уже в базе')
     expect(text).toContain('записей видео без файла удалено')
+  })
+
+  it('после завершения инспекции перечитывает месяцы и статистику', async () => {
+    const state = {
+      ...folderState,
+      monthly: [{ month: '2026-11', photos: 1, videos: 0, bytes: 10 }],
+    }
+    installFetch({
+      state,
+      job: { id: 42, status: 'DONE', progress: {}, result: { discovered: 1, registered: 1 } },
+    })
+    const wrapper = mountFolder()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Ноябрь 2026')
+
+    // Инспекция зарегистрировала фото: сервер отдаёт новую месячную сводку.
+    state.monthly = [
+      { month: '2026-11', photos: 1, videos: 0, bytes: 10 },
+      { month: '2026-12', photos: 2, videos: 0, bytes: 30 },
+    ]
+
+    await clickButton(wrapper, 'Инспектировать')
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('Декабрь 2026')
+    })
+
+    // Месяцы — от текущего к предыдущим, а не наоборот.
+    const text = wrapper.text()
+    expect(text.indexOf('Декабрь 2026')).toBeLessThan(text.indexOf('Ноябрь 2026'))
+    // Сводка перечитывается DB-эндпоинтом месяцев, а не только обходом папки.
+    expect(
+      wrapper.findAll('button').length,
+    ).toBeGreaterThan(0)
+    expect(
+      (global.fetch.mock.calls || []).some(([url]) =>
+        String(url).includes('/v1/ingest/folder/monthly'),
+      ),
+    ).toBe(true)
   })
 
   it('выбирает папку во встроенном браузере сервера', async () => {

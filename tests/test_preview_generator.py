@@ -198,6 +198,46 @@ def test_small_is_rebuilt_from_middle_when_source_is_gone(tmp_path):
     assert paths.small.exists()
 
 
+def test_force_small_regenerates_only_small(tmp_path):
+    source = _make_source(tmp_path)
+    record = _record(source, "PH_" + "6" * 24)
+    root = tmp_path / "preview"
+
+    first = generate_previews(
+        record=record,
+        preview_root=root,
+        small_size=32,
+        middle_size=64,
+        image_format="webp",
+    )
+    assert first.small.action == "CREATE"
+    assert first.middle.action == "CREATE"
+
+    # Без force валидные файлы пропускаются оба.
+    skipped = generate_previews(
+        record=record,
+        preview_root=root,
+        small_size=32,
+        middle_size=64,
+        image_format="webp",
+    )
+    assert skipped.small.action == "SKIP"
+    assert skipped.middle.action == "SKIP"
+
+    # С force пересоздаётся только SMALL, MIDDLE не тронут.
+    forced = generate_previews(
+        record=record,
+        preview_root=root,
+        small_size=32,
+        middle_size=64,
+        image_format="webp",
+        force_small=True,
+    )
+    assert forced.small.action == "REGENERATE"
+    assert forced.middle.action == "SKIP"
+    assert forced.ready is True
+
+
 def test_preview_quality_is_validated(tmp_path):
     source = _make_source(tmp_path)
     record = _record(source, "PH_" + "3" * 24)

@@ -1270,6 +1270,10 @@ export function saveOcrNumberSettings(payload) {
   return putJson(`${BASE}/v1/ocr-number/settings`, payload)
 }
 
+export function resetOcrNumberSettings() {
+  return postJson(`${BASE}/v1/ocr-number/settings/reset`)
+}
+
 export function runOcrNumber(payload) {
   return postJson(`${BASE}/v1/ocr-number/run`, payload)
 }
@@ -1602,6 +1606,12 @@ export function unloadQwen() {
 
 export function fetchIngestFolder() {
   return getJson(`${BASE}/v1/ingest/folder`)
+}
+
+// Месяцы по дате съёмки — только БД (~десятки мс), без файлового обхода:
+// таблицу можно перечитывать при любом изменении данных.
+export function fetchIngestFolderMonthly() {
+  return getJson(`${BASE}/v1/ingest/folder/monthly`)
 }
 
 export function saveIngestFolder(path) {

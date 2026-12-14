@@ -543,10 +543,17 @@ def test_ocr_stage_enqueues_photo_chunks_when_enabled(monkeypatch):
         "backends": list(ocr_config_module.VALID_BACKENDS),
     }
 
+    # Тест про нарезку на задания, а не про отбор «только новых»:
+    # выключаем scan_only_new, иначе стадия полезет в БД за новыми фото.
     monkeypatch.setattr(
         ocr_config_module,
         "resolve_settings",
-        lambda: {**defaults, "enabled": True, "mode": "all"},
+        lambda: {
+            **defaults,
+            "enabled": True,
+            "mode": "all",
+            "scan_only_new": False,
+        },
     )
     monkeypatch.setattr(
         ocr_module,
@@ -575,6 +582,92 @@ def test_ocr_stage_enqueues_photo_chunks_when_enabled(monkeypatch):
         f"PH_{index:024d}" for index in range(3)
     ]
     assert enqueued[0][1]["mode"] == "all"
+
+
+def _ocr_barrier_settings(monkeypatch):
+    from app.billboard import ocr_config as ocr_config_module
+
+    monkeypatch.setattr(
+        ocr_config_module,
+        "resolve_settings",
+        lambda: {
+            "enabled": True,
+            "mode": "all",
+            "backend": ocr_config_module.DEFAULT_BACKEND,
+            "variants": list(ocr_config_module.DEFAULT_VARIANTS),
+            "workers": ocr_config_module.DEFAULT_WORKERS,
+            "gpu": ocr_config_module.DEFAULT_GPU,
+            "address_ids": [],
+            "run_after_sort": True,
+            "numbering_only_enabled": False,
+            "numbering_only_address_ids": [],
+            "scan_only_new": False,
+        },
+    )
+    monkeypatch.setattr(pipeline_runs, "_billboard_detect_enabled", lambda: True)
+    monkeypatch.setattr(pipeline_runs, "_enqueue_missing_billboard_detects", lambda run: 2)
+
+
+def test_ocr_stage_waits_for_detector_before_selecting(monkeypatch):
+    # Последовательность «детектор → OCR»: пока очередь детекта не пуста,
+    # отбор фото в OCR не делается вообще (иначе фото без ещё не созданного
+    # региона молча выпадают из нумерации — прогон №50).
+    from app.billboard import ocr as ocr_module
+
+    _ocr_barrier_settings(monkeypatch)
+    monkeypatch.setattr(pipeline_runs, "_active_billboard_detect_count", lambda run: 3)
+
+    def fail_select(**kwargs):  # pragma: no cover - guard
+        raise AssertionError("OCR selection ran before detector finished")
+
+    monkeypatch.setattr(ocr_module, "select_photo_ids", fail_select)
+    stages = []
+    monkeypatch.setattr(
+        pipeline_runs, "_set_stage",
+        lambda run_id, stage, **kw: stages.append((stage, kw)),
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1}, {"status": "PENDING", "ref": {}, "total_count": 0}
+    )
+
+    assert result["outcome"] == "WAIT"
+    assert result["total_count"] == 3
+    assert stages and stages[0][1]["ref"]["phase"] == "detect"
+
+
+def test_ocr_stage_proceeds_after_detector_drains(monkeypatch):
+    from app.billboard import ocr as ocr_module
+
+    _ocr_barrier_settings(monkeypatch)
+    monkeypatch.setattr(pipeline_runs, "_active_billboard_detect_count", lambda run: 0)
+    monkeypatch.setattr(
+        ocr_module, "select_photo_ids",
+        lambda *, mode, run=None, address_ids=None: ["PH_a", "PH_b"],
+    )
+    monkeypatch.setattr(
+        ocr_module, "merge_numbering_pool",
+        lambda ids, run=None, numbering_ids=None: ids,
+    )
+    monkeypatch.setattr(pipeline_runs, "_set_stage", lambda *a, **k: None)
+    enqueued = []
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db, "enqueue",
+        lambda job_type, payload, **kw: enqueued.append((job_type, payload)) or 55,
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1},
+        {
+            "status": "RUNNING",
+            "ref": {"phase": "detect", "detect_total": 3, "detect_last_active": 3},
+            "total_count": 3,
+        },
+    )
+
+    assert result["outcome"] == "WAIT"
+    assert result["total_count"] == 2
+    assert enqueued and enqueued[0][0] == "OCR_NUMBER"
 
 
 def test_ocr_stage_c_mode_forces_disputed_selection(monkeypatch):

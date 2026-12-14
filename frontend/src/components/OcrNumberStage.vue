@@ -6,12 +6,14 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Notify } from 'quasar'
 
+import { confirmDialog } from '../composables/confirmDialog'
 import {
   fetchAddressPickerRows,
   fetchJobs,
   fetchOcrNumberModels,
   fetchOcrNumberSettings,
   pauseOcrNumberJobs,
+  resetOcrNumberSettings,
   resumeOcrNumberJobs,
   runOcrNumber,
   saveOcrNumberSettings,
@@ -29,6 +31,7 @@ const settings = ref({
   backend: 'qwen',
   provider: 'ollama',
   model: '',
+  base_url: '',
   variants: ['strip', 'edges'],
   workers: 0,
   device: 'cpu',
@@ -51,6 +54,14 @@ const addressRows = ref([])
 const models = ref([])
 const providers = ref(['ollama', 'openai'])
 
+// Облачный OCR: ключ приходит только маской. Пустое поле при сохранении
+// означает «не менять», отдельная кнопка очищает ключ.
+const apiKey = ref('')
+const apiKeySet = ref(false)
+const apiKeyHint = ref('')
+const clearingKey = ref(false)
+const resetting = ref(false)
+
 // Выбранные группы верхней панели справочника; отдельный список адресов —
 // поверх групп. Группа добавляет все свои адреса одним кликом.
 const numberingGroups = ref([])
@@ -69,13 +80,18 @@ async function load() {
     settings.value = {
       ...settings.value,
       ...remote,
-      // Спорные случаи и пул адресов больше не выбираются здесь: объёмом OCR
-      // в прогоне управляет режим пайплайна (B — все новые, C — спорные).
-      // Ручной запуск читает все billboard-фото окна.
+      // Бэкенд больше не выбирается: всегда основной (qwen). Спорные случаи и
+      // пул адресов не выбираются здесь — объёмом OCR управляет режим
+      // пайплайна (B — все новые, C — спорные).
+      backend: 'qwen',
       modes: ['off', 'all'],
-      backends: ['qwen', 'paddle', 'both'],
-      devices: ['cpu', 'gpu', 'both'],
+      backends: ['qwen'],
+      devices: ['cpu', 'gpu'],
     }
+
+    apiKey.value = ''
+    apiKeySet.value = Boolean(remote?.api_key_set)
+    apiKeyHint.value = remote?.api_key_hint || ''
 
     if (!['off', 'all'].includes(settings.value.mode)) {
       settings.value.mode = 'all'
@@ -188,9 +204,11 @@ async function save() {
     const payload = {
       enabled: settings.value.enabled,
       mode: settings.value.mode,
-      backend: settings.value.backend,
+      // Выбор бэкенда убран: по умолчанию и всегда — qwen.
+      backend: 'qwen',
       provider: settings.value.provider,
       model: settings.value.model,
+      base_url: settings.value.base_url || '',
       variants: settings.value.variants,
       workers: settings.value.workers,
       device: settings.value.device,
@@ -202,13 +220,71 @@ async function save() {
       run_after_sort: settings.value.run_after_sort,
       scan_only_new: settings.value.scan_only_new,
     }
+    if (apiKey.value) payload.api_key = apiKey.value
     const updated = await saveOcrNumberSettings(payload)
-    settings.value = { ...settings.value, ...updated }
+    settings.value = { ...settings.value, ...updated, backend: 'qwen' }
+    apiKey.value = ''
+    apiKeySet.value = Boolean(updated?.api_key_set)
+    apiKeyHint.value = updated?.api_key_hint || ''
     Notify.create({ type: 'positive', message: 'Настройки нумерации сохранены' })
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
   } finally {
     saving.value = false
+  }
+}
+
+async function clearKey() {
+  clearingKey.value = true
+  try {
+    const updated = await saveOcrNumberSettings({ api_key: '' })
+    apiKey.value = ''
+    apiKeySet.value = Boolean(updated?.api_key_set)
+    apiKeyHint.value = updated?.api_key_hint || ''
+    Notify.create({ type: 'info', message: 'API-ключ нумерации очищен' })
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+  } finally {
+    clearingKey.value = false
+  }
+}
+
+async function resetDefaults() {
+  const confirmed = await confirmDialog({
+    title: 'Вернуть настройки нумерации по умолчанию',
+    message:
+      'Текущие настройки этапа будут заменены запомненным снимком: режим, ' +
+      'провайдер и модель, варианты чтения, подготовка кропа, число ' +
+      'процессов и список адресов «только по нумерации».',
+    okLabel: 'Вернуть',
+  })
+  if (!confirmed) return
+
+  resetting.value = true
+  try {
+    const updated = await resetOcrNumberSettings()
+    settings.value = {
+      ...settings.value,
+      ...updated,
+      backend: 'qwen',
+      modes: ['off', 'all'],
+      devices: ['cpu', 'gpu'],
+    }
+    apiKey.value = ''
+    apiKeySet.value = Boolean(updated?.api_key_set)
+    apiKeyHint.value = updated?.api_key_hint || ''
+    numberingGroups.value = groupsForAddresses(
+      settings.value.numbering_only_address_ids,
+    )
+    await loadModels(settings.value.provider)
+    Notify.create({
+      type: 'positive',
+      message: 'Настройки нумерации возвращены к значениям по умолчанию',
+    })
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+  } finally {
+    resetting.value = false
   }
 }
 
@@ -346,7 +422,26 @@ async function loadOcrJobs() {
 
 const ocrPoller = usePoller(loadOcrJobs, { intervalMs: 3000, immediate: true })
 
+// Во время «Обновления базы» ручной старт/возобновление нумерации запрещены
+// (сервер отвечает 409): прогон сам ставит OCR-задания по новым правилам.
+// Пауза уже идущих заданий остаётся доступной. Стор лениво: без Pinia — null.
+const pipelineStoreSafe = (() => {
+  try {
+    return usePipelineStore()
+  } catch {
+    return null
+  }
+})()
+const pipelineLocked = computed(() =>
+  Boolean(pipelineStoreSafe?.pipelineRunning),
+)
+const manualStartLocked = computed(
+  () => pipelineLocked.value && ocrActivity.value.state !== 'running',
+)
+
 async function toggleOcrNow() {
+  if (manualStartLocked.value) return
+
   if (ocrActivity.value.state === 'running') {
     await pauseOcrNow()
   } else if (ocrActivity.value.state === 'paused') {
@@ -409,12 +504,6 @@ watch(
   (provider) => loadModels(provider),
 )
 
-const backendOptions = computed(() => [
-  { label: 'Qwen3-VL 4B (Ollama, CPU/GPU)', value: 'qwen' },
-  { label: 'PaddleOCR (быстрый baseline)', value: 'paddle' },
-  { label: 'Оба бэкенда', value: 'both' },
-])
-
 const deviceOptions = computed(() => [
   { label: 'CPU', value: 'cpu' },
   // Нумерация — чисто GPU-процесс; CPU+GPU-разделение исключено.
@@ -454,6 +543,15 @@ onMounted(() => {
           :loading="saving"
           @click="save"
         />
+        <q-btn
+          flat
+          no-caps
+          color="negative"
+          icon="restore"
+          label="Вернуть настройки по умолчанию"
+          :loading="resetting"
+          @click="resetDefaults"
+        />
       </div>
 
       <div class="text-caption text-grey-8 q-mb-md">
@@ -473,6 +571,7 @@ onMounted(() => {
           color="primary"
           no-caps
           :loading="running || ocrJobBusy.pause || ocrJobBusy.resume"
+          :disable="manualStartLocked"
           @click="toggleOcrNow"
         />
         <q-badge :color="ocrActivityColor" :label="`Сейчас: ${ocrActivity.label}`" />
@@ -497,80 +596,83 @@ onMounted(() => {
         продолжить. «Только новые фото»: повторный запуск обрабатывает лишь
         фото без успешного результата OCR; уже прочитанные номера не
         перезаписываются. Настройки выше сохраняются кнопкой «Сохранить».
+        <span v-if="pipelineLocked" class="text-orange-9 text-weight-medium">
+          Идёт обновление базы: ручной запуск нумерации недоступен до его
+          завершения, паузы или прерывания.
+        </span>
       </div>
 
       <q-separator class="q-my-md" />
 
-      <div class="row items-center q-gutter-md q-mb-md">
-        <q-select
-          v-model="settings.mode"
-          :options="modeOptions"
-          dense
-          outlined
-          emit-value
-          map-options
-          label="Режим"
-          style="max-width: 240px"
-        />
-        <q-select
-          v-model="settings.device"
-          :options="deviceOptions"
-          dense
-          outlined
-          emit-value
-          map-options
-          label="Устройство"
-          style="max-width: 200px"
-        />
-        <q-input
-          v-model.number="settings.workers"
-          type="number"
-          dense
-          outlined
-          min="0"
-          :max="64"
-          label="CPU-процессов"
-          hint="0 — половина ядер"
-          style="max-width: 170px"
-        />
-        <q-input
-          v-if="settings.device === 'both'"
-          v-model.number="gpuPercent"
-          type="number"
-          dense
-          outlined
-          min="0"
-          max="100"
-          suffix="%"
-          label="Доля GPU"
-          hint="75% — GPU быстрее"
-          style="max-width: 150px"
-        />
-        <q-select
-          v-model="settings.enhance"
-          :options="[
-            { label: 'Без подготовки', value: 'off' },
-            { label: 'Только тёмные (авто)', value: 'auto' },
-            { label: 'Все кадры', value: 'always' },
-          ]"
-          dense
-          outlined
-          emit-value
-          map-options
-          label="Подготовка кропа"
-          style="max-width: 220px"
-        />
-        <q-select
-          v-model="settings.backend"
-          :options="backendOptions"
-          dense
-          outlined
-          emit-value
-          map-options
-          label="Бэкенд"
-          style="max-width: 260px"
-        />
-        <template v-if="settings.backend === 'qwen' || settings.backend === 'both'">
+      <!-- Настройки — сетка: контролы выровнены по верхнему краю, подписи
+           под ними, чтобы длинные подсказки не разъезжали строку. -->
+      <div class="ocr-settings-grid q-mb-md">
+        <div class="ocr-setting">
+          <q-select
+            v-model="settings.mode"
+            :options="modeOptions"
+            dense
+            outlined
+            emit-value
+            map-options
+            aria-label="Режим нумерации"
+          />
+          <div class="ocr-setting__label">Режим</div>
+        </div>
+        <div class="ocr-setting">
+          <q-select
+            v-model="settings.device"
+            :options="deviceOptions"
+            dense
+            outlined
+            emit-value
+            map-options
+            aria-label="Устройство"
+          />
+          <div class="ocr-setting__label">Устройство</div>
+        </div>
+        <div class="ocr-setting">
+          <q-input
+            v-model.number="settings.workers"
+            type="number"
+            dense
+            outlined
+            min="0"
+            :max="64"
+            aria-label="CPU-процессов"
+          />
+          <div class="ocr-setting__label">CPU-процессов · 0 — половина ядер</div>
+        </div>
+        <div v-if="settings.device === 'both'" class="ocr-setting">
+          <q-input
+            v-model.number="gpuPercent"
+            type="number"
+            dense
+            outlined
+            min="0"
+            max="100"
+            suffix="%"
+            aria-label="Доля GPU"
+          />
+          <div class="ocr-setting__label">Доля GPU · 75% — GPU быстрее</div>
+        </div>
+        <div class="ocr-setting">
+          <q-select
+            v-model="settings.enhance"
+            :options="[
+              { label: 'Без подготовки', value: 'off' },
+              { label: 'Только тёмные (авто)', value: 'auto' },
+              { label: 'Все кадры', value: 'always' },
+            ]"
+            dense
+            outlined
+            emit-value
+            map-options
+            aria-label="Подготовка кропа"
+          />
+          <div class="ocr-setting__label">Подготовка кропа</div>
+        </div>
+        <div class="ocr-setting">
           <q-select
             v-model="settings.provider"
             :options="providerOptions"
@@ -578,9 +680,12 @@ onMounted(() => {
             outlined
             emit-value
             map-options
-            label="Провайдер OCR"
-            style="max-width: 200px"
+            aria-label="Провайдер OCR"
+            class="ocr-provider-select"
           />
+          <div class="ocr-setting__label">Провайдер OCR</div>
+        </div>
+        <div class="ocr-setting ocr-setting--wide">
           <q-select
             v-model="settings.model"
             :options="modelOptions"
@@ -591,9 +696,7 @@ onMounted(() => {
             use-input
             fill-input
             input-debounce="300"
-            label="Модель"
-            style="max-width: 320px"
-            hint="Список от провайдера; можно ввести вручную. Пусто — по умолчанию."
+            aria-label="Модель"
             @filter="(val, update) => update(() => {})"
             @new-value="(val) => { settings.model = val }"
           >
@@ -603,22 +706,77 @@ onMounted(() => {
               </q-item-section></q-item>
             </template>
           </q-select>
-        </template>
-        <q-select
-          v-model="settings.variants"
-          :options="[
-            { label: 'strip', value: 'strip' },
-            { label: 'edges', value: 'edges' },
-            { label: 'cv', value: 'cv' },
-          ]"
-          multiple
-          dense
-          outlined
-          emit-value
-          map-options
-          label="Варианты"
-          style="max-width: 300px"
-        />
+          <div class="ocr-setting__label">
+            Модель · список от провайдера, можно ввести вручную; пусто — по умолчанию
+          </div>
+        </div>
+        <div class="ocr-setting">
+          <q-select
+            v-model="settings.variants"
+            :options="[
+              { label: 'strip', value: 'strip' },
+              { label: 'edges', value: 'edges' },
+              { label: 'cv', value: 'cv' },
+            ]"
+            multiple
+            dense
+            outlined
+            emit-value
+            map-options
+            aria-label="Варианты чтения"
+          />
+          <div class="ocr-setting__label">Варианты чтения</div>
+        </div>
+      </div>
+
+      <q-banner
+        v-if="settings.provider === 'openai'"
+        dense
+        class="bg-orange-1 text-orange-10 q-mb-sm"
+      >
+        Облачный провайдер отправляет кропы табличек на внешний сервис.
+        Включайте только по согласованию и без персональных данных.
+      </q-banner>
+      <div v-if="settings.provider === 'openai'" class="ocr-settings-grid q-mb-sm">
+        <div class="ocr-setting ocr-setting--wide">
+          <q-input
+            v-model="settings.base_url"
+            dense
+            outlined
+            aria-label="Base URL облачного OCR"
+            class="ocr-base-url"
+          />
+          <div class="ocr-setting__label">
+            Base URL · например, https://api.openai.com/v1
+          </div>
+        </div>
+        <div class="ocr-setting">
+          <q-input
+            v-model="apiKey"
+            type="password"
+            dense
+            outlined
+            aria-label="API-ключ"
+          />
+          <div class="ocr-setting__label">
+            API-ключ{{
+              apiKeySet
+                ? ` · сохранён ${apiKeyHint || ''}, пусто — не менять`
+                : ''
+            }}
+          </div>
+        </div>
+        <div v-if="apiKeySet" class="ocr-setting">
+          <q-btn
+            flat
+            dense
+            no-caps
+            color="negative"
+            label="Очистить ключ"
+            :loading="clearingKey"
+            @click="clearKey"
+          />
+        </div>
       </div>
 
       <div class="text-caption text-grey-7 q-mb-xs">
@@ -732,6 +890,30 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* Настройки: все контролы стартуют с одной линии; подпись — под контролом. */
+.ocr-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  align-items: start;
+  column-gap: 16px;
+  row-gap: 10px;
+}
+
+.ocr-setting {
+  min-width: 0;
+}
+
+.ocr-setting--wide {
+  grid-column: span 2;
+}
+
+.ocr-setting__label {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.25;
+  color: #616161;
+}
+
 .numbering-address-select {
   min-width: 0;
 }

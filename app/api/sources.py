@@ -681,6 +681,27 @@ def folder_state() -> dict:
     return state
 
 
+def folder_monthly() -> dict:
+    """
+    Помесячная сводка по дате съёмки — только из базы, без обхода папки.
+
+    Отдельный лёгкий запрос (~десятки мс на корпусе): таблица может
+    перечитывать его при любом изменении данных (возврат на вкладку,
+    завершение инспекции/прогона), не дожидаясь полного ``folder_stats``
+    с файловым обходом.
+    """
+
+    configured = current_folder()
+
+    if not configured:
+        return {"configured": configured, "monthly": []}
+
+    return {
+        "configured": configured,
+        "monthly": _monthly_from_db(Path(configured).expanduser()),
+    }
+
+
 def set_folder(raw: str) -> dict:
     """Persist a validated folder and return the new state."""
 

@@ -1,7 +1,7 @@
 <script setup>
 // Base (starting) settings: reserve the layout the installation is known to
 // work with, come back to it in one click, or keep it as a file.
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { Notify } from 'quasar'
 
 import {
@@ -13,6 +13,7 @@ import {
 import { useSessionStore } from '../stores/session'
 import CloudSettings from './CloudSettings.vue'
 import MediaLinksPanel from './MediaLinksPanel.vue'
+import StorageMaintenance from './StorageMaintenance.vue'
 
 const display = useDisplayStore()
 const session = useSessionStore()
@@ -22,9 +23,6 @@ const session = useSessionStore()
 const isAdmin = computed(
   () => !session.authEnabled || session.user?.role === 'Администратор',
 )
-
-const fileInput = ref(null) // q-file: open the system dialog
-const file = ref(null) // the chosen file
 
 function label(options, value) {
   const found = options.find((option) => option.value === value)
@@ -74,46 +72,6 @@ function restore() {
   Notify.create({ type: 'info', message: 'Вернулись к базовым настройкам' })
 }
 
-// ---- файл ----
-
-function downloadBase() {
-  const data = display.base || display.snapshot()
-
-  const blob = new Blob([JSON.stringify(data, null, 2)], {
-    type: 'application/json',
-  })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-
-  link.href = url
-  link.download = 'photobase-settings.json'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  URL.revokeObjectURL(url)
-}
-
-async function loadFile(file) {
-  if (!file) return
-
-  try {
-    const parsed = JSON.parse(await file.text())
-
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('это не файл настроек')
-    }
-
-    display.adoptBase(parsed)
-    Notify.create({
-      type: 'positive',
-      message: 'Настройки загружены из файла и стали базовыми',
-    })
-  } catch (err) {
-    Notify.create({ type: 'negative', message: err.message })
-  }
-
-  file.value = null
-}
 </script>
 
 <template>
@@ -183,33 +141,7 @@ async function loadFile(file) {
     <div class="col-12 col-md-6">
       <q-card flat bordered>
         <q-card-section>
-          <div class="panel-title q-mb-sm">Резервная копия</div>
-          <div class="text-caption text-grey-7 q-mb-sm">
-            Файл с настройками: пригодится, чтобы перенести рабочую раскладку на
-            другую машину или пользователя, либо вернуть её позже.
-          </div>
-
-          <q-btn
-            dense
-            outlined
-            icon="download"
-            label="Скачать файл настроек"
-            @click="downloadBase"
-          />
-          <q-btn
-            dense
-            flat
-            icon="upload"
-            label="Загрузить из файла"
-            @click="fileInput.pick()"
-          />
-          <q-file
-            ref="fileInput"
-            v-model="file"
-            class="hidden"
-            accept="application/json,.json"
-            @update:model-value="loadFile"
-          />
+          <StorageMaintenance />
         </q-card-section>
       </q-card>
     </div>

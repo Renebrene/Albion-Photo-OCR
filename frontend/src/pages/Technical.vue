@@ -1,6 +1,7 @@
 <script setup>
 import { computed, provide, ref, watch } from 'vue'
 
+import { usePipelineStore } from '../stores/pipeline'
 import { useSessionStore } from '../stores/session'
 import {
   TECHNICAL_TAB,
@@ -20,7 +21,6 @@ import LastRun from '../components/LastRun.vue'
 import MediaStatistics from '../components/MediaStatistics.vue'
 import BackupModule from '../components/BackupModule.vue'
 import LogsModule from '../components/LogsModule.vue'
-import StorageMaintenance from '../components/StorageMaintenance.vue'
 import Automation from '../components/Automation.vue'
 import DisplaySettings from '../components/DisplaySettings.vue'
 import AddressDirectory from '../components/AddressDirectory.vue'
@@ -49,6 +49,32 @@ function readInitialTab() {
 }
 
 const tab = ref(readInitialTab())
+
+// Пока идёт «Обновление базы», закладки, которые запускают/настраивают
+// процессы, недоступны: параллельный запуск сортировки или OCR из середины
+// прогона ломает его порядок. Настройки, статистика, логи и справочники
+// остаются доступными.
+const pipeline = usePipelineStore()
+const PROCESS_TABS = [
+  'automation',
+  'ingest',
+  'ocr_number',
+  'processing',
+  'arbitration',
+  'qwen',
+  'refine',
+]
+const processLocked = computed(() => pipeline.pipelineRunning)
+
+function isProcessTab(name) {
+  return PROCESS_TABS.includes(name)
+}
+
+// Если прогон начался, а пользователь смотрел процессную закладку — уводим
+// его на «Статистику», чтобы страница не выглядела доступной для правок.
+watch(processLocked, (locked) => {
+  if (locked && isProcessTab(tab.value)) tab.value = 'statistics'
+})
 
 watch(tab, (value) => {
   try {
@@ -80,6 +106,18 @@ const canEditClients = computed(() =>
 
     <!-- Порядок задан владельцем: сначала работа с фотографиями, затем службы,
          затем слепки и адреса, в конце — пользователи и вид. -->
+    <q-banner
+      v-if="processLocked"
+      dense
+      class="bg-orange-1 text-orange-10 q-mb-sm"
+    >
+      <template #avatar>
+        <q-spinner-dots color="orange-9" size="22px" />
+      </template>
+      Идёт обновление базы: закладки процессов временно недоступны. Дождитесь
+      завершения, паузы или прерывания прогона.
+    </q-banner>
+
     <q-tabs
       v-model="tab"
       dense
@@ -87,14 +125,14 @@ const canEditClients = computed(() =>
       class="text-primary q-mb-sm technical-tabs"
     >
       <span class="tab-sep" />
-      <q-tab name="automation" icon="schedule" label="Автоматизация" />
-      <q-tab name="ingest" icon="folder_open" label="Инспекция" />
-      <q-tab name="ocr_number" icon="qr_code" label="Нумерация" />
-      <q-tab name="processing" icon="play_circle" label="Сортировка" />
-      <q-tab name="arbitration" icon="gavel" label="Арбитраж" />
+      <q-tab name="automation" icon="schedule" label="Автоматизация" :disable="processLocked" />
+      <q-tab name="ingest" icon="folder_open" label="Инспекция" :disable="processLocked" />
+      <q-tab name="ocr_number" icon="qr_code" label="Нумерация" :disable="processLocked" />
+      <q-tab name="processing" icon="play_circle" label="Сортировка" :disable="processLocked" />
+      <q-tab name="arbitration" icon="gavel" label="Арбитраж" :disable="processLocked" />
       <q-tab name="recognition_quality" icon="query_stats" label="Качество" />
-      <q-tab name="qwen" icon="auto_awesome" label="Описание" />
-      <q-tab name="refine" icon="tune" label="Уточнение" />
+      <q-tab name="qwen" icon="auto_awesome" label="Описание" :disable="processLocked" />
+      <q-tab name="refine" icon="tune" label="Уточнение" :disable="processLocked" />
       <span class="tab-sep" />
       <q-tab name="last_run" icon="history" label="Последний запуск" />
       <q-tab name="statistics" icon="insights" label="Статистика" />
@@ -149,11 +187,6 @@ const canEditClients = computed(() =>
           <q-card flat bordered>
             <q-card-section>
               <BackupModule />
-            </q-card-section>
-          </q-card>
-          <q-card flat bordered>
-            <q-card-section>
-              <StorageMaintenance />
             </q-card-section>
           </q-card>
           <q-card flat bordered>
@@ -253,6 +286,15 @@ body.body--dark .tab-sep {
 :global(body.body--dark) .technical-tabs {
   background: #121212;
   border-bottom-color: rgba(255, 255, 255, 0.12);
+}
+
+/* Рамки всех модулей технического раздела — чёрные и толще (владелец). */
+:deep(.q-card--bordered) {
+  border: 2px solid #000;
+}
+
+:global(body.body--dark) :deep(.q-card--bordered) {
+  border-color: rgba(255, 255, 255, 0.85);
 }
 
 /* Активная закладка — рамкой, остальные — на полтона светлее. */

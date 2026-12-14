@@ -176,7 +176,8 @@ onMounted(load)
       {{ files.length }} · {{ humanBytes(data.total_bytes) }}
     </div>
 
-    <q-markup-table v-if="files.length" dense flat bordered>
+    <div v-if="files.length" class="logs-list-scroll">
+    <q-markup-table dense flat bordered>
       <thead>
         <tr>
           <th class="text-left">Файл</th>
@@ -206,6 +207,7 @@ onMounted(load)
         </tr>
       </tbody>
     </q-markup-table>
+    </div>
     <div v-else-if="data" class="text-caption text-grey">
       Под фильтр ничего не попало.
     </div>
@@ -267,6 +269,23 @@ onMounted(load)
 </template>
 
 <style scoped>
+/* Список логов — окно на 5–6 строк с вертикальным скроллом. */
+.logs-list-scroll {
+  max-height: 212px;
+  overflow-y: auto;
+}
+
+.logs-list-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #ffffff;
+}
+
+:global(body.body--dark) .logs-list-scroll thead th {
+  background: #1d1d1d;
+}
+
 .log-content {
   margin: 0;
   font-size: 12px;

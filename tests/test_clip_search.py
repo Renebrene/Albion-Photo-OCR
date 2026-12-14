@@ -29,6 +29,14 @@ ENRICH_ROWS = {
 }
 
 
+REGION_PHOTO = {
+    1: "PH_" + "a" * 24,
+    2: "PH_" + "b" * 24,
+    3: "PH_" + "c" * 24,
+    4: "PH_" + "a" * 24,
+}
+
+
 class FakeCursor:
     def __enter__(self):
         return self
@@ -37,6 +45,7 @@ class FakeCursor:
         return False
 
     def execute(self, sql, params=None):
+        self._sql = sql
         self._params = params
 
     def fetchall(self):
@@ -49,6 +58,20 @@ class FakeCursor:
         ]
 
     def fetchone(self):
+        # Подсчёт total за период: region_id из индекса, taken_at >= cutoff,
+        # фото запроса исключено.
+        if "count(*)" in (self._sql or "") and "taken_at" in (self._sql or ""):
+            wanted, cutoff, exclude = self._params[0], self._params[1], self._params[2]
+            cutoff_text = cutoff.isoformat() if hasattr(cutoff, "isoformat") else str(cutoff)
+            return (
+                sum(
+                    1
+                    for region_id in wanted
+                    if region_id in ENRICH_ROWS
+                    and (ENRICH_ROWS[region_id][6] or "")[:10] >= cutoff_text
+                    and REGION_PHOTO[region_id] != exclude
+                ),
+            )
         return (len(ENRICH_ROWS),)
 
 
@@ -280,26 +303,29 @@ def test_visual_endpoint_requires_exactly_one_query(clip_index):
     assert neither.status_code == 422
 
 
-def test_visual_endpoint_top_k_bounds(clip_index, monkeypatch):
-    """Потолок top_k настраивается через SCENE_VISUAL_MAX_TOP_K."""
+def test_visual_endpoint_top_k_has_no_ceiling(clip_index, monkeypatch):
+    """Количество найденных не ограничивается потолком SCENE_VISUAL_MAX_TOP_K."""
 
     monkeypatch.setenv("SCENE_VISUAL_MAX_TOP_K", "50")
 
     response = client.get("/api/v1/search/visual", params={"region_id": 1, "top_k": 99})
 
-    assert response.status_code == 422
-    assert "1..50" in response.json()["detail"]
+    assert response.status_code == 200
+    assert response.json()["count"] == 2
 
 
-def test_visual_endpoint_uses_configured_default(clip_index, monkeypatch):
-    """Без top_k выдача равна SCENE_VISUAL_TOP_K, а не захардкоженным 24."""
+def test_visual_endpoint_without_top_k_is_unlimited(clip_index, monkeypatch):
+    """Без top_k отдаётся вся выдача; total — полное число за период."""
 
     monkeypatch.setenv("SCENE_VISUAL_TOP_K", "1")
 
     response = client.get("/api/v1/search/visual", params={"region_id": 1})
 
     assert response.status_code == 200
-    assert response.json()["count"] == 1
+    body = response.json()
+    assert body["count"] == 2
+    assert body["total"] == 2
+    assert body["has_more"] is False
 
 
 def test_visual_endpoint_paginates_for_lazy_loading(clip_index):
@@ -317,6 +343,9 @@ def test_visual_endpoint_paginates_for_lazy_loading(clip_index):
     assert first["has_more"] is True
     assert second["count"] == 1
     assert second["matches"][0]["region_id"] != first["matches"][0]["region_id"]
+    # Заголовок диалога показывает полное число, а не размер страницы.
+    assert first["total"] == 3
+    assert second["total"] == 3
 
 
 def test_visual_endpoint_unknown_region_is_404(clip_index):

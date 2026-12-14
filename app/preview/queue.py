@@ -20,7 +20,7 @@ def enqueue_registered_photo(photo_id: str) -> int | None:
     return enqueue_photo_preview(photo_id)
 
 
-def run_photo_preview(photo_id: str) -> dict:
+def run_photo_preview(photo_id: str, *, force_small: bool = False) -> dict:
     """Generate SMALL/MIDDLE for one registered photo through the shared pipeline."""
 
     record = get_registered_photo(photo_id)
@@ -29,7 +29,7 @@ def run_photo_preview(photo_id: str) -> dict:
 
     from app.preview.pipeline import run
 
-    result = run([record])
+    result = run([record], force_small=force_small)
     item = result.results[0]
     if not item.ready:
         details = [error for error in (item.small.error, item.middle.error) if error]
@@ -44,7 +44,9 @@ def run_photo_preview(photo_id: str) -> dict:
         from app.billboard.config import resolve_settings as billboard_settings
         from app.jobs.database import enqueue_billboard_detect
 
-        if billboard_settings()["enabled"]:
+        # force_small только перерезает SMALL: кропы/MIDDLE не меняются,
+        # детект заново не нужен (массовый случай — тысячи фото подряд).
+        if billboard_settings()["enabled"] and not force_small:
             enqueue_billboard_detect(photo_id)
     except Exception:  # noqa: BLE001 - additive background work
         pass

@@ -48,6 +48,7 @@ def process_record(
     middle_size: int,
     quality: int | None = None,
     image_format: str | None = None,
+    force_small: bool = False,
 ) -> PreviewResult:
     """
     Generate or validate previews for one already-registered photo.
@@ -63,6 +64,7 @@ def process_record(
         middle_size=middle_size,
         quality=quality,
         image_format=image_format,
+        force_small=force_small,
     )
 
 
@@ -140,6 +142,7 @@ def run(
     records: list[PhotoRecord] | tuple[PhotoRecord, ...],
     *,
     workers: int | None = None,
+    force_small: bool = False,
 ) -> PreviewPipelineResult:
     """
     Run PREVIEW generation for already-registered PhotoRecord objects.
@@ -181,6 +184,7 @@ def run(
         middle_size=middle_size,
         quality=quality,
         image_format=image_format,
+        force_small=force_small,
     )
 
     def _consume(result: PreviewResult) -> None:

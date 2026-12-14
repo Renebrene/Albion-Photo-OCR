@@ -72,23 +72,75 @@ def top_k_default() -> int:
     return min(default, top_k_max())
 
 
-def resolve_top_k(value: int | None = None) -> int:
-    """Значение top_k из запроса или настройки, ограниченное потолком."""
+def resolve_top_k(value: int | None = None) -> int | None:
+    """
+    Явный top_k из запроса — как есть; None означает «без ограничения».
+
+    Количество найденных похожих не режется настройкой/потолком: предел
+    задаёт только явный параметр вызывающего (страница — ``limit``).
+    """
 
     if value is None:
-        return top_k_default()
+        return None
 
-    return min(max(1, int(value)), top_k_max())
+    return max(1, int(value))
 
 
 def _page_params(
     top_k: int | None, limit: int | None, offset: int
-) -> tuple[int, int]:
-    """Размер страницы и смещение для ленивой подгрузки по скроллу."""
+) -> tuple[int, int | None]:
+    """
+    Смещение и размер страницы для ленивой подгрузки по скроллу.
+
+    Размер None — вся оставшаяся выдача (ни limit, ни top_k не заданы).
+    """
 
     return max(0, int(offset or 0)), resolve_top_k(
         limit if limit is not None else top_k
     )
+
+
+def _similar_total(days: int, *, exclude_photo_id: str | None = None) -> int | None:
+    """
+    Всего совпадений за период — для заголовка диалога «Похожие».
+
+    days<=0: все строки индекса, кроме кропов самого фото запроса.
+    days>0: строки индекса с датой съёмки не раньше cutoff (один запрос
+    к БД по region_id из индекса). Сбой подсчёта — None (клиент покажет
+    число загруженных строк).
+    """
+
+    rows = _state.rows
+
+    if days <= 0:
+        total = len(rows)
+        if exclude_photo_id:
+            total -= len(_state.by_photo_positions.get(str(exclude_photo_id), []))
+        return max(0, total)
+
+    cutoff = (datetime.now() - timedelta(days=days)).date()
+    region_ids = [int(row["region_id"]) for row in rows]
+
+    if not region_ids:
+        return 0
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT count(*)
+                    FROM public.photo_regions AS r
+                    JOIN public.photos AS p ON p.photo_id = r.photo_id
+                    WHERE r.region_id = ANY(%s)
+                      AND p.taken_at >= %s
+                      AND (%s IS NULL OR p.photo_id <> %s)
+                    """,
+                    (region_ids, cutoff, exclude_photo_id, exclude_photo_id),
+                )
+                return int(cur.fetchone()[0])
+    except Exception:  # noqa: BLE001 - заголовок не должен ронять поиск
+        return None
 
 
 class ClipIndexUnavailable(RuntimeError):
@@ -741,6 +793,9 @@ def _similar_for_row(
 
     photo_id = str(_state.rows[position]["photo_id"])
     offset, size = _page_params(top_k, limit, offset)
+    if size is None:
+        # Без limit/top_k выдача не ограничивается.
+        size = max(0, len(_state.rows) - offset)
     total = offset + size
     # +1 кандидат, чтобы отличить «конец выдачи» от полной страницы.
     requested = total + 1
@@ -763,6 +818,7 @@ def _similar_for_row(
     result = {
         "matches": page,
         "count": len(page),
+        "total": _similar_total(days, exclude_photo_id=photo_id),
         "offset": offset,
         "has_more": len(all_matches) > offset + size,
         **query_id,
@@ -783,6 +839,8 @@ def search_by_image(
     _absorb_pending()
     vector = embed_image(path)
     offset, size = _page_params(top_k, limit, offset)
+    if size is None:
+        size = max(0, len(_state.rows) - offset)
     total = offset + size
     requested = total + 1
     pool = (
@@ -797,6 +855,7 @@ def search_by_image(
         "query_image": str(path),
         "matches": page,
         "count": len(page),
+        "total": _similar_total(days),
         "offset": offset,
         "has_more": len(all_matches) > offset + size,
     }

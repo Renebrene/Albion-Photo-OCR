@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 
 import { fetchMediaStatistics } from '../api/client'
 
@@ -29,6 +29,10 @@ async function load() {
 }
 
 onMounted(load)
+// Вкладки Технического раздела живут в keep-alive: при возврате на
+// «Статистику» после инспекции данные должны перечитаться, а не показывать
+// снимок, сделанный при первом открытии.
+onActivated(load)
 
 function part(value, index) {
   const date = String(value).split('T')[0]

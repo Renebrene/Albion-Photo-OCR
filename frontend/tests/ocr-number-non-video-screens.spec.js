@@ -10,6 +10,11 @@ import { usePipelineStore } from '../src/stores/pipeline'
 
 Notify.create = vi.fn()
 
+const confirmDialogMock = vi.fn(async () => true)
+vi.mock('../src/composables/confirmDialog', () => ({
+  confirmDialog: (...args) => confirmDialogMock(...args),
+}))
+
 vi.mock('../src/api/client', () => ({
   fetchAddressPickerRows: vi.fn(async () => ({
     groups: [],
@@ -28,6 +33,9 @@ vi.mock('../src/api/client', () => ({
     backend: 'qwen',
     provider: 'ollama',
     model: '',
+    base_url: '',
+    api_key_set: false,
+    api_key_hint: null,
     variants: ['strip'],
     workers: 1,
     device: 'cpu',
@@ -43,7 +51,8 @@ vi.mock('../src/api/client', () => ({
   pauseOcrNumberJobs: vi.fn(),
   resumeOcrNumberJobs: vi.fn(),
   runOcrNumber: vi.fn(),
-  saveOcrNumberSettings: vi.fn(async (payload) => payload),
+  resetOcrNumberSettings: vi.fn(async () => ({ enabled: true, mode: 'all', backend: 'qwen' })),
+  saveOcrNumberSettings: vi.fn(async (payload) => ({ ...payload, api_key_set: true })),
   stopOcrNumberJobs: vi.fn(),
 }))
 
@@ -146,6 +155,83 @@ describe('Нумерация: компоновка страницы', () => {
 
     expect(wrapper.find('fieldset').attributes('disabled')).toBeDefined()
 
+    wrapper.unmount()
+  })
+})
+
+describe('Нумерация: облачная модель и настройки по умолчанию', () => {
+  it('убирает выбор бэкенда, показывает Base URL и токен для облака, сохраняет и сбрасывает', async () => {
+    const {
+      fetchOcrNumberSettings,
+      saveOcrNumberSettings,
+      resetOcrNumberSettings,
+    } = await import('../src/api/client')
+    fetchOcrNumberSettings.mockResolvedValueOnce({
+      enabled: true,
+      mode: 'all',
+      backend: 'qwen',
+      provider: 'ollama',
+      model: 'qwen3-vl:2b-instruct',
+      base_url: '',
+      api_key_set: false,
+      api_key_hint: null,
+      variants: ['strip'],
+      workers: 6,
+      device: 'gpu',
+      gpu_ratio: 0.5,
+      enhance: 'auto',
+      address_ids: [],
+      numbering_only_enabled: false,
+      numbering_only_address_ids: [],
+      run_after_sort: true,
+      scan_only_new: true,
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+
+    const wrapper = mount(OcrNumberStage, {
+      attachTo: document.body,
+      global: { plugins: [Quasar, pinia] },
+    })
+    await flushPromises()
+
+    // Выбора бэкенда больше нет — всегда qwen.
+    expect(wrapper.text()).not.toContain('Бэкенд')
+    // Пока выбран локальный провайдер, полей облака нет.
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Вернуть настройки по умолчанию')
+
+    const providerSelect = wrapper.findComponent('.ocr-provider-select')
+    await providerSelect.vm.$emit('update:modelValue', 'openai')
+    await flushPromises()
+
+    expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Base URL')
+
+    const baseUrlInput = wrapper.findComponent('.ocr-base-url')
+    await baseUrlInput.vm.$emit('update:modelValue', 'https://ocr.example/v1')
+    const keyInput = wrapper.find('input[type="password"]')
+    await keyInput.setValue('secret-token')
+
+    const saveButton = wrapper.findAll('button').find((item) => item.text().trim() === 'Сохранить')
+    await saveButton.trigger('click')
+    await flushPromises()
+
+    const payload = saveOcrNumberSettings.mock.calls.at(-1)[0]
+    expect(payload.backend).toBe('qwen')
+    expect(payload.provider).toBe('openai')
+    expect(payload.base_url).toBe('https://ocr.example/v1')
+    expect(payload.api_key).toBe('secret-token')
+
+    const resetButton = wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('Вернуть настройки по умолчанию'))
+    await resetButton.trigger('click')
+    await flushPromises()
+
+    expect(confirmDialogMock).toHaveBeenCalledOnce()
+    expect(resetOcrNumberSettings).toHaveBeenCalledOnce()
     wrapper.unmount()
   })
 })

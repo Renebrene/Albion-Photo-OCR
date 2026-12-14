@@ -104,7 +104,7 @@ def test_preview_worker_dispatches_existing_pipeline(monkeypatch):
     })()
     monkeypatch.setattr(preview_queue, "get_registered_photo", lambda _photo_id: record)
     import app.preview.pipeline as pipeline
-    monkeypatch.setattr(pipeline, "run", lambda records: type("Pipeline", (), {
+    monkeypatch.setattr(pipeline, "run", lambda records, force_small=False: type("Pipeline", (), {
         "results": [item], "database_updated": 1, "database_skipped": 0,
     })())
 
@@ -124,7 +124,7 @@ def test_preview_worker_fails_if_either_size_is_not_ready(monkeypatch):
     })()
     monkeypatch.setattr(preview_queue, "get_registered_photo", lambda _photo_id: record)
     import app.preview.pipeline as pipeline
-    monkeypatch.setattr(pipeline, "run", lambda _records: type("Pipeline", (), {
+    monkeypatch.setattr(pipeline, "run", lambda _records, force_small=False: type("Pipeline", (), {
         "results": [item], "database_updated": 0, "database_skipped": 0,
     })())
 
@@ -152,9 +152,9 @@ def test_preview_stale_recovery_is_filtered_and_runs_in_one_pass(monkeypatch):
 
 def test_worker_has_photo_preview_dispatch(monkeypatch):
     calls = []
-    monkeypatch.setattr(preview_queue, "run_photo_preview", lambda photo_id: calls.append(photo_id) or {"status": "DONE"})
+    monkeypatch.setattr(preview_queue, "run_photo_preview", lambda photo_id, force_small=False: calls.append((photo_id, force_small)) or {"status": "DONE"})
 
     result = worker._execute({"job_type": "PHOTO_PREVIEW", "payload": {"photo_id": _record().photo_id}})
 
     assert result == {"status": "DONE"}
-    assert calls == [_record().photo_id]
+    assert calls == [(_record().photo_id, False)]
