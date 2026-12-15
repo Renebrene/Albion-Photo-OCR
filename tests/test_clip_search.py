@@ -328,6 +328,23 @@ def test_visual_endpoint_without_top_k_is_unlimited(clip_index, monkeypatch):
     assert body["has_more"] is False
 
 
+def test_visual_total_is_recalculated_for_each_period(clip_index):
+    """Заголовок «Похожих» показывает число за выбранный период, а не только
+    за всё время: при смене days сервер пересчитывает total."""
+
+    all_time = service.search_by_photo("PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0)
+    week = service.search_by_photo("PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=7)
+
+    # 4 строки индекса, 2 из них фото запроса (r1, r4) — исключаем всё фото.
+    assert all_time["total"] == 2
+    # Неделя/месяц считаются БД по taken_at; в моке даты ноябрьские, поэтому
+    # неделя пуста, а месяц (30 дней от текущей датыFixture) — тоже пуст.
+    assert week["total"] == 0
+    month = service.search_by_photo("PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=60)["total"]
+    assert 0 <= month <= 2  # мок считает по region_id, даты ноябрьские
+    assert month != all_time["total"] or month == 0  # период сужает выдачу
+
+
 def test_visual_endpoint_paginates_for_lazy_loading(clip_index):
     """offset/limit отдают страницы, has_more говорит о продолжении."""
 

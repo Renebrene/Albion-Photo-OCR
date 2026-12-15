@@ -31,12 +31,18 @@ const matches = [
   },
 ]
 
-function installFetch() {
+function installFetch(visual = null) {
   global.fetch = vi.fn((url) => {
-    const path = new URL(String(url), 'http://localhost').pathname
+    const parsed = new URL(String(url), 'http://localhost')
+    const path = parsed.pathname
 
     if (path.endsWith('/v1/photos')) {
       return Promise.resolve(json({ items: [], next_cursor: null, total: 0 }))
+    }
+
+    if (path.includes('/v1/search/visual') && visual) {
+      const days = parsed.searchParams.get('days')
+      return Promise.resolve(json(visual(days)))
     }
 
     return Promise.resolve(json({ items: [] }))
@@ -119,6 +125,37 @@ describe('«Похожие»: служебные данные кропа', () =>
 
     expect(grid.vm.similarChecked[matches[0].photo_id]).toBe(true)
     expect(document.body.textContent).toContain('отмечено 1')
+  })
+
+  it('при смене периода пересчитывает общее число найденных', async () => {
+    // days=0 (всё время) → 100, days=7 → 12: серверный total обязан
+    // пересчитываться при каждом переключении диапазона, а не только при
+    // первом открытии окна.
+    installFetch((days) => ({
+      matches: [],
+      count: 0,
+      total: days === '0' ? 100 : 12,
+      offset: 0,
+      has_more: false,
+    }))
+    const wrapper = await mountGridWithRole('Администратор')
+    const grid = wrapper.findComponent(PhotosGrid)
+
+    // Открываем через метод компонента: он сам вызывает загрузку.
+    await grid.vm.openSimilar({
+      photo_id: matches[0].photo_id,
+      has_billboard_crop: true,
+    })
+    await flushPromises()
+    expect(grid.vm.similarTotal).toBe(100)
+    expect(document.body.textContent).toContain('найдено за период: 100')
+
+    await grid.vm.cycleSimilarRange()
+    await flushPromises()
+    expect(grid.vm.similarTotal).toBe(12)
+    expect(document.body.textContent).toContain('найдено за период: 12')
+
+    wrapper.unmount()
   })
 
   it('гость не видит ни номера кропа, ни сходства', async () => {

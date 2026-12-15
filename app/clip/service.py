@@ -132,9 +132,9 @@ def _similar_total(days: int, *, exclude_photo_id: str | None = None) -> int | N
                     SELECT count(*)
                     FROM public.photo_regions AS r
                     JOIN public.photos AS p ON p.photo_id = r.photo_id
-                    WHERE r.region_id = ANY(%s)
-                      AND p.taken_at >= %s
-                      AND (%s IS NULL OR p.photo_id <> %s)
+                    WHERE r.region_id = ANY(%s::int[])
+                      AND p.taken_at >= %s::date
+                      AND (%s::text IS NULL OR p.photo_id <> %s::text)
                     """,
                     (region_ids, cutoff, exclude_photo_id, exclude_photo_id),
                 )
