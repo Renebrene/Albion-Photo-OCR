@@ -235,8 +235,9 @@ const similarPhotoId = ref('')
 // Ленивая подгрузка: сначала страница, остальное — по скроллу в сетке.
 const SIMILAR_PAGE = 60
 const similarHasMore = ref(true)
-// Полное число найденных за период (серверный total): заголовок показывает
-// его сразу, а не число уже загруженных строк страницы.
+// Полное число совпавших по запросу за выбранный период (серверный
+// total): заголовок показывает его сразу, как будто пагинация уже дошла
+// до конца, а не число загруженных строк текущей страницы.
 const similarTotal = ref(null)
 const similarLoadingMore = ref(false)
 // Диапазон дат съёмки для «Похожих»: цикл переключателем в шапке диалога
@@ -713,6 +714,25 @@ const favoriteCollections = computed(() =>
 )
 
 /**
+ * Имя по умолчанию для избранного, когда пользователь не ввёл название.
+ * Номер в формате xxxx (0001, 0002, ...), первый свободный.
+ */
+function defaultFavoriteName() {
+  const used = new Set(
+    favoriteCollections.value
+      .map((item) => String(item?.name || '').trim())
+      .filter((name) => /^\d{4}$/.test(name)),
+  )
+
+  for (let index = 1; index <= 9999; index += 1) {
+    const name = String(index).padStart(4, '0')
+    if (!used.has(name)) return name
+  }
+
+  return String(Date.now()).slice(-4)
+}
+
+/**
  * Клик по избранному из списка: включает фильтр грида по этой подборке
  * (панели адресов/клиентов при этом скрыты). Повторный клик по открытому
  * избранному снимает режим. Период сбрасывается на «Все даты»: избранное
@@ -778,7 +798,7 @@ const favoritesRemoveBusy = ref(false)
 
 function openAddFavorites() {
   if (!store.selected.length) return
-  addFavoritesName.value = ''
+  addFavoritesName.value = defaultFavoriteName()
   addFavoritesOpen.value = true
 }
 
@@ -788,11 +808,11 @@ function openAddFavorites() {
  * избранное — отдельная именованная фото-подборка.
  */
 async function addSelectionToFavorites() {
-  const name = String(addFavoritesName.value || '').trim()
+  let name = String(addFavoritesName.value || '').trim()
 
   if (!name) {
-    Notify.create({ type: 'warning', message: 'Введите название избранного' })
-    return
+    name = defaultFavoriteName()
+    addFavoritesName.value = name
   }
 
   const ids = [...store.selected]
@@ -2163,6 +2183,16 @@ async function resetClientSelection() {
 }
 
 async function reset(periodValue = 'week') {
+  // Защита от bare @click="reset": Vue передаёт объектом события первым
+  // аргументом, и без проверки в period попадал PointerEvent — выпадающий
+  // список периода показывал «[object PointerEvent]» (владелец, 16.12.2026).
+  if (
+    typeof periodValue !== 'string'
+    || !PERIODS.some((item) => item.value === periodValue)
+  ) {
+    periodValue = 'week'
+  }
+
   const mediaJob = mediaJobId.value
   const manualJob = manualJobId.value
 
@@ -2200,15 +2230,17 @@ async function reset(periodValue = 'week') {
   mediaFile.value = null
   mediaHashMatches.value = []
   mediaVisualMatches.value = []
-  // «Сбросить фильтры» не трогает корзину выделенных фото: она живёт
-  // отдельно от фильтров. Снять выделение можно кнопкой «Обновить».
+  // Сам reset корзину выделенных фото не трогает: она живёт отдельно
+  // от фильтров. Снять выделение — объединённая кнопка «Обновить» ниже.
   await apply()
 }
 
 async function refreshGrid() {
-  // Обновление — это и есть явный сброс выделения в гриде.
+  // Одна кнопка вместо прежних двух («Обновить» + «Сбросить фильтры»,
+  // владелец, 16.12.2026): сброс фильтров/периода и поиска, снятие
+  // выделения фото и обновление списка в одно нажатие.
   store.clearSelection()
-  await store.refresh()
+  await reset('week')
   // Список мог остаться прокрученным глубоко вниз: после обновления он
   // открывался «в середине», хотя данные уже другие.
   scrollToTop()
@@ -2813,6 +2845,15 @@ async function photosForSelection(ids) {
   return known
 }
 
+/** Выделить все загруженные фото текущего фильтра. */
+function selectAllLoaded() {
+  const next = new Set(store.selected)
+  for (const item of store.items) {
+    if (item?.photo_id) next.add(item.photo_id)
+  }
+  store.selected = [...next]
+}
+
 async function downloadZip() {
   if (!store.selectedCount) return
 
@@ -3217,7 +3258,7 @@ async function openSimilar(photo) {
   similarChecked.value = {}
   similarZoom.value = null
   similarFavNaming.value = false
-  similarFavName.value = ''
+  similarFavName.value = defaultFavoriteName()
   similarHasMore.value = true
   similarTotal.value = null
   similarLoadingMore.value = false
@@ -3279,6 +3320,7 @@ async function loadMoreSimilar() {
       similarItems.value.push(item)
       seen.add(item.region_id)
     }
+    if (typeof result.total === 'number') similarTotal.value = result.total
     similarHasMore.value =
       Boolean(result.has_more) && Boolean((result.matches || []).length)
   } catch (err) {
@@ -3347,12 +3389,17 @@ function closeSimilar() {
  * подборки (владелец, 20.11.2026). Название вводится тут же в карточке:
  * первое нажатие кнопки показывает поле, повторное (или Enter) сохраняет.
  */
+function openSimilarFavNaming() {
+  similarFavName.value = defaultFavoriteName()
+  similarFavNaming.value = true
+}
+
 async function saveSimilarFavorites() {
-  const name = String(similarFavName.value || '').trim()
+  let name = String(similarFavName.value || '').trim()
 
   if (!name) {
-    Notify.create({ type: 'warning', message: 'Введите название избранного' })
-    return
+    name = defaultFavoriteName()
+    similarFavName.value = name
   }
 
   const ids = Object.keys(similarChecked.value).filter(
@@ -4076,10 +4123,7 @@ function tagList(meta) {
           </span>
 
           <q-btn class="grid-refresh" dense flat icon="refresh" :disable="mediaBusy" @click="refreshGrid()">
-            <q-tooltip>Обновить и снять выделение фото</q-tooltip>
-          </q-btn>
-          <q-btn class="grid-reset" dense flat icon="restart_alt" :disable="mediaBusy" @click="reset">
-            <q-tooltip>Сбросить фильтры и результаты поиска</q-tooltip>
+            <q-tooltip>Обновить: сбросить фильтры и снять выделение фото</q-tooltip>
           </q-btn>
         </div>
 
@@ -4129,6 +4173,16 @@ function tagList(meta) {
             выбрано: {{ store.selectedCount }}
             <q-tooltip>Снять выделение</q-tooltip>
           </q-badge>
+          <!-- Выделить все загруженные фото текущего фильтра. -->
+          <q-btn
+            dense
+            flat
+            icon="select_all"
+            :disable="!store.items.length"
+            @click="selectAllLoaded"
+          >
+            <q-tooltip>Выделить все загруженные</q-tooltip>
+          </q-btn>
           <!-- Скачивание по одному доступно и гостю; ZIP и облако —
                только менеджер/админ (владелец, 18.11.2026). -->
           <q-btn
@@ -4259,7 +4313,9 @@ function tagList(meta) {
           <q-btn
             dense
             flat
+            no-caps
             icon="bookmarks"
+            label="Избранное"
             :disable="!canUseCollective"
             @click="void store.loadCollections()"
           >
@@ -4730,7 +4786,7 @@ function tagList(meta) {
                 flat
                 color="primary"
                 label="Сбросить все фильтры"
-                @click="reset"
+                @click="reset('week')"
               />
             </div>
           </div>
@@ -5640,8 +5696,8 @@ function tagList(meta) {
             <div class="text-subtitle1">
               Похожие объявления
               <span class="text-caption text-grey-7">
-                (найдено за период:
-                {{ similarTotal ?? similarItems.length }} · показано
+                (совпадений по запросу:
+                {{ similarTotal ?? `${similarItems.length}${similarHasMore ? '+' : ''}` }} · показано
                 {{ similarItems.length }} · отмечено {{ similarCheckedCount }})
               </span>
             </div>
@@ -5797,10 +5853,9 @@ function tagList(meta) {
           <div class="row items-center q-gutter-sm">
             <q-btn flat label="Закрыть" @click="closeSimilar" />
             <!-- «Избранное» уходит в список избранных панели фильтров грида.
-                 Название появляется по первому нажатию; сохранение —
-                 повторным нажатием или Enter. -->
+                 Имя по умолчанию — номер xxxx; можно заменить перед сохранением. -->
             <q-input
-              v-if="similarFavNaming"
+              v-if="canUseCollective && similarCheckedCount > 0"
               v-model="similarFavName"
               dense
               outlined
@@ -5813,14 +5868,13 @@ function tagList(meta) {
             <q-btn
               v-if="canUseCollective"
               unelevated
+              no-caps
               color="primary"
               icon="star"
-              :label="similarFavNaming ? 'Сохранить' : 'Избранное'"
+              label="Избранное"
               :disable="!similarCheckedCount"
               :loading="similarFavoritesBusy"
-              @click="
-                similarFavNaming ? saveSimilarFavorites() : (similarFavNaming = true)
-              "
+              @click="saveSimilarFavorites()"
             />
           </div>
         </q-card-actions>

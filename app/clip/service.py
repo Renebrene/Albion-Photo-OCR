@@ -44,12 +44,11 @@ UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024
 # ничего не теряет.
 PERSIST_THRESHOLD_VECTORS = 100
 PERSIST_INTERVAL_SEC = 600
-# Пул кандидатов при дата-фильтре: ближайшие top_k могут не попасть в
-# диапазон, поэтому ищем с запасом и режем после фильтрации.
+# Стартовый пул кандидатов при дата-фильтре: ближайшие top_k могут не
+# попасть в диапазон, поэтому ищем с запасом и режем после фильтрации;
+# если запаса не хватило, пул удваивается до всего индекса
+# (см. _collect_similar), иначе выдача оборвётся раньше настоящего конца.
 DAYS_POOL_MULTIPLIER = 4
-# При глубокой пагинации пул должен расти вместе со смещением, иначе
-# страница за датами оборвётся раньше настоящего конца выдачи.
-DAYS_POOL_HARD_CAP = 100000
 
 
 def top_k_max() -> int:
@@ -618,6 +617,67 @@ def _iso(value: object) -> str | None:
     return str(value)
 
 
+def _collect_similar(
+    vector,
+    *,
+    days: int,
+    needed: int,
+    exclude_photo_id: str | None = None,
+) -> list[dict]:
+    """
+    Ближайшие совпадения в порядке сходства, обрезанные по дате съёмки.
+
+    Нужно ``needed`` кандидатов *после* дата-фильтра. Стартовый пул —
+    ``needed * DAYS_POOL_MULTIPLIER``, но если в нём оказалось меньше
+    подходящих по дате, пул удваивается до всего индекса: иначе первая
+    же страница с датами ложно сообщала «выдача исчерпана» (для недели
+    по запросу PH_… так обрывалось на 41 совпадении пула 244, хотя за
+    период в индексе — тысячи кропов с меньшим сходством).
+    """
+
+    available = len(_state.rows)
+    if exclude_photo_id is not None:
+        available -= len(
+            _state.by_photo_positions.get(str(exclude_photo_id), [])
+        )
+    available = max(0, available)
+    needed = max(1, int(needed))
+    pool = needed if days <= 0 else min(
+        available, max(needed, needed * DAYS_POOL_MULTIPLIER)
+    )
+
+    enriched_by_region: dict[int, dict] = {}
+
+    while True:
+        matches = _search(
+            vector, pool, exclude_photo_id=exclude_photo_id
+        )
+        # Расширение пула повторяет прежний префикс выдачи: обогащаем в БД
+        # только новые строки, иначе глубокая страница гоняет один и тот
+        # же батч в БД на каждом удвоении.
+        missing = [
+            match
+            for match in matches
+            if match["region_id"] not in enriched_by_region
+        ]
+        for match in _enrich(missing):
+            enriched_by_region[match["region_id"]] = match
+        ordered = [
+            enriched_by_region[match["region_id"]]
+            for match in matches
+            if match["region_id"] in enriched_by_region
+        ]
+        filtered = _filter_by_days(ordered, days, top_k=needed)
+        if (
+            days <= 0
+            or len(filtered) >= needed
+            or pool >= available
+            or len(matches) < pool
+        ):
+            return filtered
+        pool = min(available, pool * 2)
+
+
 def _filter_by_days(
     matches: list[dict], days: int, *, top_k: int
 ) -> list[dict]:
@@ -796,31 +856,26 @@ def _similar_for_row(
     if size is None:
         # Без limit/top_k выдача не ограничивается.
         size = max(0, len(_state.rows) - offset)
-    total = offset + size
     # +1 кандидат, чтобы отличить «конец выдачи» от полной страницы.
-    requested = total + 1
-    # С дата-фильтром ищем с запасом: ближайшие total могут не попасть
-    # в диапазон съёмки. Пул растёт вместе с запрошенной страницей.
-    pool = (
-        requested
-        if days <= 0
-        else min(requested * DAYS_POOL_MULTIPLIER, DAYS_POOL_HARD_CAP)
-    )
-    matches = _search(
+    # Та же кампания в других кадрах этого фото — шум для карточки
+    # «Похожие»: исключаем всё фото запроса.
+    filtered = _collect_similar(
         np.asarray(vector, dtype="float32"),
-        pool,
-        # Та же кампания в других кадрах этого фото — шум для карточки
-        # «Похожие»: исключаем всё фото запроса.
+        days=days,
+        needed=offset + size + 1,
         exclude_photo_id=photo_id,
     )
-    all_matches = _filter_by_days(_enrich(matches), days, top_k=requested)
-    page = all_matches[offset : offset + size]
+    page = filtered[offset : offset + size]
+    # total — полное число совпадений по запросу за период, как будто
+    # пагинация уже дошла до конца: страница лишь показывает их порциями
+    # в порядке сходства, а _collect_similar гарантирует, что выдача
+    # действительно достижима до самого конца (has_more честен).
     result = {
         "matches": page,
         "count": len(page),
         "total": _similar_total(days, exclude_photo_id=photo_id),
         "offset": offset,
-        "has_more": len(all_matches) > offset + size,
+        "has_more": len(filtered) > offset + size,
         **query_id,
     }
     return result
@@ -841,23 +896,17 @@ def search_by_image(
     offset, size = _page_params(top_k, limit, offset)
     if size is None:
         size = max(0, len(_state.rows) - offset)
-    total = offset + size
-    requested = total + 1
-    pool = (
-        requested
-        if days <= 0
-        else min(requested * DAYS_POOL_MULTIPLIER, DAYS_POOL_HARD_CAP)
+    filtered = _collect_similar(
+        vector, days=days, needed=offset + size + 1
     )
-    matches = _search(vector, pool)
-    all_matches = _filter_by_days(_enrich(matches), days, top_k=requested)
-    page = all_matches[offset : offset + size]
+    page = filtered[offset : offset + size]
     return {
         "query_image": str(path),
         "matches": page,
         "count": len(page),
         "total": _similar_total(days),
         "offset": offset,
-        "has_more": len(all_matches) > offset + size,
+        "has_more": len(filtered) > offset + size,
     }
 
 

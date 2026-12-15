@@ -435,23 +435,40 @@ describe('строка тегов', () => {
     wrapper.unmount()
   })
 
-  it('«Обновить» снимает выделение фото, а «Сбросить фильтры» — нет', async () => {
+  it('одна кнопка «Обновить» сбрасывает фильтры и снимает выделение фото', async () => {
     const wrapper = await mountGrid()
+    const grid = wrapper.findComponent(PhotosGrid)
 
+    // В конце строки поиска — одна кнопка вместо прежних двух.
+    expect(wrapper.findAll('.grid-refresh')).toHaveLength(1)
+    expect(wrapper.find('.grid-reset').exists()).toBe(false)
+
+    // Кнопка избранного в панели фильтров — с видимой надписью, не только
+    // с иконкой и тултипом.
+    const favoriteButton = wrapper
+      .findAllComponents({ name: 'QBtn' })
+      .find((btn) => btn.props('icon') === 'bookmarks')
+    expect(favoriteButton?.props('label')).toBe('Избранное')
+
+    grid.vm.period = 'all'
     store.selected = ['PH_' + 'a'.repeat(24)]
     await wrapper.find('.grid-refresh').trigger('click')
     await flushPromises()
     await nextTick()
 
     expect(store.selected).toEqual([])
+    expect(grid.vm.period).toBe('week')
+    expect(document.body.textContent).not.toContain('object PointerEvent')
 
-    store.selected = [photo.photo_id]
-    await wrapper.find('.grid-reset').trigger('click')
+    // Регрессия: объектом события от bare @click в period попадал
+    // PointerEvent — reset обязан игнорировать не-строковые аргументы.
+    grid.vm.period = 'all'
+    await grid.vm.reset({ type: 'click' })
     await flushPromises()
     await nextTick()
 
-    // Корзина выделенных фото живёт отдельно от фильтров.
-    expect(store.selected).toEqual([photo.photo_id])
+    expect(grid.vm.period).toBe('week')
+    expect(grid.vm.period).not.toBe('[object PointerEvent]')
     wrapper.unmount()
   })
 

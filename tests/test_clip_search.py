@@ -329,20 +329,64 @@ def test_visual_endpoint_without_top_k_is_unlimited(clip_index, monkeypatch):
 
 
 def test_visual_total_is_recalculated_for_each_period(clip_index):
-    """Заголовок «Похожих» показывает число за выбранный период, а не только
-    за всё время: при смене days сервер пересчитывает total."""
+    """total — полное число совпавших по запросу для выбранного периода,
+    как будто пагинация уже дошла до конца (независимо от offset/limit)."""
 
     all_time = service.search_by_photo("PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0)
     week = service.search_by_photo("PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=7)
+    month = service.search_by_photo("PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=60)
 
     # 4 строки индекса, 2 из них фото запроса (r1, r4) — исключаем всё фото.
     assert all_time["total"] == 2
-    # Неделя/месяц считаются БД по taken_at; в моке даты ноябрьские, поэтому
-    # неделя пуста, а месяц (30 дней от текущей датыFixture) — тоже пуст.
+    # Ноябрьские даты (2026-11-15) не попадают в последнюю неделю.
     assert week["total"] == 0
-    month = service.search_by_photo("PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=60)["total"]
-    assert 0 <= month <= 2  # мок считает по region_id, даты ноябрьские
-    assert month != all_time["total"] or month == 0  # период сужает выдачу
+    # 60 дней захватывает 2026-11-15, но r3 без taken_at в период не входит.
+    assert month["total"] == 1
+
+    # Тот же total и на первой странице выдачи.
+    first_page = service.search_by_photo(
+        "PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=60, offset=0, limit=1
+    )
+    assert first_page["total"] == 1
+    assert first_page["count"] == 1
+
+
+def test_collect_similar_expands_pool_until_page_is_full(clip_index, monkeypatch):
+    """Регрессия ложного конца выдачи: стартовый пул из ближайших кропов
+    дал меньше нужного после дата-фильтра — пул обязан расшириться, а не
+    сообщать, будто совпадений больше нет."""
+
+    monkeypatch.setattr(service, "DAYS_POOL_MULTIPLIER", 1)
+    service._state.rows = [{} for _ in range(20)]
+    service._state.by_photo_positions = {}
+
+    pools: list[int] = []
+
+    def fake_search(vector, top_k, exclude_photo_id=None):
+        pools.append(top_k)
+        return [
+            {"region_id": i, "photo_id": f"PH_{i:024d}", "score": 1.0 - i / 100}
+            for i in range(1, top_k + 1)
+        ]
+
+    def fake_enrich(matches):
+        for match in matches:
+            # В последнюю неделю попадают только чётные номера.
+            match["taken_at"] = (
+                "2026-12-14T10:00:00"
+                if match["region_id"] % 2 == 0
+                else "2026-01-01T10:00:00"
+            )
+        return matches
+
+    monkeypatch.setattr(service, "_search", fake_search)
+    monkeypatch.setattr(service, "_enrich", fake_enrich)
+
+    filtered = service._collect_similar([0.0], days=7, needed=5)
+
+    # Пул 5 дал 2 подходящих, пул 10 — ровно 5: дальше не расширяемся.
+    assert pools == [5, 10]
+    assert [match["region_id"] for match in filtered] == [2, 4, 6, 8, 10]
 
 
 def test_visual_endpoint_paginates_for_lazy_loading(clip_index):
@@ -355,14 +399,23 @@ def test_visual_endpoint_paginates_for_lazy_loading(clip_index):
         "/api/v1/search/visual",
         params={"region_id": 2, "limit": 1, "offset": 1},
     ).json()
+    third = client.get(
+        "/api/v1/search/visual",
+        params={"region_id": 2, "limit": 1, "offset": 2},
+    ).json()
 
     assert first["count"] == 1
     assert first["has_more"] is True
-    assert second["count"] == 1
-    assert second["matches"][0]["region_id"] != first["matches"][0]["region_id"]
-    # Заголовок диалога показывает полное число, а не размер страницы.
+    # total — полное число совпадений по запросу с первой страницы,
+    # как будто пагинация уже дошла до конца.
     assert first["total"] == 3
+    assert second["count"] == 1
+    assert second["has_more"] is True
     assert second["total"] == 3
+    assert second["matches"][0]["region_id"] != first["matches"][0]["region_id"]
+    assert third["count"] == 1
+    assert third["has_more"] is False
+    assert third["total"] == 3
 
 
 def test_visual_endpoint_unknown_region_is_404(clip_index):

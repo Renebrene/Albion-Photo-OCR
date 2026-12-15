@@ -104,7 +104,7 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).not.toContain('0.95')
   })
 
-  it('заголовок показывает общее число за период, «Выбрать все» отмечает загруженные', async () => {
+  it('заголовок показывает общее число совпадений по запросу, «Выбрать все» отмечает загруженные', async () => {
     const wrapper = await mountGridWithRole('Администратор')
     const grid = wrapper.findComponent(PhotosGrid)
 
@@ -113,7 +113,7 @@ describe('«Похожие»: служебные данные кропа', () =>
     grid.vm.similarChecked = {}
     await nextTick()
 
-    expect(document.body.textContent).toContain('найдено за период: 1234')
+    expect(document.body.textContent).toContain('совпадений по запросу: 1234')
     expect(document.body.textContent).toContain('показано 1')
 
     const selectAll = wrapper
@@ -148,12 +148,12 @@ describe('«Похожие»: служебные данные кропа', () =>
     })
     await flushPromises()
     expect(grid.vm.similarTotal).toBe(100)
-    expect(document.body.textContent).toContain('найдено за период: 100')
+    expect(document.body.textContent).toContain('совпадений по запросу: 100')
 
     await grid.vm.cycleSimilarRange()
     await flushPromises()
     expect(grid.vm.similarTotal).toBe(12)
-    expect(document.body.textContent).toContain('найдено за период: 12')
+    expect(document.body.textContent).toContain('совпадений по запросу: 12')
 
     wrapper.unmount()
   })
