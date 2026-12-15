@@ -1038,6 +1038,14 @@ export function updateAutomation(payload) {
   return putJson(`${BASE}/v1/automation`, payload)
 }
 
+export function fetchPipelineProfile() {
+  return getJson(`${BASE}/v1/automation/pipeline-profile`)
+}
+
+export function updatePipelineProfile(profile) {
+  return putJson(`${BASE}/v1/automation/pipeline-profile`, { profile })
+}
+
 export function runAutomation(force = false) {
   return postJson(`${BASE}/v1/automation/run?force=${force}`, {})
 }

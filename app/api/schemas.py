@@ -728,6 +728,12 @@ class AutomationTimerUpdate(BaseModel):
     enabled: bool
 
 
+class PipelineProfileUpdate(BaseModel):
+    """Профиль пайплайна: gpu работает, cpu пока в разработке."""
+
+    profile: str = Field(pattern="^(gpu|cpu)$")
+
+
 class AutomationUpdate(BaseModel):
     """Partial update of the automation scheduler settings."""
 

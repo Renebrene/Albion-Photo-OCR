@@ -6,10 +6,12 @@ import {
   addAutomationTimer,
   deleteAutomationTimer,
   fetchAutomation,
+  fetchPipelineProfile,
   fetchRunLog,
   runAutomation,
   updateAutomation,
   updateAutomationTimer,
+  updatePipelineProfile,
 } from '../api/client'
 import { useSessionStore } from '../stores/session'
 
@@ -48,6 +50,10 @@ const STATUS_COLORS = {
   RUNNING: 'primary',
   PENDING: 'grey',
 }
+
+// Профиль пайплайна: gpu — текущий; cpu в разработке и не включается.
+const pipelineProfile = ref('gpu')
+const profileBusy = ref(false)
 
 const session = useSessionStore()
 // Поля правит Администратор; на установке без аутентификации — любой.
@@ -90,6 +96,27 @@ async function load() {
     error.value = null
   } catch (err) {
     error.value = err.message
+  }
+
+  try {
+    const data = await fetchPipelineProfile()
+    if (data?.profile) pipelineProfile.value = data.profile
+  } catch {
+    // Профиль — вспомогательная настройка; без ответа остаётся gpu.
+  }
+}
+
+async function saveProfile(profile) {
+  if (profile !== 'gpu' || profileBusy.value) return
+  profileBusy.value = true
+  try {
+    const updated = await updatePipelineProfile(profile)
+    pipelineProfile.value = updated?.profile || profile
+    Notify.create({ type: 'positive', message: 'Профиль: GPU' })
+  } catch (err) {
+    Notify.create({ type: 'negative', message: err.message })
+  } finally {
+    profileBusy.value = false
   }
 }
 
@@ -381,6 +408,30 @@ onMounted(load)
           @click="runNow"
         />
       </div>
+
+      <!-- Профиль пайплайна: GPU — рабочий; CPU готовится и пока неактивен. -->
+      <q-card flat bordered class="q-mt-md">
+        <q-card-section>
+          <div class="text-subtitle2 q-mb-xs">Профиль пайплайна</div>
+          <q-btn-toggle
+            :model-value="pipelineProfile"
+            :options="[
+              { label: 'GPU', value: 'gpu' },
+              { label: 'CPU (в разработке)', value: 'cpu', disable: true },
+            ]"
+            dense
+            unelevated
+            no-caps
+            toggle-color="primary"
+            :disable="!canConfigure || profileBusy"
+            @update:model-value="saveProfile"
+          />
+          <div class="text-caption text-grey-8 q-mt-xs">
+            Сейчас активен GPU-профиль (~10 мин на 100 фото). CPU-профиль
+            пока недоступен — см. `docs/cpu_pipeline_proposal.md`.
+          </div>
+        </q-card-section>
+      </q-card>
     </template>
 
     <q-dialog v-model="logOpen">

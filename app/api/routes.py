@@ -62,6 +62,7 @@ from app.api.schemas import (
     AutomationTimerCreate,
     AutomationTimerUpdate,
     AutomationUpdate,
+    PipelineProfileUpdate,
     ClientAliasRequest,
     CollectionCreate,
     CollectionMembersRequest,
@@ -3141,6 +3142,24 @@ def delete_automation_timer(timer_id: int):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return {"timers": timers}
+
+
+@read_router.get("/v1/automation/pipeline-profile", response_model=None)
+def get_pipeline_profile():
+    """Текущий профиль пайплайна; CPU пока недоступен."""
+
+    return automation.get_pipeline_profile()
+
+
+@jobs_router.put(
+    "/v1/automation/pipeline-profile",
+    dependencies=[Depends(require_scope("jobs:write"))],
+)
+def update_pipeline_profile(request: PipelineProfileUpdate):
+    try:
+        return automation.set_pipeline_profile(request.profile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @jobs_router.post(

@@ -19,7 +19,35 @@ import datetime
 
 from typing import Any
 
+from app import settings_store
 from app.ingest.database import get_connection
+
+# Профиль пайплайна: gpu — текущий рабочий; cpu — в разработке и пока
+# недоступен для включения (см. docs/cpu_pipeline_proposal.md).
+PIPELINE_PROFILE_KEY = "pipeline_profile"
+PIPELINE_PROFILES = ("gpu", "cpu")
+DEFAULT_PIPELINE_PROFILE = "gpu"
+
+
+def get_pipeline_profile() -> dict:
+    profile = str(settings_store.get(PIPELINE_PROFILE_KEY) or DEFAULT_PIPELINE_PROFILE)
+    if profile not in PIPELINE_PROFILES:
+        profile = DEFAULT_PIPELINE_PROFILE
+    return {
+        "profile": profile,
+        "available": ["gpu"],
+        "cpu_available": False,
+    }
+
+
+def set_pipeline_profile(profile: str) -> dict:
+    value = str(profile or "").strip().lower()
+    if value not in PIPELINE_PROFILES:
+        raise ValueError("profile must be gpu or cpu")
+    if value == "cpu":
+        raise ValueError("CPU-профиль пока недоступен")
+    settings_store.set_value(PIPELINE_PROFILE_KEY, value)
+    return get_pipeline_profile()
 
 _SETTINGS_COLUMNS = (
     "enabled, interval_minutes, mode, daily_time, auto_qwen, last_tick, "
