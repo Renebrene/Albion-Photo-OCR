@@ -157,19 +157,18 @@ describe('доступность оригинала', () => {
     expect(wrapper.findAllComponents(AuthImage).length).toBeGreaterThan(0)
   })
 
-  it('грид не показывает превью фото с исчезнувшим оригиналом', async () => {
-    const items = [
-      { ...photos[0], original_missing: true },
-      { ...photos[1], original_missing: false },
-    ]
-    installFetch({}, items)
+  it('грид вообще не показывает фото с исчезнувшим оригиналом', async () => {
+    const gone = { ...photos[0], original_missing: true }
+    const alive = { ...photos[1], original_missing: false }
+    installFetch({}, [gone, alive])
     const wrapper = await mountGrid()
 
-    // У первого фото вместо картинки — заглушка, у второго — превью.
+    // Ни плитки, ни заглушки, ни строки списка — фото нет в выдаче вовсе.
     const images = wrapper.findAllComponents(AuthImage)
     expect(images.length).toBe(1)
-    expect(wrapper.text()).toContain('оригинал недоступен')
-    expect(wrapper.find('.photo-preview-missing').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain(gone.filename)
+    expect(wrapper.text()).toContain(alive.filename)
+    expect(wrapper.find('.photo-preview-missing').exists()).toBe(false)
 
     wrapper.unmount()
   })

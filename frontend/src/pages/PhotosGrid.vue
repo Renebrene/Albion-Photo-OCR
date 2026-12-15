@@ -495,7 +495,12 @@ watch(similarityAddress, (value) => {
 
 // Порядок строк уже серверный: этот computed оставлен, чтобы не менять
 // шаблон и навигацию по просмотрщику.
-const sortedItems = computed(() => items.value)
+// Фото, у которых исчез оригинал, в гриде не появляются вообще — ни превью,
+// ни заглушки. Лечится перевесом путей или очисткой осиротевших превью:
+// после этого сервер перестаёт ставить original_missing и строка возвращается.
+const sortedItems = computed(() =>
+  (items.value || []).filter((photo) => !photo.original_missing),
+)
 
 // Копирование цифрового photo_id из карточки просмотра.
 async function copyPhotoId(photoId) {
@@ -4365,24 +4370,7 @@ function tagList(meta) {
                      позиционировалось по нижнему краю ИЗОБРАЖЕНИЯ, а не
                      подписи под ним. -->
                 <div class="relative-position">
-                  <!-- Оригинал исчез с диска (каталог/корень на месте): превью
-                       скрываем — лечится перевесом путей или очисткой
-                       осиротевших превью. Отмонтированный том сюда не попадает. -->
-                  <div
-                    v-if="photo.original_missing"
-                    class="photo-preview-missing cursor-pointer"
-                    :ratio="4 / 3"
-                    @click="open(photo)"
-                  >
-                    <q-icon name="image_off" size="28px" color="grey-6" />
-                    <span>оригинал недоступен</span>
-                    <q-tooltip>
-                      Превью скрыто: оригинал исчез. Перевесите пути или
-                      очистите осиротевшие превью в «Инспекции».
-                    </q-tooltip>
-                  </div>
                   <AuthImage
-                    v-else
                     :url="previewUrl(photo.photo_id, 'small')"
                     :ratio="4 / 3"
                     lazy
@@ -4567,14 +4555,7 @@ function tagList(meta) {
                   />
                 </q-item-section>
                 <q-item-section side>
-                  <div
-                    v-if="photo.original_missing"
-                    class="photo-preview-missing photo-preview-missing--list"
-                  >
-                    <q-icon name="image_off" size="20px" color="grey-6" />
-                  </div>
                   <AuthImage
-                    v-else
                     :url="previewUrl(photo.photo_id, 'small')"
                     style="width: 64px; height: 48px"
                     class="rounded-borders"
@@ -4706,7 +4687,7 @@ function tagList(meta) {
               v-else-if="store.hasMore"
               class="row items-center justify-center q-gutter-sm q-my-md text-caption text-grey-7"
             >
-              <span>Показано {{ items.length }} фото; есть ещё</span>
+              <span>Показано {{ sortedItems.length }} фото; есть ещё</span>
               <q-btn
                 dense
                 flat
@@ -4718,14 +4699,14 @@ function tagList(meta) {
               />
             </div>
             <div
-              v-else-if="items.length"
+              v-else-if="sortedItems.length"
               class="text-center text-grey-6 q-my-md text-caption"
             >
               Показаны все фото
             </div>
 
           <div
-            v-if="!loading && !error && items.length === 0"
+            v-if="!loading && !error && sortedItems.length === 0"
             class="text-grey q-mt-lg"
           >
             <div>Ничего не найдено.</div>
@@ -6266,27 +6247,6 @@ body.body--dark .grid-scroll {
 
 .hidden-input {
   display: none;
-}
-
-/* Превью фото с исчезнувшим оригиналом: вместо картинки — заглушка,
-   чтобы грид не показывал то, чего больше нет на диске. */
-.photo-preview-missing {
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  background: rgba(0, 0, 0, 0.04);
-  color: #9e9e9e;
-  font-size: 12px;
-}
-
-.photo-preview-missing--list {
-  width: 64px;
-  height: 48px;
-  aspect-ratio: auto;
 }
 
 .photo-check {
