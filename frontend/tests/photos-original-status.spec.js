@@ -52,7 +52,7 @@ const photos = [
 ]
 
 /** statuses[photo_id] — ответ /original/status для конкретного фото. */
-function installFetch(statuses = {}) {
+function installFetch(statuses = {}, items = photos) {
   const calls = []
 
   global.fetch = vi.fn((url) => {
@@ -72,7 +72,7 @@ function installFetch(statuses = {}) {
 
     if (path.endsWith('/v1/photos')) {
       return Promise.resolve(
-        json({ items: photos, next_cursor: null, total: photos.length }),
+        json({ items, next_cursor: null, total: items.length }),
       )
     }
 
@@ -155,6 +155,23 @@ describe('доступность оригинала', () => {
     expect(document.body.textContent).not.toContain('Восстановить файл можно')
     // Превью продолжает показываться — запись фото не потеряна.
     expect(wrapper.findAllComponents(AuthImage).length).toBeGreaterThan(0)
+  })
+
+  it('грид не показывает превью фото с исчезнувшим оригиналом', async () => {
+    const items = [
+      { ...photos[0], original_missing: true },
+      { ...photos[1], original_missing: false },
+    ]
+    installFetch({}, items)
+    const wrapper = await mountGrid()
+
+    // У первого фото вместо картинки — заглушка, у второго — превью.
+    const images = wrapper.findAllComponents(AuthImage)
+    expect(images.length).toBe(1)
+    expect(wrapper.text()).toContain('оригинал недоступен')
+    expect(wrapper.find('.photo-preview-missing').exists()).toBe(true)
+
+    wrapper.unmount()
   })
 
   it('доступный оригинал: баннера нет', async () => {

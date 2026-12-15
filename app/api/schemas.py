@@ -77,6 +77,11 @@ class PhotoSummary(BaseModel):
     # Без кропа кнопка «Похожие» погашена с подсказкой «щит не найден».
     has_billboard_crop: bool = False
 
+    # Оригинал исчез (каталог и корень на месте): превью в гриде скрываем —
+    # лечится перевесом путей или очисткой осиротевших превью. Том off-line
+    # сюда не попадает: там файлы целы и превью остаётся годным.
+    original_missing: bool = False
+
 
 class PhotoPage(BaseModel):
     items: list[PhotoSummary]

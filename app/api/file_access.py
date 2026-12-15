@@ -71,6 +71,20 @@ def original_availability(source_path: str | None, roots: list[Path]) -> str:
         return ORIGINAL_MISSING
 
 
+def original_missing_for_grid(source_path: str | None, roots: list[Path]) -> bool:
+    """
+    Фото, у которого превью в гриде вводит в заблуждение: оригинал исчез,
+    но каталог и корень на месте. Такой случай лечится перевесом путей
+    (если файл переехал) или очисткой осиротевших превью (если удалён).
+
+    Отмонтированный том (``root_unavailable``) намеренно НЕ сюда попадает:
+    там файлы целы, превью годное, лечение — смонтировать диск, а не прятать
+    все превью папки.
+    """
+
+    return original_availability(source_path, roots) == ORIGINAL_MISSING
+
+
 def allowed_media_path(source_path: str, roots: list[Path]) -> Path | None:
     """Resolve a registered source only when it remains within an allowed root."""
 

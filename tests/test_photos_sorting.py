@@ -16,6 +16,25 @@ def test_known_sort_keys_have_expressions():
     assert repo.sort_expression("address").startswith("COALESCE(NULLIF(btrim(")
 
 
+def test_original_missing_for_grid_only_when_file_gone(monkeypatch, tmp_path):
+    """Прячем превью только при реально исчезнувшем файле; отмонтированный
+    том и путь вне корней — не сюда."""
+
+    from app.api import file_access as fa
+
+    root = tmp_path
+    monkeypatch.setattr(fa, "original_availability", lambda p, roots: fa.ORIGINAL_MISSING)
+    assert fa.original_missing_for_grid(str(root / "x.jpg"), [root]) is True
+    for status in (
+        fa.ORIGINAL_OK,
+        fa.ORIGINAL_ROOT_UNAVAILABLE,
+        fa.ORIGINAL_OUTSIDE_ROOTS,
+        fa.ORIGINAL_NOT_CONFIGURED,
+    ):
+        monkeypatch.setattr(fa, "original_availability", lambda p, roots, s=status: s)
+        assert fa.original_missing_for_grid(str(root / "x.jpg"), [root]) is False
+
+
 def test_unknown_sort_key_falls_back_to_photo_id():
     assert repo.sort_expression("nonsense") == "t.photo_id"
     assert "photo_id" in repo.SORT_KEYS
@@ -105,6 +124,47 @@ def test_similarity_params_come_before_inner_date_params(monkeypatch):
     assert seen["params"][0] == [144]
     assert seen["params"][3:5] == ["2026-10-01", "2026-10-31"]
     assert seen["params"][-2:] == [11, 0]
+
+
+def test_list_photos_marks_missing_originals(monkeypatch):
+    """Строка выдачи получает original_missing — грид скрывает превью."""
+
+    class FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, sql, params):
+            pass
+
+        def fetchall(self):
+            row = ["PH_" + "1" * 24, "x.jpg", 100, 100, "JPEG"]
+            row += [None] * 7  # address..size_bytes
+            row += ["/photos/x.jpg"]  # source_path
+            row += [None] * 15
+            return [tuple(row)]
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def cursor(self):
+            return FakeCursor()
+
+    monkeypatch.setattr(repo, "get_connection", lambda: FakeConnection())
+    monkeypatch.setattr(
+        repo, "original_missing_for_grid", lambda path, roots: True
+    )
+
+    items, _ = repo.list_photos(limit=10)
+
+    assert len(items) == 1
+    assert items[0].original_missing is True
 
 
 def test_cursor_roundtrip_keeps_value_and_id():

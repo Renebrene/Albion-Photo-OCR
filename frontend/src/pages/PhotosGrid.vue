@@ -4365,7 +4365,24 @@ function tagList(meta) {
                      позиционировалось по нижнему краю ИЗОБРАЖЕНИЯ, а не
                      подписи под ним. -->
                 <div class="relative-position">
+                  <!-- Оригинал исчез с диска (каталог/корень на месте): превью
+                       скрываем — лечится перевесом путей или очисткой
+                       осиротевших превью. Отмонтированный том сюда не попадает. -->
+                  <div
+                    v-if="photo.original_missing"
+                    class="photo-preview-missing cursor-pointer"
+                    :ratio="4 / 3"
+                    @click="open(photo)"
+                  >
+                    <q-icon name="image_off" size="28px" color="grey-6" />
+                    <span>оригинал недоступен</span>
+                    <q-tooltip>
+                      Превью скрыто: оригинал исчез. Перевесите пути или
+                      очистите осиротевшие превью в «Инспекции».
+                    </q-tooltip>
+                  </div>
                   <AuthImage
+                    v-else
                     :url="previewUrl(photo.photo_id, 'small')"
                     :ratio="4 / 3"
                     lazy
@@ -4550,7 +4567,14 @@ function tagList(meta) {
                   />
                 </q-item-section>
                 <q-item-section side>
+                  <div
+                    v-if="photo.original_missing"
+                    class="photo-preview-missing photo-preview-missing--list"
+                  >
+                    <q-icon name="image_off" size="20px" color="grey-6" />
+                  </div>
                   <AuthImage
+                    v-else
                     :url="previewUrl(photo.photo_id, 'small')"
                     style="width: 64px; height: 48px"
                     class="rounded-borders"
@@ -6242,6 +6266,27 @@ body.body--dark .grid-scroll {
 
 .hidden-input {
   display: none;
+}
+
+/* Превью фото с исчезнувшим оригиналом: вместо картинки — заглушка,
+   чтобы грид не показывал то, чего больше нет на диске. */
+.photo-preview-missing {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: rgba(0, 0, 0, 0.04);
+  color: #9e9e9e;
+  font-size: 12px;
+}
+
+.photo-preview-missing--list {
+  width: 64px;
+  height: 48px;
+  aspect-ratio: auto;
 }
 
 .photo-check {

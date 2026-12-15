@@ -14,6 +14,7 @@ from psycopg.types.json import Json
 
 from app.api import fingerprints
 from app.api.config import ORIGINALS_ROOTS, display_source_directory, source_root_label
+from app.api.file_access import original_missing_for_grid
 from app.api.schemas import (
     DinoBatchSummary,
     DinoRunSummary,
@@ -1748,6 +1749,14 @@ def list_photos(
     rows = rows[:limit]
 
     items = [_photo_row(row) for row in rows]
+
+    # Превью фото, у которого оригинал исчез с диска, в гриде не показываем:
+    # лечится перевесом путей или очисткой осиротевших превью. Проверка
+    # постраничная (~100 stat-ов) и не читает содержимое файлов.
+    for item, row in zip(items, rows):
+        item.original_missing = original_missing_for_grid(
+            row[12] if len(row) > 12 else None, ORIGINALS_ROOTS
+        )
 
     if order_param is not None:
         # Rank-based cursor: the offset of the next page inside the ranked list.
