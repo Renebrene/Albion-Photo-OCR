@@ -235,10 +235,6 @@ const similarPhotoId = ref('')
 // Ленивая подгрузка: сначала страница, остальное — по скроллу в сетке.
 const SIMILAR_PAGE = 60
 const similarHasMore = ref(true)
-// Полное число совпавших по запросу за выбранный период (серверный
-// total): заголовок показывает его сразу, как будто пагинация уже дошла
-// до конца, а не число загруженных строк текущей страницы.
-const similarTotal = ref(null)
 const similarLoadingMore = ref(false)
 // Диапазон дат съёмки для «Похожих»: цикл переключателем в шапке диалога
 // (владелец, 18.11.2026). days=0 — всё время.
@@ -3260,7 +3256,6 @@ async function openSimilar(photo) {
   similarFavNaming.value = false
   similarFavName.value = defaultFavoriteName()
   similarHasMore.value = true
-  similarTotal.value = null
   similarLoadingMore.value = false
   similarOpen.value = true
   await loadSimilar()
@@ -3269,7 +3264,6 @@ async function openSimilar(photo) {
 async function loadSimilar() {
   similarLoading.value = true
   similarHasMore.value = true
-  similarTotal.value = null
   similarItems.value = []
 
   try {
@@ -3283,8 +3277,6 @@ async function loadSimilar() {
       SIMILAR_PAGE,
     )
     similarItems.value = result.matches || []
-    similarTotal.value =
-      typeof result.total === 'number' ? result.total : null
     similarHasMore.value = Boolean(result.has_more)
   } catch (err) {
     Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
@@ -3320,7 +3312,6 @@ async function loadMoreSimilar() {
       similarItems.value.push(item)
       seen.add(item.region_id)
     }
-    if (typeof result.total === 'number') similarTotal.value = result.total
     similarHasMore.value =
       Boolean(result.has_more) && Boolean((result.matches || []).length)
   } catch (err) {
@@ -3378,7 +3369,6 @@ function closeSimilar() {
   similarFavNaming.value = false
   similarFavName.value = ''
   similarHasMore.value = true
-  similarTotal.value = null
   similarLoadingMore.value = false
   similarOpen.value = false
 }
@@ -4298,13 +4288,34 @@ function tagList(meta) {
             <q-tooltip>Настройки отображения</q-tooltip>
           </q-btn>
 
-          <!-- Кол-во ячеек в строке плитки: цифра на кнопке, клик циклит
-               3→4→5→6→8→10. У менеджера и админа запоминается на сервере
-               (настройки отображения), у гостя — только в браузере. -->
-          <q-btn dense flat :label="String(cellsValue)" @click="cycleCells">
+          <!-- Кол-во ячеек в строке плитки: мини-сетка (3 ряда, число
+               колонок — фактическое effectiveColumns) рядом с цифрой,
+               чтобы размерность читалась сразу, клик циклит 3→4→5→6→8→10.
+               У менеджера и админа запоминается на сервере (настройки
+               отображения), у гостя — только в браузере. -->
+          <q-btn
+            dense
+            flat
+            no-caps
+            class="cells-btn"
+            :aria-label="`Ячеек в строке: ${cellsValue}`"
+            @click="cycleCells"
+          >
+            <span
+              class="cells-preview"
+              :style="{ '--cells-cols': effectiveColumns }"
+              aria-hidden="true"
+            >
+              <span
+                v-for="cell in effectiveColumns * 3"
+                :key="cell"
+                class="cells-preview__cell"
+              />
+            </span>
+            <span class="cells-preview__value">{{ cellsValue }}</span>
             <q-tooltip>
-              Ячеек в строке: {{ cellsValue }}. Клик — переключить
-              (3, 4, 5, 6, 8, 10).
+              Ячеек в строке: {{ cellsValue }} (фактически
+              {{ effectiveColumns }}). Клик — переключить (3, 4, 5, 6, 8, 10).
             </q-tooltip>
           </q-btn>
 
@@ -5696,9 +5707,8 @@ function tagList(meta) {
             <div class="text-subtitle1">
               Похожие объявления
               <span class="text-caption text-grey-7">
-                (совпадений по запросу:
-                {{ similarTotal ?? `${similarItems.length}${similarHasMore ? '+' : ''}` }} · показано
-                {{ similarItems.length }} · отмечено {{ similarCheckedCount }})
+                (показано {{ similarItems.length }} · отмечено
+                {{ similarCheckedCount }})
               </span>
             </div>
             <div class="text-caption text-grey-7 ellipsis">
@@ -5988,6 +5998,26 @@ function tagList(meta) {
 .photos-page {
   height: calc(100vh - var(--app-chrome, 85px));
   overflow: hidden;
+}
+
+/* Кнопка размерности грида: мини-сетка «крестики-нолики» (3 ряда,
+   колонок — сколько фактически в гриде) рядом с цифрой настройки. */
+.cells-preview {
+  display: inline-grid;
+  grid-template-columns: repeat(var(--cells-cols, 3), 6px);
+  grid-auto-rows: 6px;
+  gap: 1px;
+  opacity: 0.75;
+}
+
+.cells-preview__cell {
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+}
+
+.cells-preview__value {
+  margin-left: 4px;
+  font-weight: 600;
 }
 
 /* Похожие объявления: ровные карточки в три колонки, чекбокс поверх

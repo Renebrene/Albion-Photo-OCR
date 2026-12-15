@@ -104,16 +104,17 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).not.toContain('0.95')
   })
 
-  it('заголовок показывает общее число совпадений по запросу, «Выбрать все» отмечает загруженные', async () => {
+  it('заголовок без тотала: только показано и отмечено, «Выбрать все» отмечает загруженные', async () => {
     const wrapper = await mountGridWithRole('Администратор')
     const grid = wrapper.findComponent(PhotosGrid)
 
-    // Серверный total за период больше загруженной страницы.
-    grid.vm.similarTotal = 1234
     grid.vm.similarChecked = {}
     await nextTick()
 
-    expect(document.body.textContent).toContain('совпадений по запросу: 1234')
+    // Тотал владельцу не нужен (16.12.2026): в заголовке только
+    // загруженное и отмеченное, без «совпадений по запросу: N».
+    expect(document.body.textContent).not.toContain('совпадений по запросу')
+    expect(grid.vm.similarTotal).toBeUndefined()
     expect(document.body.textContent).toContain('показано 1')
 
     const selectAll = wrapper
@@ -127,10 +128,9 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).toContain('отмечено 1')
   })
 
-  it('при смене периода пересчитывает общее число найденных', async () => {
-    // days=0 (всё время) → 100, days=7 → 12: серверный total обязан
-    // пересчитываться при каждом переключении диапазона, а не только при
-    // первом открытии окна.
+  it('при смене периода перезагружает выдачу без тотала в заголовке', async () => {
+    // Сервер по-прежнему отдаёт total в ответе, но диалог его не хранит
+    // и не показывает (владельцу тотал не нужен, 16.12.2026).
     installFetch((days) => ({
       matches: [],
       count: 0,
@@ -141,19 +141,26 @@ describe('«Похожие»: служебные данные кропа', () =>
     const wrapper = await mountGridWithRole('Администратор')
     const grid = wrapper.findComponent(PhotosGrid)
 
+    const visualCalls = () =>
+      global.fetch.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.includes('/v1/search/visual'))
+
     // Открываем через метод компонента: он сам вызывает загрузку.
     await grid.vm.openSimilar({
       photo_id: matches[0].photo_id,
       has_billboard_crop: true,
     })
     await flushPromises()
-    expect(grid.vm.similarTotal).toBe(100)
-    expect(document.body.textContent).toContain('совпадений по запросу: 100')
+    expect(visualCalls().some((url) => url.includes('days=0'))).toBe(true)
+    expect(grid.vm.similarTotal).toBeUndefined()
+    expect(document.body.textContent).not.toContain('совпадений по запросу')
 
     await grid.vm.cycleSimilarRange()
     await flushPromises()
-    expect(grid.vm.similarTotal).toBe(12)
-    expect(document.body.textContent).toContain('совпадений по запросу: 12')
+    expect(visualCalls().some((url) => url.includes('days=7'))).toBe(true)
+    expect(grid.vm.similarTotal).toBeUndefined()
+    expect(document.body.textContent).not.toContain('совпадений по запросу')
 
     wrapper.unmount()
   })

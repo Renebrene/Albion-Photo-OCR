@@ -450,6 +450,22 @@ describe('строка тегов', () => {
       .find((btn) => btn.props('icon') === 'bookmarks')
     expect(favoriteButton?.props('label')).toBe('Избранное')
 
+    // Размерность грида читается по мини-сетке: 3 ряда × фактические
+    // колонки рядом с цифрой, а не голая цифра без контекста.
+    const cellsButton = wrapper.find('.cells-btn')
+    expect(cellsButton.exists()).toBe(true)
+    // В тестах ширина грида 0 → effectiveColumns = 4 → 12 ячеек превью.
+    expect(wrapper.findAll('.cells-preview__cell')).toHaveLength(12)
+    expect(cellsButton.text()).toContain('auto')
+
+    await cellsButton.trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    // Первый клик из «auto» ставит 3 колонки: превью — 3×3, цифра — 3.
+    expect(wrapper.findAll('.cells-preview__cell')).toHaveLength(9)
+    expect(wrapper.find('.cells-btn').text()).toContain('3')
+
     grid.vm.period = 'all'
     store.selected = ['PH_' + 'a'.repeat(24)]
     await wrapper.find('.grid-refresh').trigger('click')
