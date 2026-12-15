@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 
 import psycopg
 from psycopg_pool import ConnectionPool
@@ -48,6 +49,37 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_child)
 
 
+def _db_probe() -> bool:
+    """Быстрая проверка доступности БД (один короткий подключение)."""
+
+    try:
+        with psycopg.connect(**_conn_params()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+        return True
+    except Exception:  # noqa: BLE001 - проверка не должна ронять старт
+        return False
+
+
+def _wait_for_db(retries: int = 30, delay: float = 2.0) -> None:
+    """
+    Ждать доступности БД до создания пула.
+
+    psycopg_pool при ``open=True`` пытается открыть min_size соединений
+    сразу и логирует ``error connecting in 'scene'`` при каждой неудачной
+    попытке — при старте PostgreSQL это шум. Здесь один раз проверяем
+    БД с экспоненциальным бэкофом и создаём пул уже готовым.
+    """
+
+    for attempt in range(retries):
+        if _db_probe():
+            return
+        time.sleep(delay)
+    raise RuntimeError(
+        f"PostgreSQL недоступна после {retries} попыток ({delay}s)"
+    )
+
+
 def _get_pool() -> ConnectionPool | None:
     global _pool
 
@@ -57,6 +89,7 @@ def _get_pool() -> ConnectionPool | None:
     if _pool is None:
         with _pool_lock:
             if _pool is None:
+                _wait_for_db()
                 _pool = ConnectionPool(
                     conninfo=psycopg.conninfo.make_conninfo(**_conn_params()),
                     min_size=int(os.getenv("SCENE_DB_POOL_MIN", "1")),

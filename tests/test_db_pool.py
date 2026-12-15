@@ -85,3 +85,36 @@ def test_pool_rolls_back_on_error():
 def test_pool_can_be_disabled(monkeypatch):
     monkeypatch.setenv("SCENE_DB_POOL", "0")
     assert ingest_db._pool_enabled() is False
+
+
+def test_wait_for_db_retries_until_ready(monkeypatch):
+    """_wait_for_db ждёт БД: при неудачных попытках повтор с бэкофом."""
+
+    import time
+
+    calls = {"n": 0}
+
+    def fake_probe():
+        calls["n"] += 1
+        if calls["n"] >= 3:
+            return True
+        return False
+
+    monkeypatch.setattr(ingest_db, "_db_probe", fake_probe)
+    slept = []
+
+    def fake_sleep(_):
+        slept.append(_)
+
+    monkeypatch.setattr(ingest_db.time, "sleep", fake_sleep)
+
+    ingest_db._wait_for_db(retries=5, delay=1.0)
+    assert calls["n"] == 3
+    assert len(slept) == 2
+
+
+def test_wait_for_db_raises_after_exhausted(monkeypatch):
+    monkeypatch.setattr(ingest_db, "_db_probe", lambda: False)
+    monkeypatch.setattr(ingest_db.time, "sleep", lambda __: None)
+    with pytest.raises(RuntimeError):
+        ingest_db._wait_for_db(retries=2, delay=0.0)
