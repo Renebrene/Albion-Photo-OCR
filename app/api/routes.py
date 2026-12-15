@@ -3000,6 +3000,39 @@ def visual_search(
         raise _clip_error(exc) from exc
 
 
+@searches_router.get(
+    "/v1/search/visual/all-ids",
+    dependencies=[Depends(require_scope("read"))],
+)
+def visual_search_all_ids(
+    region_id: int | None = None,
+    photo_id: str | None = None,
+    days: int = Query(0, ge=0, le=3650),
+):
+    """Серверное «Выбрать все» для «Похожих»: photo_id всех совпадений за
+    период до конца, без пагинации. Ответ: photo_ids (без дублей, в порядке
+    сходства), count (число фото), total (число кропов-совпадений)."""
+
+    if (region_id is None) == (photo_id is None):
+        raise HTTPException(
+            status_code=422, detail="specify exactly one of region_id, photo_id"
+        )
+
+    if photo_id is not None:
+        photo_id = _validate_photo_id(photo_id)
+
+    try:
+        return clip_service.all_similar_photo_ids(
+            photo_id=photo_id, region_id=region_id, days=days
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=redact_paths(str(exc))) from exc
+    except clip_service.ClipIndexUnavailable as exc:
+        raise _clip_error(exc) from exc
+    except Exception as exc:  # noqa: BLE001 - наружу уходит сообщение без путей
+        raise _clip_error(exc) from exc
+
+
 @searches_router.post(
     "/v1/search/visual",
     dependencies=[Depends(require_scope("read"))],

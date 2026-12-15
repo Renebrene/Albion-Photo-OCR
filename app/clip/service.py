@@ -20,7 +20,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from app.core.config import settings
@@ -503,8 +503,15 @@ def _search(vector, top_k: int, *, exclude_photo_id: str | None = None) -> list[
     _state.ensure()
     with _state.lock:
         query = np.asarray(vector, dtype="float32")[None, :]
-        # +1 запас на сам запрос, отфильтрованный ниже.
-        scores, hits = _state.index.search(query, max(1, top_k) + 1)
+        # Запас на сам запрос и на все кропы исключаемого фото: у фото
+        # бывает несколько щитов, и одного слота не хватает — выдача
+        # приходила короче запрошенной страницы.
+        extra = 1
+        if exclude_photo_id is not None:
+            extra += len(
+                _state.by_photo_positions.get(str(exclude_photo_id), [])
+            )
+        scores, hits = _state.index.search(query, max(1, top_k) + extra)
 
     matches: list[dict] = []
     for score, position in zip(scores[0].tolist(), hits[0].tolist()):
@@ -701,6 +708,139 @@ def _filter_by_days(
         if len(kept) >= top_k:
             break
     return kept
+
+
+def _taken_dates_by_region(region_ids: list[int]) -> dict[int, date]:
+    """Даты съёмки кропов одним запросом (для серверного «Выбрать все»)."""
+
+    if not region_ids:
+        return {}
+
+    dates: dict[int, date] = {}
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT r.region_id, p.taken_at
+                FROM public.photo_regions AS r
+                JOIN public.photos AS p ON p.photo_id = r.photo_id
+                WHERE r.region_id = ANY(%s::int[])
+                """,
+                (region_ids,),
+            )
+            for region_id, taken in cur.fetchall():
+                if isinstance(taken, datetime):
+                    parsed = taken.date()
+                elif isinstance(taken, date):
+                    parsed = taken
+                elif isinstance(taken, str) and taken:
+                    try:
+                        parsed = datetime.fromisoformat(taken).date()
+                    except ValueError:
+                        continue
+                else:
+                    continue
+                dates[int(region_id)] = parsed
+    return dates
+
+
+def _all_ids_for_vector(
+    vector,
+    *,
+    days: int,
+    exclude_photo_id: str | None = None,
+) -> tuple[list[str], int]:
+    """
+    Все совпадения по запросу за период без пагинации: photo_id в порядке
+    сходства, без дублей (несколько кропов одного фото — один id).
+
+    Возвращает (photo_ids, total) — total здесь число кропов-совпадений
+    за период, как в ``total`` постраничного поиска.
+    """
+
+    available = len(_state.rows)
+    if exclude_photo_id is not None:
+        available -= len(
+            _state.by_photo_positions.get(str(exclude_photo_id), [])
+        )
+    if available <= 0:
+        return [], 0
+
+    ranked = _search(
+        vector, available, exclude_photo_id=exclude_photo_id
+    )
+    if days > 0:
+        cutoff = (datetime.now() - timedelta(days=days)).date()
+        dates = _taken_dates_by_region(
+            [int(match["region_id"]) for match in ranked]
+        )
+        ranked = [
+            match
+            for match in ranked
+            if (taken := dates.get(int(match["region_id"]))) is not None
+            and taken >= cutoff
+        ]
+
+    photo_ids: list[str] = []
+    seen: set[str] = set()
+    for match in ranked:
+        photo_id = str(match["photo_id"])
+        if photo_id in seen:
+            continue
+        seen.add(photo_id)
+        photo_ids.append(photo_id)
+    return photo_ids, len(ranked)
+
+
+def all_similar_photo_ids(
+    *,
+    photo_id: str | None = None,
+    region_id: int | None = None,
+    days: int = 0,
+) -> dict:
+    """
+    Серверное «Выбрать все» для диалога «Похожие»: все photo_id совпадений
+    за период до конца, независимо от пагинации и загруженных страниц.
+    """
+
+    if (photo_id is None) == (region_id is None):
+        raise ValueError("specify exactly one of photo_id, region_id")
+
+    import numpy as np
+
+    _absorb_pending()
+    _state.ensure()
+
+    if region_id is not None:
+        position = _state.by_region.get(int(region_id))
+        if position is None:
+            raise KeyError(f"region {region_id} отсутствует в CLIP-индексе")
+        query_id: dict = {"query_region_id": int(region_id)}
+    else:
+        positions = _state.by_photo_positions.get(str(photo_id))
+        if not positions:
+            raise KeyError(
+                f"у фото {photo_id} нет кропов щитов в CLIP-индексе "
+                "(нет детекции или индекс не пересобран)"
+            )
+        position = _photo_query_position(str(photo_id), positions)
+        query_id = {"query_photo_id": str(photo_id)}
+
+    with _state.lock:
+        vector = _state.index.reconstruct(int(position))
+    exclude_photo_id = str(_state.rows[position]["photo_id"])
+
+    photo_ids, total = _all_ids_for_vector(
+        np.asarray(vector, dtype="float32"),
+        days=days,
+        exclude_photo_id=exclude_photo_id,
+    )
+    return {
+        "photo_ids": photo_ids,
+        "count": len(photo_ids),
+        "total": total,
+        **query_id,
+    }
 
 
 def search_by_region(

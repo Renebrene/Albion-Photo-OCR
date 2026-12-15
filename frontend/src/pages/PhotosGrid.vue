@@ -16,6 +16,7 @@ import {
   fetchPhotoDetails,
   fetchPhotos,
   searchVisualByPhoto,
+  fetchAllSimilarPhotoIds,
   createCollection,
   addCollectionMembers,
   fetchSearchSuggestions,
@@ -235,6 +236,10 @@ const similarPhotoId = ref('')
 // Ленивая подгрузка: сначала страница, остальное — по скроллу в сетке.
 const SIMILAR_PAGE = 60
 const similarHasMore = ref(true)
+// Полное число найденных за период (серверный total): в заголовке —
+// «найдено», рядом с числом уже загруженных («показано»).
+const similarTotal = ref(null)
+const similarSelectAllBusy = ref(false)
 const similarLoadingMore = ref(false)
 // Диапазон дат съёмки для «Похожих»: цикл переключателем в шапке диалога
 // (владелец, 18.11.2026). days=0 — всё время.
@@ -3256,6 +3261,7 @@ async function openSimilar(photo) {
   similarFavNaming.value = false
   similarFavName.value = defaultFavoriteName()
   similarHasMore.value = true
+  similarTotal.value = null
   similarLoadingMore.value = false
   similarOpen.value = true
   await loadSimilar()
@@ -3264,6 +3270,7 @@ async function openSimilar(photo) {
 async function loadSimilar() {
   similarLoading.value = true
   similarHasMore.value = true
+  similarTotal.value = null
   similarItems.value = []
 
   try {
@@ -3277,6 +3284,8 @@ async function loadSimilar() {
       SIMILAR_PAGE,
     )
     similarItems.value = result.matches || []
+    similarTotal.value =
+      typeof result.total === 'number' ? result.total : null
     similarHasMore.value = Boolean(result.has_more)
   } catch (err) {
     Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
@@ -3312,6 +3321,7 @@ async function loadMoreSimilar() {
       similarItems.value.push(item)
       seen.add(item.region_id)
     }
+    if (typeof result.total === 'number') similarTotal.value = result.total
     similarHasMore.value =
       Boolean(result.has_more) && Boolean((result.matches || []).length)
   } catch (err) {
@@ -3351,15 +3361,48 @@ function clearSimilarChecked() {
   similarChecked.value = {}
 }
 
-/** Отметить все уже загруженные совпадения (догруженные — по мере загрузки). */
-function selectAllSimilar() {
-  const next = { ...similarChecked.value }
-
-  for (const item of similarItems.value) {
-    if (item?.photo_id) next[item.photo_id] = true
+/**
+ * «Выбрать все» — серверно: отметить все совпадения запроса за текущий
+ * период до конца, включая не загруженные страницы пагинации
+ * (владелец, 16.12.2026). Отметки лежат в similarChecked по photo_id,
+ * поэтому в «Избранное» уйдут и фото, которых нет на экране.
+ */
+async function selectAllSimilar() {
+  if (
+    !similarPhotoId.value
+    || similarSelectAllBusy.value
+    || similarLoading.value
+  ) {
+    return
   }
 
-  similarChecked.value = next
+  similarSelectAllBusy.value = true
+
+  try {
+    const result = await fetchAllSimilarPhotoIds(
+      similarPhotoId.value,
+      similarRange.value.days,
+    )
+    const next = {}
+
+    for (const photoId of result.photo_ids || []) {
+      next[photoId] = true
+    }
+
+    similarChecked.value = next
+    if (typeof result.total === 'number') similarTotal.value = result.total
+    Notify.create({
+      type: 'positive',
+      message: `Отмечено ${Object.keys(next).length} фото`,
+    })
+  } catch (err) {
+    Notify.create({
+      type: 'negative',
+      message: `Выбрать все: ${err.message}`,
+    })
+  } finally {
+    similarSelectAllBusy.value = false
+  }
 }
 
 function closeSimilar() {
@@ -3369,6 +3412,7 @@ function closeSimilar() {
   similarFavNaming.value = false
   similarFavName.value = ''
   similarHasMore.value = true
+  similarTotal.value = null
   similarLoadingMore.value = false
   similarOpen.value = false
 }
@@ -5707,8 +5751,8 @@ function tagList(meta) {
             <div class="text-subtitle1">
               Похожие объявления
               <span class="text-caption text-grey-7">
-                (показано {{ similarItems.length }} · отмечено
-                {{ similarCheckedCount }})
+                (найдено {{ similarTotal ?? similarItems.length }} · показано
+                {{ similarItems.length }} · отмечено {{ similarCheckedCount }})
               </span>
             </div>
             <div class="text-caption text-grey-7 ellipsis">
@@ -5850,9 +5894,14 @@ function tagList(meta) {
             <q-btn
               flat
               label="Выбрать все"
-              :disable="!similarItems.length"
-              @click="selectAllSimilar"
-            />
+              :disable="!similarItems.length || similarSelectAllBusy"
+              :loading="similarSelectAllBusy"
+              @click="selectAllSimilar()"
+            >
+              <q-tooltip>
+                Отметить все найденные за период, включая не загруженные
+              </q-tooltip>
+            </q-btn>
             <q-btn
               flat
               label="Очистить"

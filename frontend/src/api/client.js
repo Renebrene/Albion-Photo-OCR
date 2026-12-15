@@ -850,6 +850,13 @@ export function searchVisualByPhoto(photoId, topK = null, days = 0, offset = 0, 
   return getJson(`${BASE}/v1/search/visual?${params}`)
 }
 
+// Серверное «Выбрать все» в «Похожих»: все совпадения за период до конца,
+// независимо от загруженных страниц пагинации.
+export function fetchAllSimilarPhotoIds(photoId, days = 0) {
+  const params = new URLSearchParams({ photo_id: photoId, days: String(days) })
+  return getJson(`${BASE}/v1/search/visual/all-ids?${params}`)
+}
+
 // Избранные фото (служебная фото-подборка пользователя).
 export function fetchFavorites() {
   return getJson(`${BASE}/v1/favorites`)

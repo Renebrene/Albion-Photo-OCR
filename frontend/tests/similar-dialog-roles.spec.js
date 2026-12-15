@@ -40,6 +40,18 @@ function installFetch(visual = null) {
       return Promise.resolve(json({ items: [], next_cursor: null, total: 0 }))
     }
 
+    if (path.includes('/v1/search/visual/all-ids')) {
+      // Серверное «Выбрать все»: фото, которых нет среди загруженных
+      // карточек страницы, — выбор обязан дойти до них через бэкенд.
+      return Promise.resolve(
+        json({
+          photo_ids: ['PH_' + 'x'.repeat(24), 'PH_' + 'y'.repeat(24)],
+          count: 2,
+          total: 2,
+        }),
+      )
+    }
+
     if (path.includes('/v1/search/visual') && visual) {
       const days = parsed.searchParams.get('days')
       return Promise.resolve(json(visual(days)))
@@ -104,17 +116,16 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).not.toContain('0.95')
   })
 
-  it('заголовок без тотала: только показано и отмечено, «Выбрать все» отмечает загруженные', async () => {
+  it('заголовок показывает «найдено» рядом с «показано», «Выбрать все» работает на бэкенде', async () => {
     const wrapper = await mountGridWithRole('Администратор')
     const grid = wrapper.findComponent(PhotosGrid)
 
+    // Найдено за период больше загруженной страницы (показана 1 карточка).
+    grid.vm.similarTotal = 1234
     grid.vm.similarChecked = {}
     await nextTick()
 
-    // Тотал владельцу не нужен (16.12.2026): в заголовке только
-    // загруженное и отмеченное, без «совпадений по запросу: N».
-    expect(document.body.textContent).not.toContain('совпадений по запросу')
-    expect(grid.vm.similarTotal).toBeUndefined()
+    expect(document.body.textContent).toContain('найдено 1234')
     expect(document.body.textContent).toContain('показано 1')
 
     const selectAll = wrapper
@@ -122,15 +133,24 @@ describe('«Похожие»: служебные данные кропа', () =>
       .find((btn) => btn.text().includes('Выбрать все'))
     expect(selectAll).toBeTruthy()
     await selectAll.trigger('click')
+    await flushPromises()
     await nextTick()
 
-    expect(grid.vm.similarChecked[matches[0].photo_id]).toBe(true)
-    expect(document.body.textContent).toContain('отмечено 1')
+    // Выбор пришёл с бэкенда (all-ids за текущий период запроса):
+    // отмечены фото, которых нет среди загруженных карточек.
+    const allIdsCalls = global.fetch.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.includes('/v1/search/visual/all-ids'))
+    expect(allIdsCalls).toHaveLength(1)
+    expect(allIdsCalls[0]).toContain(matches[0].photo_id)
+    expect(grid.vm.similarChecked['PH_' + 'x'.repeat(24)]).toBe(true)
+    expect(grid.vm.similarChecked['PH_' + 'y'.repeat(24)]).toBe(true)
+    expect(document.body.textContent).toContain('отмечено 2')
   })
 
-  it('при смене периода перезагружает выдачу без тотала в заголовке', async () => {
-    // Сервер по-прежнему отдаёт total в ответе, но диалог его не хранит
-    // и не показывает (владельцу тотал не нужен, 16.12.2026).
+  it('при смене периода перезагружает выдачу и пересчитывает «найдено»', async () => {
+    // days=0 (всё время) → total 100, неделя → 12: заголовок обязан
+    // пересчитываться при каждом переключении диапазона.
     installFetch((days) => ({
       matches: [],
       count: 0,
@@ -153,14 +173,14 @@ describe('«Похожие»: служебные данные кропа', () =>
     })
     await flushPromises()
     expect(visualCalls().some((url) => url.includes('days=0'))).toBe(true)
-    expect(grid.vm.similarTotal).toBeUndefined()
-    expect(document.body.textContent).not.toContain('совпадений по запросу')
+    expect(grid.vm.similarTotal).toBe(100)
+    expect(document.body.textContent).toContain('найдено 100')
 
     await grid.vm.cycleSimilarRange()
     await flushPromises()
     expect(visualCalls().some((url) => url.includes('days=7'))).toBe(true)
-    expect(grid.vm.similarTotal).toBeUndefined()
-    expect(document.body.textContent).not.toContain('совпадений по запросу')
+    expect(grid.vm.similarTotal).toBe(12)
+    expect(document.body.textContent).toContain('найдено 12')
 
     wrapper.unmount()
   })

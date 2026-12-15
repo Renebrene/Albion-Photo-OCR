@@ -51,6 +51,13 @@ class FakeCursor:
     def fetchall(self):
         # Возвращаем строки только для запрошенных region_id.
         wanted = list(self._params[0]) if self._params else []
+        # Запрос дат для серверного «Выбрать все»: пары (region_id, taken_at).
+        if "r.region_id, p.taken_at" in (self._sql or ""):
+            return [
+                (region_id, ENRICH_ROWS[region_id][6])
+                for region_id in wanted
+                if region_id in ENRICH_ROWS
+            ]
         return [
             (region_id, *ENRICH_ROWS[region_id])
             for region_id in wanted
@@ -436,6 +443,64 @@ def test_visual_endpoint_by_photo(clip_index):
     assert body["query_photo_id"] == "PH_aaaaaaaaaaaaaaaaaaaaaaaa"
     assert body["matches"][0]["region_id"] == 2
     assert body["matches"][0]["address"] == "Адрес 2"
+
+
+def test_all_similar_photo_ids_returns_every_match_for_period(clip_index):
+    """Серверное «Выбрать все»: все совпадения за период до конца выдачи,
+    фото запроса исключено, дублей фото нет."""
+
+    all_time = service.all_similar_photo_ids(
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0
+    )
+    # r2 (фото B, score 1.0) и r3 (фото C): r1/r4 — фото запроса A.
+    assert all_time["photo_ids"] == [
+        "PH_" + "b" * 24,
+        "PH_" + "c" * 24,
+    ]
+    assert all_time["count"] == 2
+    assert all_time["total"] == 2
+
+    month = service.all_similar_photo_ids(
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=60
+    )
+    # За 60 дней: только r2 (2026-11-15); у r3 даты съёмки нет.
+    assert month["photo_ids"] == ["PH_" + "b" * 24]
+    assert month["total"] == 1
+
+    week = service.all_similar_photo_ids(
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=7
+    )
+    assert week["photo_ids"] == []
+    assert week["total"] == 0
+
+
+def test_visual_all_ids_endpoint(clip_index):
+    """Эндпоинт all-ids: ровно один запрос, неизвестное фото — 404."""
+
+    response = client.get(
+        "/api/v1/search/visual/all-ids",
+        params={"photo_id": "PH_aaaaaaaaaaaaaaaaaaaaaaaa", "days": 60},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["query_photo_id"] == "PH_aaaaaaaaaaaaaaaaaaaaaaaa"
+    assert body["photo_ids"] == ["PH_" + "b" * 24]
+    assert body["total"] == 1
+
+    both = client.get(
+        "/api/v1/search/visual/all-ids",
+        params={"photo_id": "PH_aaaaaaaaaaaaaaaaaaaaaaaa", "region_id": 1},
+    )
+    assert both.status_code == 422
+
+    neither = client.get("/api/v1/search/visual/all-ids")
+    assert neither.status_code == 422
+
+    unknown = client.get(
+        "/api/v1/search/visual/all-ids",
+        params={"photo_id": "PH_" + "z" * 24},
+    )
+    assert unknown.status_code == 404
 
 
 def test_rebuild_publish_writes_final_files(tmp_path, monkeypatch):
