@@ -23,20 +23,33 @@ def test_qwen_stage_is_skipped_by_manifest_flag():
     assert "за период" in result["message"]
 
 
-def test_early_qwen_is_not_enqueued_when_skipped(monkeypatch):
-    calls: list[str] = []
+def test_qwen_stage_enqueues_missing_when_pending(monkeypatch):
+    """QWEN ставит задания только на своей стадии (после арбитража)."""
 
+    calls: list[tuple[str, dict]] = []
+
+    monkeypatch.setattr(runs, "_qwen_in_pipeline", lambda: True)
     monkeypatch.setattr(
-        runs.jobs_db, "enqueue_qwen", lambda *a, **k: calls.append("x")
+        runs, "_photos_without_qwen", lambda run: ["PH_1", "PH_2"]
     )
-    monkeypatch.setattr(runs, "_auto_qwen_enabled", lambda: True)
+    monkeypatch.setattr(
+        runs.jobs_db,
+        "enqueue_qwen",
+        lambda photo_id, **k: calls.append((photo_id, k)),
+    )
+    monkeypatch.setattr(runs, "_set_stage", lambda *a, **k: None)
+    monkeypatch.setattr(runs, "_active_type_count", lambda job_type: 2)
+    monkeypatch.setattr(runs, "_qwen_count", lambda run, status: 0)
+    monkeypatch.setattr(runs, "_photos_total", lambda run: 2)
 
-    runs._enqueue_early_qwen(  # noqa: SLF001
-        {"run_id": 1, "manifest": {"skip_qwen": True}},
-        {"skip_qwen": True, "photo_cutoff": None},
+    result = runs._stage_qwen(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {"status": "PENDING"},
     )
 
-    assert calls == []
+    assert result["outcome"] == "WAIT"
+    assert [call[0] for call in calls] == ["PH_1", "PH_2"]
+    assert all(call[1].get("source") == "pipeline" for call in calls)
 
 
 def test_period_scan_defaults_to_capture_dates():
@@ -95,21 +108,36 @@ def test_qwen_stage_runs_when_the_setting_is_on(monkeypatch):
     assert result["done_count"] == 2
 
 
-def test_early_qwen_respects_the_pipeline_setting(monkeypatch):
+def test_qwen_stage_running_legacy_enqueues_missing_once(monkeypatch):
+    """RUNNING-стадия старого прогона доставляет недостающие один раз."""
+
     calls: list[str] = []
 
+    monkeypatch.setattr(runs, "_qwen_in_pipeline", lambda: True)
+    monkeypatch.setattr(runs, "_photos_without_qwen", lambda run: ["PH_3"])
     monkeypatch.setattr(
-        runs.jobs_db, "enqueue_qwen", lambda *a, **k: calls.append("x")
+        runs.jobs_db, "enqueue_qwen", lambda photo_id, **k: calls.append(photo_id)
     )
-    monkeypatch.setattr(runs, "_auto_qwen_enabled", lambda: True)
-    monkeypatch.setattr(runs, "_qwen_in_pipeline", lambda: False)
+    monkeypatch.setattr(runs, "_set_stage", lambda *a, **k: None)
+    monkeypatch.setattr(runs, "_active_type_count", lambda job_type: 1)
+    monkeypatch.setattr(runs, "_qwen_count", lambda run, status: 0)
+    monkeypatch.setattr(runs, "_photos_total", lambda run: 1)
 
-    runs._enqueue_early_qwen(  # noqa: SLF001
+    result = runs._stage_qwen(  # noqa: SLF001
         {"run_id": 1, "manifest": {}},
-        {"photo_cutoff": None},
+        {"status": "RUNNING", "ref": {}},
     )
 
-    assert calls == []
+    assert result["outcome"] == "WAIT"
+    assert calls == ["PH_3"]
+
+    # Второй тик с выставленным флагом недостающие не переставляет.
+    runs._stage_qwen(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {"status": "RUNNING", "ref": {"qwen_enqueued": True}},
+    )
+
+    assert calls == ["PH_3"]
 
 
 # ---------------------------------------------------------------------------

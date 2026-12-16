@@ -37,6 +37,7 @@ from app.ingest.database import get_connection
 FINAL_SOURCE_PLATE = "plate"
 FINAL_SOURCE_HYBRID = "hybrid"
 FINAL_SOURCE_SERIES = "series"
+FINAL_SOURCE_SERIES_PLATE = "series_plate"
 FINAL_SOURCE_NONE = "none"
 
 
@@ -151,11 +152,13 @@ def series_diagnostic(
 
     # --- Номер таблички + соседи: устойчивая серия без сбоев -------------------
     for group in series_mod._group(usable, series_mod._folder_key, gap_seconds=gap_seconds):
+        # Номер собираем без требования единственного владельца: общий
+        # номер двух сторон (8071 у Космонавтов А и Б) — тоже улика серии;
+        # владельцев внутри номера различит кандидат DINO у самого фото.
         numbers = [
             str(item.plate_number)
             for item in group
             if getattr(item, "plate_number", None)
-            and len(getattr(item, "plate_address_ids", ()) or ()) == 1
         ]
 
         checked = len(numbers) >= min_group
@@ -266,6 +269,59 @@ def arbitrate_final(
         "source": source,
         "changed": bool(changed and final_fingerprint_id),
         "reason": reason,
+    }
+
+
+def _series_plate_decision(
+    item: HybridWorkItem,
+    verdict: dict[str, Any],
+    diag: dict[str, Any],
+    owners_by_number: dict[str, list[str]],
+) -> dict[str, Any] | None:
+    """
+    Нет своей таблички — решает серия табличек соседей.
+
+    Свой номер не прочитан (таблички в кадре не видно), а отрыв кандидатов
+    мал: соседи по серии прочитали один номер устойчиво
+    (`plate_series_checked`). Тогда финал — лучший по DINO
+    кандидат среди владельцев этого номера, как если бы номер прочитали
+    у самого фото. Без кандидатов-владельцев — отказ (обычная логика).
+    """
+
+    if item.plate_number:
+        return None
+
+    if verdict.get("source") not in (
+        FINAL_SOURCE_HYBRID,
+        FINAL_SOURCE_SERIES,
+        FINAL_SOURCE_NONE,
+    ):
+        return None
+
+    if not diag.get("plate_series_checked"):
+        return None
+
+    number = diag.get("plate_series_number")
+    if not number:
+        return None
+
+    owners = owners_by_number.get(str(number)) or []
+    if not owners:
+        return None
+
+    scores = _candidate_scores(item)
+    pool = [fp for fp in owners if fp in scores]
+    if not pool:
+        return None
+
+    best = max(pool, key=lambda fp: scores[fp])
+    return {
+        "photo_id": str(item.photo_id),
+        "final_fingerprint_id": best,
+        "final_plate_number": None,
+        "source": FINAL_SOURCE_SERIES_PLATE,
+        "changed": bool(best != verdict.get("final_fingerprint_id")),
+        "reason": f"plate series {number}: соседи по серии прочитали табличку",
     }
 
 
@@ -485,6 +541,20 @@ def arbitrate_run(
 
             series_diag = series_diagnostic(items, finals)
 
+            # Overload-правила адресов («дабл» и подобные): контекст строится
+            # по геометрии табличек и цвету серии; сбой обогащения означает
+            # только молчащие правила, не падение арбитража.
+            try:
+                from app.hybrid import overloads as overloads_module
+
+                overload_contexts = overloads_module.build_overload_contexts(
+                    cur, items, finals
+                )
+                enabled_overloads = overloads_module.enabled_overload_names()
+            except Exception:  # noqa: BLE001 - enrichment is best-effort
+                overload_contexts = {}
+                enabled_overloads = None
+
             # Для защиты от увода экранных фото в не-экраны номером смотрим
             # ПОСЛЕДНИЙ DONE-финал по фото (как в гриде), а не только текущий
             # прогон: иначе арбитраж старого прогона создаёт override, который
@@ -517,6 +587,26 @@ def arbitrate_run(
             """)
             screen_fp_ids = {str(r[0]) for r in cur.fetchall()}
 
+            # Владельцы номеров табличек: номер → активные слепки адресов.
+            # Нужно фолбэку «серия табличек» для фото без своего номера.
+            owners_by_number: dict[str, list[str]] = {}
+            cur.execute(
+                """
+                SELECT ad.number, af.fingerprint_id
+                FROM public.address_directory AS ad
+                JOIN public.address_fingerprints AS af
+                  ON af.address_id = ad.address_id AND af.active
+                JOIN public.fingerprints AS reg
+                  ON reg.fingerprint_id = af.fingerprint_id AND reg.active
+                WHERE ad.active AND ad.number IS NOT NULL
+                  AND btrim(ad.number) <> ''
+                """
+            )
+            for number, fingerprint_id in cur.fetchall():
+                owners_by_number.setdefault(
+                    str(number).strip(), []
+                ).append(str(fingerprint_id))
+
             verdicts = []
             side_a_fallbacks = 0
             for item in items:
@@ -528,12 +618,40 @@ def arbitrate_run(
                     force_plate_choice=photo_id in disputed_ids,
                 )
 
+                # Overload-правила адресов имеют приоритет над общим
+                # порядком: направление «дабла» по геометрии табличек,
+                # якорю серии и цвету кропов (см. app/hybrid/overloads.py).
+                overload_numbering_address_id = None
+                overload_decided = False
+                ctx = overload_contexts.get(photo_id)
+                if ctx is not None:
+                    decision = overloads_module.decide_with_overloads(
+                        ctx, enabled=enabled_overloads
+                    )
+                    if decision is not None:
+                        overload_decided = True
+                        verdict["final_fingerprint_id"] = (
+                            decision.final_fingerprint_id
+                        )
+                        verdict["source"] = decision.source
+                        verdict["reason"] = decision.reason
+                        verdict["changed"] = bool(
+                            decision.final_fingerprint_id
+                            and decision.final_fingerprint_id != final_fp
+                        )
+                        verdict["overload"] = decision.source
+                        overload_numbering_address_id = decision.address_id
+
                 plate_address_ids = list(item.plate_address_ids or ())
-                numbering_address_id = None
+                numbering_address_id = overload_numbering_address_id
                 inserted = False
                 number_only_non_video_screen = False
 
-                if item.plate_number and plate_address_ids:
+                if (
+                    not overload_decided
+                    and item.plate_number
+                    and plate_address_ids
+                ):
                     non_video_screen_ids = _non_video_screen_address_ids(
                         cur, plate_address_ids
                     )
@@ -635,6 +753,25 @@ def arbitrate_run(
                     else None
                 )
 
+                # Свой таблички нет — номер серии соседей решает
+                # (см. _series_plate_decision).
+                series_plate = _series_plate_decision(
+                    item,
+                    verdict,
+                    series_diag.get(photo_id) or {},
+                    owners_by_number,
+                )
+                if series_plate is not None:
+                    verdict["final_fingerprint_id"] = series_plate[
+                        "final_fingerprint_id"
+                    ]
+                    verdict["source"] = series_plate["source"]
+                    verdict["reason"] = series_plate["reason"]
+                    verdict["changed"] = series_plate["changed"]
+                    verdict["series_plate_number"] = (
+                        series_diag.get(photo_id) or {}
+                    ).get("plate_series_number")
+
                 verdicts.append(verdict)
 
             changed = 0
@@ -645,23 +782,26 @@ def arbitrate_run(
                     if verdict.get("changed") and verdict.get("final_fingerprint_id")
                 )
             for verdict in verdicts:
-                if not verdict.get("changed"):
+                if dry_run:
                     continue
+
+                # Финал арбитража принимается без порога (в т.ч. вердикты по
+                # соседям/серии): помечаем обработанные строки arbitrated_at,
+                # принятый адрес в чтении порог для них не применяет.
                 final_id = verdict.get("final_fingerprint_id")
-                if not final_id:
-                    continue
-                if not dry_run:
-                    cur.execute(
-                        """
-                        UPDATE public.hybrid_results
-                        SET hybrid_final_id = %s
-                        WHERE hybrid_run_id = %s
-                          AND photo_id = %s
-                          AND status = 'DONE'
-                        """,
-                        (final_id, int(hybrid_run_id), str(verdict.get("photo_id"))),
-                    )
-                    changed += int(cur.rowcount == 1)
+                cur.execute(
+                    """
+                    UPDATE public.hybrid_results
+                    SET hybrid_final_id = %s,
+                        arbitrated_at = CURRENT_TIMESTAMP
+                    WHERE hybrid_run_id = %s
+                      AND photo_id = %s
+                      AND status = 'DONE'
+                    """,
+                    (final_id, int(hybrid_run_id), str(verdict.get("photo_id"))),
+                )
+                if verdict.get("changed") and final_id and cur.rowcount == 1:
+                    changed += 1
 
     sources: dict[str, int] = {}
     for verdict in verdicts:

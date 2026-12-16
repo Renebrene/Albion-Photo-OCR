@@ -219,6 +219,11 @@ def active_operation() -> dict | None:
                             jsonb_array_length(j.payload->'photo_ids')
                         ) FILTER (
                             WHERE j.status IN ('DONE', 'FAILED', 'CANCELLED')
+                        ), 0)
+                        + coalesce(sum(
+                            coalesce((j.progress->>'done')::int, 0)
+                        ) FILTER (
+                            WHERE j.status IN ('RUNNING', 'PAUSED')
                         ), 0) AS done,
                         coalesce(sum(
                             jsonb_array_length(j.payload->'photo_ids')

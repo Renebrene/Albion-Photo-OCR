@@ -163,7 +163,7 @@ def test_full_recheck_qwen_filters_manual_edit(monkeypatch):
     assert any("qwen_model = 'manual-edit'" in sql for sql in executed)
 
 
-def test_full_recheck_ingest_clears_only_numbering_and_skips_early_qwen(monkeypatch, tmp_path):
+def test_full_recheck_ingest_clears_only_numbering(monkeypatch, tmp_path):
     executed = []
 
     class Cursor:
@@ -193,10 +193,7 @@ def test_full_recheck_ingest_clears_only_numbering_and_skips_early_qwen(monkeypa
     monkeypatch.setattr(pipeline_runs, "_find_active_job", lambda *_args: None)
     monkeypatch.setattr(pipeline_runs.jobs_db, "enqueue_ingest", lambda *args, **kwargs: 1)
 
-    def early_qwen(*_args):
-        raise AssertionError("early QWEN would read stale arbitration")
-
-    monkeypatch.setattr(pipeline_runs, "_enqueue_early_qwen", early_qwen)
+    # Раннего QWEN нет: описания идут последним этапом после арбитража.
 
     import app.originals_sync as originals_sync
 

@@ -124,6 +124,7 @@ onMounted(load)
             <span v-if="seconds(stage.started_at, stage.finished_at) !== null" class="text-grey-7">
               ({{ seconds(stage.started_at, stage.finished_at) }} с)
             </span>
+            <span v-if="stage.total_count"> · готово {{ stage.done_count }}/{{ stage.total_count }}</span>
             <span v-if="stage.failed_count" class="text-negative"> · ошибок: {{ stage.failed_count }}</span>
           </span>
         </div>

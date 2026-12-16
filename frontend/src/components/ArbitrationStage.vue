@@ -1,15 +1,95 @@
 <script setup>
 // Этап «Арбитраж»: после HYBRID посмотреть номер таблички и соседей,
 // проверить, что серия адресов сходится, и выдать финальный вердикт.
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { Notify } from 'quasar'
 
-import { fetchPhotoTrace, originalUrl, runArbitration } from '../api/client'
+import {
+  fetchArbitrationOverloads,
+  fetchPhotoTrace,
+  originalUrl,
+  runArbitration,
+  updateArbitrationOverloads,
+} from '../api/client'
 
 const running = ref(false)
 const result = ref(null)
 const error = ref('')
 const hybridRunId = ref(null)
+
+// Overload-правила адресов: переключатели в этой вкладке (настройки
+// `overload_*_enabled`); применяются арбитражем прогона и кнопкой ниже.
+const overloadDefs = [
+  {
+    key: 'double_plate',
+    label: '«Дабл» Малиновского 25',
+    hint: 'таблички 3623/3659, стороны разделительной полосы',
+  },
+  {
+    key: 'dachnaya_vavilova',
+    label: 'Дачная/Вавилова',
+    hint: 'только правый экран (табличка 8310)',
+  },
+  {
+    key: 'shared_number_pair',
+    label: 'Пары с общей табличкой',
+    hint: 'Космонавтов 14-16 и 42: сторону уточняют серия и DINO',
+  },
+  {
+    key: 'cluster_anchor',
+    label: 'Якорь кластера по серии',
+    hint: 'большинство финалов соседей в кластерах Космонавтов и Стачки',
+  },
+]
+const overloads = ref({
+  double_plate: true,
+  dachnaya_vavilova: true,
+  shared_number_pair: true,
+  cluster_anchor: true,
+})
+
+function applyOverloadSettings(data) {
+  const next = {}
+  for (const rule of overloadDefs) {
+    next[rule.key] = data?.[rule.key] !== false
+  }
+  overloads.value = next
+}
+const savingOverload = ref('')
+
+async function loadOverloads() {
+  try {
+    const data = await fetchArbitrationOverloads()
+    applyOverloadSettings(data)
+  } catch {
+    // Настройки недоступны — оставляем включёнными по умолчанию.
+  }
+}
+
+async function saveOverload(key, next) {
+  const previous = overloads.value[key]
+  const value = Boolean(next)
+  overloads.value = { ...overloads.value, [key]: value }
+  savingOverload.value = key
+  try {
+    const data = await updateArbitrationOverloads({ [key]: value })
+    applyOverloadSettings(data)
+    Notify.create({
+      type: 'positive',
+      message: value ? 'Overload включён' : 'Overload выключен',
+    })
+  } catch (err) {
+    overloads.value = { ...overloads.value, [key]: previous }
+    Notify.create({
+      type: 'negative',
+      message: err.message || 'Не удалось сохранить настройку overload',
+    })
+  } finally {
+    savingOverload.value = ''
+  }
+}
+
+onMounted(loadOverloads)
 
 const seriesChecks = [
   { key: 'series_checked', label: 'серия по адресу есть' },
@@ -116,6 +196,28 @@ async function lookupPhoto() {
         Гибриду совпадает с консенсусом серии. Номер закрепляет адрес за
         владельцем номера; без номера вердикт Гибрида остаётся, серия может
         только заполнить пропуск или подтвердить.
+      </div>
+
+      <div class="text-subtitle2 q-mb-xs">Overload-правила адресов</div>
+      <div class="text-caption text-grey-8 q-mb-sm">
+        Особые правила финального вердикта для отдельных адресов: «дабл» —
+        две конструкции с общими номерами на разделительной полосе,
+        Дачная/Вавилова — только правый экран. Работают в арбитраже
+        прогона «Обновление базы» и при ручном запуске ниже.
+      </div>
+      <div
+        v-for="rule in overloadDefs"
+        :key="rule.key"
+        class="row items-center q-gutter-sm q-mb-sm"
+      >
+        <q-toggle
+          :model-value="overloads[rule.key]"
+          :label="rule.label"
+          :loading="savingOverload === rule.key"
+          dense
+          @update:model-value="(value) => saveOverload(rule.key, value)"
+        />
+        <span class="text-caption text-grey-8">{{ rule.hint }}</span>
       </div>
 
       <div class="row items-center q-gutter-md q-mb-md">

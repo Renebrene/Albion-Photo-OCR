@@ -57,6 +57,7 @@ from app.api.schemas import (
     AddressCreate,
     AddressFingerprintsRequest,
     AddressUpdate,
+    ArbitrationOverloadsRequest,
     ArbitrationRunRequest,
     ArchiveRequest,
     AutomationTimerCreate,
@@ -5955,3 +5956,33 @@ def run_arbitration(request: ArbitrationRunRequest | None = None):
     )
 
     return {"hybrid_run_id": int(hybrid_run_id), **summary}
+
+
+@read_router.get(
+    "/v1/arbitration/overloads",
+    response_model=None,
+)
+def arbitration_overloads():
+    """Переключатели overload-правил арбитража (вкладка «Арбитраж»)."""
+
+    from app.hybrid import overloads as overloads_module
+
+    return overloads_module.public_overload_settings()
+
+
+@jobs_router.put(
+    "/v1/arbitration/overloads",
+    response_model=None,
+    dependencies=[Depends(require_scope("settings:write"))],
+)
+def update_arbitration_overloads(request: ArbitrationOverloadsRequest):
+    """Включить/выключить overload-правило для следующих арбитражей."""
+
+    from app.hybrid import overloads as overloads_module
+
+    return overloads_module.set_overload_settings(
+        double_plate=request.double_plate,
+        dachnaya_vavilova=request.dachnaya_vavilova,
+        shared_number_pair=request.shared_number_pair,
+        cluster_anchor=request.cluster_anchor,
+    )

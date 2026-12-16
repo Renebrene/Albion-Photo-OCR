@@ -584,6 +584,39 @@ def test_ocr_stage_enqueues_photo_chunks_when_enabled(monkeypatch):
     assert enqueued[0][1]["mode"] == "all"
 
 
+def test_ocr_stage_wait_counts_running_chunk_progress(monkeypatch):
+    """Счётчик стадии включает живой прогресс текущего чанка, не только DONE."""
+
+    from app.billboard import ocr_config as ocr_config_module
+
+    monkeypatch.setattr(ocr_config_module, "resolve_settings", lambda: {})
+
+    jobs = {
+        11: {
+            "status": "DONE",
+            "payload": {"photo_ids": ["PH_a"] * 100},
+            "progress": {"done": 100},
+        },
+        12: {
+            "status": "RUNNING",
+            "payload": {"photo_ids": ["PH_b"] * 35},
+            "progress": {"done": 20},
+        },
+    }
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db, "get_job", lambda job_id: jobs[job_id]
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {"status": "RUNNING", "ref": {"job_ids": [11, 12]}, "total_count": 135},
+    )
+
+    assert result["outcome"] == "WAIT"
+    assert result["done_count"] == 120
+    assert result["total_count"] == 135
+
+
 def _ocr_barrier_settings(monkeypatch):
     from app.billboard import ocr_config as ocr_config_module
 

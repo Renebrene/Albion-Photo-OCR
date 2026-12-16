@@ -1667,3 +1667,11 @@ export function runIngest(path = null, period = {}) {
 export function runArbitration(payload = {}) {
   return postJson(`${BASE}/v1/arbitration/run`, payload)
 }
+
+export function fetchArbitrationOverloads() {
+  return getJson(`${BASE}/v1/arbitration/overloads`)
+}
+
+export function updateArbitrationOverloads(payload) {
+  return putJson(`${BASE}/v1/arbitration/overloads`, payload)
+}

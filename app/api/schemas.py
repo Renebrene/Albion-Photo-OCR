@@ -812,6 +812,15 @@ class JobPage(BaseModel):
     next_cursor: int | None = None
 
 
+class ArbitrationOverloadsRequest(BaseModel):
+    """Переключатели overload-правил арбитража (None — не менять)."""
+
+    double_plate: bool | None = None
+    dachnaya_vavilova: bool | None = None
+    shared_number_pair: bool | None = None
+    cluster_anchor: bool | None = None
+
+
 class ArbitrationRunRequest(BaseModel):
     """Запуск этапа «Арбитраж» по завершённому HYBRID-прогону."""
 

@@ -572,3 +572,57 @@ def test_number_only_address_id_chooses_single_owner_or_side_a_and_refuses_guess
             return self.rows
 
     assert _number_only_address_id(DifferentBaseCursor(), [214, 2422, 2423]) is None
+
+
+def test_series_plate_decision_picks_best_owner_candidate():
+    """Нет своей таблички: номер серии соседей (8071) решает спор кандидатов."""
+    from app.hybrid.arbitration import _series_plate_decision
+
+    item = _item(
+        plate_number=None,
+        candidates=[
+            _candidate("89_v33", 0.852),
+            _candidate("30_v33", 0.862),
+            _candidate("23_v3", 0.855),
+        ],
+    )
+    verdict = {"source": "hybrid", "final_fingerprint_id": "89_v33"}
+    diag = {"plate_series_checked": True, "plate_series_number": "8071"}
+    owners = {"8071": ["04_v33", "30_v33"]}
+
+    decision = _series_plate_decision(item, verdict, diag, owners)
+
+    assert decision is not None
+    assert decision["final_fingerprint_id"] == "30_v33"
+    assert decision["source"] == "series_plate"
+    assert decision["changed"] is True
+
+
+def test_series_plate_decision_skips_own_plate():
+    from app.hybrid.arbitration import _series_plate_decision
+
+    item = _item(plate_number="8071", candidates=[_candidate("30_v33", 0.86)])
+    verdict = {"source": "plate", "final_fingerprint_id": "30_v33"}
+    diag = {"plate_series_checked": True, "plate_series_number": "8071"}
+
+    assert _series_plate_decision(item, verdict, diag, {"8071": ["30_v33"]}) is None
+
+
+def test_series_plate_decision_skips_unchecked_series():
+    from app.hybrid.arbitration import _series_plate_decision
+
+    item = _item(plate_number=None, candidates=[_candidate("30_v33", 0.86)])
+    verdict = {"source": "hybrid", "final_fingerprint_id": "89_v33"}
+    diag = {"plate_series_checked": False, "plate_series_number": "8071"}
+
+    assert _series_plate_decision(item, verdict, diag, {"8071": ["30_v33"]}) is None
+
+
+def test_series_plate_decision_skips_when_no_owner_candidate():
+    from app.hybrid.arbitration import _series_plate_decision
+
+    item = _item(plate_number=None, candidates=[_candidate("89_v33", 0.85)])
+    verdict = {"source": "hybrid", "final_fingerprint_id": "89_v33"}
+    diag = {"plate_series_checked": True, "plate_series_number": "8071"}
+
+    assert _series_plate_decision(item, verdict, diag, {"8071": ["30_v33"]}) is None

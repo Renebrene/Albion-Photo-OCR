@@ -103,6 +103,24 @@ def _latest_hybrid_final_sql(photo_ref: str) -> str:
     )
 
 
+def _latest_arbitrated_sql(photo_ref: str) -> str:
+    """
+    Последний DONE-вердикт прошёл арбитраж (``arbitrated_at`` проставлен).
+
+    Такой финал принят без порога уверенности: вердикты по номеру таблички,
+    серии и соседям арбитраж подтверждает целиком, и фото не остаётся
+    в корзине «Требуют проверки» из-за слабого DINO-сходства.
+    """
+
+    return (
+        "COALESCE((SELECT h.arbitrated_at IS NOT NULL "
+        "FROM public.hybrid_results AS h "
+        f"WHERE h.photo_id = {photo_ref}.photo_id AND h.status = 'DONE' "
+        "ORDER BY h.finished_at DESC NULLS LAST, h.hybrid_run_id DESC "
+        "LIMIT 1), FALSE)"
+    )
+
+
 def _latest_confidence_sql(photo_ref: str) -> str:
     """
     DINO-сходство выбранного кандидата (0…1) последнего вердикта HYBRID.
@@ -321,7 +339,11 @@ def _address_sql(
     if threshold == "TRUE":
         return final
 
-    return f"(CASE WHEN {threshold} THEN {final} ELSE NULL END)"
+    # Вердикт арбитража принят без порога (см. _latest_arbitrated_sql).
+    return (
+        f"(CASE WHEN {threshold} OR {_latest_arbitrated_sql(photo_ref)} "
+        f"THEN {final} ELSE NULL END)"
+    )
 
 
 def _dino_fallback_address_sql(photo_ref: str) -> str:
@@ -380,6 +402,7 @@ def _latest_verdict_lateral_sql(photo_ref: str = "p", alias: str = "v") -> str:
         "    SELECT h.hybrid_final_id AS final_id, "
         "           h.hybrid_margin AS margin, "
         "           c.score AS confidence, "
+        "           h.arbitrated_at IS NOT NULL AS arbitrated, "
         "           TRUE AS has_verdict "
         "    FROM public.hybrid_results AS h "
         "    LEFT JOIN public.dino_candidates AS c "
@@ -459,7 +482,7 @@ def _verdict_source_sql(
     return (
         f"SELECT {photo_ref}.photo_id, {photo_ref}.created_at, {photo_ref}.taken_at"
         + qwen_columns
-        + f", (CASE WHEN {threshold} THEN {alias}.final_id END) AS addr_fp "
+        + f", (CASE WHEN {threshold} OR {alias}.arbitrated THEN {alias}.final_id END) AS addr_fp "
         + f", COALESCE({alias}.has_verdict, FALSE) AS has_verdict "
         + f", {alias}.confidence AS confidence "
         + ", (SELECT pr.plate_number FROM public.photo_regions pr"
@@ -1044,6 +1067,23 @@ def _unresolved_filter_sql(address_ref: str, reason: str | None = None) -> str:
     )
 
 
+def _expand_basket_pairs(numeric_ids) -> list[int]:
+    """
+    «Дабл»-стороны: фото стороны видно в корзине каждого формата стороны.
+
+    Экран и соседний щит/призматрон стоят в одном кадре, поэтому распознанное
+    фото экрана принадлежит и корзине щита той же стороны (и наоборот).
+    Пары заданы в overload-правилах арбитража (`app/hybrid/overloads.py`).
+    """
+
+    from app.hybrid.overloads import DOUBLE_BASKET_PAIRS
+
+    expanded = {int(x) for x in numeric_ids}
+    for address_id in list(expanded):
+        expanded |= DOUBLE_BASKET_PAIRS.get(address_id, set())
+    return sorted(expanded)
+
+
 def _address_ids_clause(address_ref: str) -> str:
     """
     Фото относятся к одному из юридических адресов (по id).
@@ -1265,6 +1305,7 @@ def _photo_where(
             fingerprint_values.append(text.lower())
 
         if numeric_ids:
+            numeric_ids = _expand_basket_pairs(numeric_ids)
             address_parts.append(_address_ids_clause(address_ref))
             address_params.extend([numeric_ids, numeric_ids])
 
@@ -1325,6 +1366,7 @@ def _photo_where(
                 scope_fingerprints.append(text.lower())
 
         if scope_ids:
+            scope_ids = _expand_basket_pairs(scope_ids)
             scope_parts.append(_address_ids_clause(address_ref))
             scope_params.extend([scope_ids, scope_ids])
 

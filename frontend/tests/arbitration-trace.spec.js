@@ -115,4 +115,42 @@ describe('Арбитраж: проверка одного фото', () => {
 
     wrapper.unmount()
   })
+
+  it('переключатели overload грузятся и сохраняют выбор', async () => {
+    const calls = []
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      const path = String(url)
+      const method = options.method || 'GET'
+      calls.push({ path, method, body: options.body })
+      if (path.includes('/v1/arbitration/overloads') && method === 'GET') {
+        return json({ double_plate: true, dachnaya_vavilova: false })
+      }
+      if (path.includes('/v1/arbitration/overloads')) {
+        return json({ double_plate: false, dachnaya_vavilova: false })
+      }
+      return json({})
+    })
+
+    const wrapper = mount(ArbitrationStage, {
+      attachTo: document.body,
+      global: { plugins: [Quasar] },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('«Дабл» Малиновского 25')
+    expect(wrapper.text()).toContain('Дачная/Вавилова')
+
+    const toggles = wrapper.findAllComponents({ name: 'QToggle' })
+    expect(toggles.length).toBeGreaterThanOrEqual(2)
+
+    await toggles[0].setValue(false)
+    await flushPromises()
+
+    const put = calls.find((call) => call.method === 'PUT')
+    expect(put).toBeTruthy()
+    expect(JSON.parse(put.body)).toEqual({ double_plate: false })
+
+    wrapper.unmount()
+  })
 })

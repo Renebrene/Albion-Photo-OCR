@@ -505,10 +505,6 @@ def _advance(run_id: int) -> dict:
         )
         return {"outcome": "STOPPED"}
 
-    # QWEN may have been started right after INGEST and runs in parallel with
-    # DINO/HYBRID: keep its stage counters fresh for the UI.
-    _sync_qwen_progress(run)
-
     stage = run["stage"]
     row = _stage_row(_raw_stage(run_id, stage))
     outcome = _HANDLERS[stage](run, row)
@@ -551,79 +547,6 @@ def _qwen_in_pipeline() -> bool:
         return bool(qwen_processor.in_pipeline())
     except Exception:  # noqa: BLE001 - без настроек считаем QWEN включённым
         return True
-
-
-def _auto_qwen_enabled() -> bool:
-    """Planner setting «Запускать QWEN автоматически» (off by default)."""
-
-    try:
-        from app.jobs import automation
-
-        return bool(automation.get_settings().get("auto_qwen"))
-    except Exception:  # noqa: BLE001 - a settings read must not break the run
-        return False
-
-
-def _enqueue_early_qwen(run: dict, manifest: dict) -> None:
-    """
-    Start QWEN right after INGEST (IDs exist), in parallel with sorting.
-
-    The set is frozen by `photo_cutoff`, the same set DINO will use, so files
-    added later wait for the next run.
-    """
-
-    if (
-        manifest.get("skip_qwen")
-        or manifest.get("qwen_early")
-        or not _qwen_in_pipeline()
-        or not _auto_qwen_enabled()
-    ):
-        return
-
-    manifest["qwen_early"] = True
-    photo_ids = _photos_without_qwen(run)
-
-    if not photo_ids:
-        return
-
-    history_id = None
-
-    try:
-        from app.runs import history
-
-        found = history.find_run(kind="pipeline", source_id=int(run["run_id"]))
-
-        if found:
-            history_id = int(found["run_id"])
-    except Exception:  # noqa: BLE001 - history is an index, not the source
-        history_id = None
-
-    for photo_id in photo_ids:
-        jobs_db.enqueue_qwen(
-            photo_id, source="pipeline", run_history_id=history_id
-        )
-
-    _set_stage(
-        run["run_id"], "QWEN",
-        status="RUNNING", started_at_sql=True, total_count=len(photo_ids),
-    )
-
-
-def _sync_qwen_progress(run: dict) -> None:
-    """Keep the parallel QWEN stage counters current while sorting runs."""
-
-    if not (run.get("manifest") or {}).get("qwen_early"):
-        return
-
-    if run.get("stage") == "QWEN":
-        return
-
-    _set_stage(
-        run["run_id"], "QWEN",
-        done_count=_qwen_count(run, "DONE"),
-        failed_count=_qwen_count(run, "FAILED"),
-        total_count=_photos_total(run),
-    )
 
 
 def _stage_ingest(run: dict, stage: dict) -> dict:
@@ -727,13 +650,9 @@ def _stage_ingest(run: dict, stage: dict) -> dict:
         result = job["result"] or {}
         manifest["photo_cutoff"] = _db_now()
 
-        # Auto-QWEN starts as soon as the IDs exist, in parallel with the
-        # sorting stages. Disabled by default in the planner settings.
-        # FULL_RECHECK keeps strict OCR -> DINO -> HYBRID -> ARBITRATION ->
-        # QWEN ordering: early QWEN would read stale addresses/crops.
-        if not manifest.get("full_recheck"):
-            _enqueue_early_qwen(run, manifest)
-
+        # QWEN идёт последним этапом после арбитража (см. _stage_qwen):
+        # ранний параллельный запуск читал бы адреса/кропы до арбитража
+        # и делил GPU с OCR/DINO.
         _update_run(run["run_id"], manifest=manifest)
         return {
             "outcome": "DONE",
@@ -1406,6 +1325,13 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
             done_photos += photo_n
         elif status == "FAILED":
             failed_photos += photo_n
+        elif status in ("RUNNING", "PAUSED"):
+            # Текущий чанк: живой прогресс задания. Без него счётчик стадии
+            # заморожен на нуле до конца первого чанка (100 фото), и шапка
+            # показывает ложные «0 / всего» при фактически идущей работе.
+            prog_done = (job.get("progress") or {}).get("done")
+            if isinstance(prog_done, int) and not isinstance(prog_done, bool):
+                done_photos += min(prog_done, photo_n)
 
     if any(status in ("PENDING", "RUNNING", "PAUSED") for status in statuses):
         return {
@@ -1647,8 +1573,18 @@ def _stage_qwen(run: dict, stage: dict) -> dict:
 
         _set_stage(
             run["run_id"], "QWEN",
-            status="RUNNING", started_at_sql=True, total_count=len(photo_ids),
+            status="RUNNING", started_at_sql=True,
+            ref={"qwen_enqueued": True}, total_count=len(photo_ids),
         )
+    elif not (stage.get("ref") or {}).get("qwen_enqueued"):
+        # Прогон, начатый по старой схеме (ранний параллельный QWEN):
+        # недостающие описания доставляем один раз при достижении стадии.
+        # enqueue_qwen дедуплицирует активные задания по фото.
+        if not full_recheck:
+            for photo_id in _photos_without_qwen(run):
+                jobs_db.enqueue_qwen(photo_id, source="pipeline")
+
+        _set_stage(run["run_id"], "QWEN", ref={"qwen_enqueued": True})
 
     active = _active_type_count("QWEN_PHOTO")
     done = _qwen_count(run, "DONE")
