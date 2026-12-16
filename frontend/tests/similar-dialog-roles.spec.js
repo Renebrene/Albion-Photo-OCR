@@ -193,3 +193,35 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).not.toContain('0.95')
   })
 })
+
+describe('«Похожие»: нижняя панель с кнопками', () => {
+  it('«Выбрать все» не прячет панель: она вне прокручиваемого тела', async () => {
+    const wrapper = await mountGridWithRole('Администратор')
+    const grid = wrapper.findComponent(PhotosGrid)
+
+    const actions = document.body.querySelector('.similar-actions')
+    const body = document.body.querySelector('.similar-body')
+
+    expect(actions).toBeTruthy()
+    expect(body).toBeTruthy()
+    // Панель с кнопками не должна лежать внутри области прокрутки:
+    // иначе длинный список или появившееся поле названия избранного
+    // выталкивает кнопки за пределы карточки.
+    expect(body.contains(actions)).toBe(false)
+    expect(actions.textContent).toContain('Выбрать все')
+    expect(actions.textContent).toContain('Закрыть')
+
+    const selectAll = wrapper
+      .findAllComponents({ name: 'QBtn' })
+      .find((btn) => btn.text().includes('Выбрать все'))
+    await selectAll.trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    // После выбора панель на месте (появилось поле названия избранного).
+    expect(document.body.querySelector('.similar-actions')).toBeTruthy()
+    expect(document.body.textContent).toContain('Избранное')
+
+    wrapper.unmount()
+  })
+})

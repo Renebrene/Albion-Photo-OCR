@@ -5746,7 +5746,7 @@ function tagList(meta) {
          Score видит только администратор (владелец, 18.11.2026). -->
     <q-dialog v-model="similarOpen">
       <q-card style="width: min(1120px, 96vw); max-height: 88vh" class="column">
-        <q-card-section class="row items-center q-gutter-sm">
+        <q-card-section class="row items-center q-gutter-sm similar-head">
           <div class="col">
             <div class="text-subtitle1">
               Похожие объявления
@@ -5772,9 +5772,11 @@ function tagList(meta) {
             </q-tooltip>
           </q-btn>
         </q-card-section>
-        <q-separator />
+        <q-separator class="similar-fixed" />
+        <!-- Тело прокручивается внутри карточки: кнопки внизу не уезжают
+             за экран, когда в панели появляется поле названия избранного. -->
         <q-card-section
-          style="max-height: 68vh; overflow: auto"
+          class="similar-body"
           @scroll.passive="onSimilarScroll"
         >
           <div v-if="similarLoading" class="row justify-center q-my-lg">
@@ -5888,8 +5890,8 @@ function tagList(meta) {
             class="similar-zoom__img"
           />
         </div>
-        <q-separator />
-        <q-card-actions class="row items-center justify-between q-px-md">
+        <q-separator class="similar-fixed" />
+        <q-card-actions class="row items-center justify-between q-px-md similar-actions">
           <div class="row items-center q-gutter-sm">
             <q-btn
               flat
@@ -6069,8 +6071,25 @@ function tagList(meta) {
   font-weight: 600;
 }
 
-/* Похожие объявления: ровные карточки в три колонки, чекбокс поверх
-   превью (владелец, 18.11.2026). */
+/* Похожие объявления: карточка — flex-колонка фиксированной максимальной
+   высоты. Шапка и нижняя панель с кнопками не сжимаются, прокручивается
+   только тело, поэтому «Выбрать все» (после него в панели появляется поле
+   названия избранного) не выдавливает кнопки за пределы диалога
+   (владелец, 16.12.2026). */
+.similar-head,
+.similar-actions,
+.similar-fixed {
+  flex: none;
+}
+
+.similar-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Ровные карточки в три колонки, чекбокс поверх превью
+   (владелец, 18.11.2026). */
 .similar-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
