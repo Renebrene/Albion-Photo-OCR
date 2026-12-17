@@ -5745,8 +5745,15 @@ function tagList(meta) {
          Диапазон дат съёмки — циклом; отмеченные фото уходят в «Избранное».
          Score видит только администратор (владелец, 18.11.2026). -->
     <q-dialog v-model="similarOpen">
-      <q-card style="width: min(1120px, 96vw); max-height: 88vh" class="column">
-        <q-card-section class="row items-center q-gutter-sm similar-head">
+      <!-- no-wrap: у Quasar .column включает flex-wrap: wrap, и при малейшем
+           переполнении дочерние секции уезжают вбок второй колонкой
+           (появлялся горизонтальный скролл). max-width: диалог Quasar по
+           умолчанию ограничивает карточку 560px. -->
+      <q-card
+        style="width: min(1120px, calc(100vw - 48px)); max-width: min(1120px, calc(100vw - 48px)); max-height: 88vh"
+        class="column no-wrap similar-card"
+      >
+        <q-card-section class="row items-center similar-head">
           <div class="col">
             <div class="text-subtitle1">
               Похожие объявления
@@ -6076,6 +6083,14 @@ function tagList(meta) {
    только тело, поэтому «Выбрать все» (после него в панели появляется поле
    названия избранного) не выдавливает кнопки за пределы диалога
    (владелец, 16.12.2026). */
+.similar-card {
+  overflow: hidden;
+}
+
+.similar-head {
+  gap: 8px;
+}
+
 .similar-head,
 .similar-actions,
 .similar-fixed {
@@ -6085,7 +6100,8 @@ function tagList(meta) {
 .similar-body {
   flex: 1 1 auto;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 /* Ровные карточки в три колонки, чекбокс поверх превью
