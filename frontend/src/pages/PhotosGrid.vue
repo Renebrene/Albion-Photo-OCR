@@ -2748,6 +2748,40 @@ function tileCaption(photo) {
   return tileCaptions.value.get(photo.photo_id) || { meta: '', clientBrand: '' }
 }
 
+// Адрес на плитке — тот же определившийся адрес, что виден в превью:
+// распознанный (address), ручной override (legal/simple_address без
+// address) или определившийся по DINO-гибриду (suggested_address).
+// «Требует проверки» в гриде не пишем; если адреса нет вовсе — строки нет.
+function tileAddress(photo) {
+  const legal = photo?.legal_address || ''
+  const simple = photo?.simple_address || ''
+  if (display.tileShowAddressName) {
+    return simple || legal || photo?.address || photo?.suggested_address || ''
+  }
+  return legal || simple || photo?.address || photo?.suggested_address || ''
+}
+
+function tileAddressTooltip(photo) {
+  if (!photo) return ''
+  const legal = photo.legal_address || ''
+  const simple = photo.simple_address || ''
+  if (legal && simple && legal !== simple) {
+    return display.tileShowAddressName ? legal : simple
+  }
+  if (simple && photo.address && simple !== photo.address) {
+    return photo.address
+  }
+  if (
+    !photo.address
+    && !legal
+    && !simple
+    && photo.suggested_address
+  ) {
+    return 'Определился по DINO-гибриду (ниже порога уверенности)'
+  }
+  return ''
+}
+
 /** Подпись собрана из категории: не распознаны ни клиент, ни бренд. */
 function clientBrandFromCategory(photo) {
   return Boolean(photo?.category) && !photo?.client && !photo?.brand
@@ -3362,16 +3396,17 @@ function clearSimilarChecked() {
 }
 
 /**
- * «Выбрать все» — серверно: отметить все совпадения запроса за текущий
- * период до конца, включая не загруженные страницы пагинации
- * (владелец, 16.12.2026). Отметки лежат в similarChecked по photo_id,
- * поэтому в «Избранное» уйдут и фото, которых нет на экране.
+ * «Выбрать все» — серверно, но только по показанным в сетке карточкам
+ * (владелец, 17.12.2026): передаём limit = число уже загруженных
+ * совпадений, бэкенд возвращает photo_id только из этого префикса.
+ * Невидимые (не догруженные) страницы не отмечаются.
  */
 async function selectAllSimilar() {
   if (
     !similarPhotoId.value
     || similarSelectAllBusy.value
     || similarLoading.value
+    || !similarItems.value.length
   ) {
     return
   }
@@ -3382,6 +3417,7 @@ async function selectAllSimilar() {
     const result = await fetchAllSimilarPhotoIds(
       similarPhotoId.value,
       similarRange.value.days,
+      similarItems.value.length,
     )
     const next = {}
 
@@ -4514,46 +4550,12 @@ function tagList(meta) {
                        дата съёмки и вес — жирным курсивом, клиент и бренд —
                        курсивом (результат описания QWEN). -->
                   <div
-                    v-if="photo.address"
+                    v-if="tileAddress(photo)"
                     class="ellipsis text-caption text-weight-bold"
                   >
-                    {{
-                      display.tileShowAddressName
-                        ? (photo.simple_address || photo.legal_address || photo.address)
-                        : (photo.legal_address || photo.simple_address || photo.address)
-                    }}
-                    <q-tooltip v-if="display.tileShowAddressName && photo.legal_address && photo.simple_address && photo.legal_address !== photo.simple_address">
-                      {{ photo.legal_address }}
-                    </q-tooltip>
-                    <q-tooltip v-else-if="!display.tileShowAddressName && photo.legal_address && photo.simple_address && photo.legal_address !== photo.simple_address">
-                      {{ photo.simple_address }}
-                    </q-tooltip>
-                    <q-tooltip v-else-if="photo.simple_address && photo.address && photo.simple_address !== photo.address">
-                      {{ photo.address }}
-                    </q-tooltip>
-                  </div>
-                  <!-- Фото без адреса: слабое совпадение или его отсутствие.
-                       Такие фото ждут ручного разбора: «Требуют проверки». -->
-                  <div
-                    v-else
-                    class="ellipsis text-caption text-orange-9"
-                  >
-                    <q-icon name="help_outline" size="14px" />
-                    требует проверки
-                    <q-tooltip>
-                      <template v-if="photo.suggested_address">
-                        Дино-гибрид предлагал: {{ photo.suggested_address }}<br />
-                      </template>
-                      <template v-if="confidenceText(photo.confidence)">
-                        Уверенность {{ confidenceText(photo.confidence) }}.<br />
-                      </template>
-                      <template v-if="typeof photo.margin === 'number'">
-                        Отрыв от второго адреса {{ photo.margin.toFixed(3) }}.<br />
-                      </template>
-                      <template v-if="photo.runner_up_address">
-                        Рядом: {{ photo.runner_up_address }}<br />
-                      </template>
-                      Назначьте адрес вручную в карточке фото.
+                    {{ tileAddress(photo) }}
+                    <q-tooltip v-if="tileAddressTooltip(photo)">
+                      {{ tileAddressTooltip(photo) }}
                     </q-tooltip>
                   </div>
                   <!-- Имя файла — отдельная настройка, не связано с выбором
@@ -5908,7 +5910,7 @@ function tagList(meta) {
               @click="selectAllSimilar()"
             >
               <q-tooltip>
-                Отметить все найденные за период, включая не загруженные
+                Отметить все совпадения, показанные сейчас в сетке
               </q-tooltip>
             </q-btn>
             <q-btn

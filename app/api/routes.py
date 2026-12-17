@@ -3009,10 +3009,13 @@ def visual_search_all_ids(
     region_id: int | None = None,
     photo_id: str | None = None,
     days: int = Query(0, ge=0, le=3650),
+    limit: int | None = Query(None, ge=1),
 ):
-    """Серверное «Выбрать все» для «Похожих»: photo_id всех совпадений за
-    период до конца, без пагинации. Ответ: photo_ids (без дублей, в порядке
-    сходства), count (число фото), total (число кропов-совпадений)."""
+    """Серверное «Выбрать все» для «Похожих»: photo_id совпадений за период.
+    limit — число уже показанных в сетке кропов-совпадений (загруженные
+    страницы): выборка ограничивается ими. Без limit — все совпадения.
+    Ответ: photo_ids (без дублей, в порядке сходства), count (число фото),
+    total (полное число кропов-совпадений за период)."""
 
     if (region_id is None) == (photo_id is None):
         raise HTTPException(
@@ -3024,7 +3027,7 @@ def visual_search_all_ids(
 
     try:
         return clip_service.all_similar_photo_ids(
-            photo_id=photo_id, region_id=region_id, days=days
+            photo_id=photo_id, region_id=region_id, days=days, limit=limit
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=redact_paths(str(exc))) from exc

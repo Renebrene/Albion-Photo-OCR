@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 
 import numpy as np
 import pytest
@@ -18,14 +19,22 @@ client = TestClient(app, raise_server_exceptions=False)
 # legal_address, simple_address, brand, client) — как в реальном fetchall().
 # 9 колонок как в реальном fetchall(): region_id + (crop_index,
 # address_id, legal, simple, brand, client, taken_at, created_at).
+# Дата съёмки r2 — всегда «20 дней назад»: тесты окна 30/60 дней не должны
+# протухать от календарной даты (раньше было жёстко 2026-11-15).
+_RECENT_DAY = (date.today() - timedelta(days=20)).isoformat()
+
+# tuple после region_id: crop_index, address_id, legal, simple, brand,
+# client, description, category, taken_at, created_at (11 колонок).
 ENRICH_ROWS = {
-    1: (0, 51, "Адрес 1", None, "Бренд 1", None,
+    1: (0, 51, "Адрес 1", None, "Бренд 1", None, None, None,
         "2026-11-01T10:00:00", "2026-11-02T10:00:00"),
-    2: (1, 52, "Адрес 2", None, None, "Клиент 2",
-        "2026-11-15T10:00:00", "2026-11-16T10:00:00"),
-    3: (0, None, None, None, None, None, None, None),
-    4: (1, 51, "Адрес 1", None, None, None,
+    2: (1, 52, "Адрес 2", None, None, "Клиент 2", None, None,
+        f"{_RECENT_DAY}T10:00:00", f"{_RECENT_DAY}T10:00:00"),
+    3: (0, None, None, None, None, None, None, None, None, None),
+    4: (1, 51, "Адрес 1", None, None, None, None, None,
         "2026-10-01T10:00:00", "2026-10-02T10:00:00"),
+    # r5 — косинус 0.70 к r1/r2: ниже порога выдачи по умолчанию (0.8).
+    5: (0, 53, "Адрес 3", None, "Бренд 3", None, None, None, None, None),
 }
 
 
@@ -34,6 +43,7 @@ REGION_PHOTO = {
     2: "PH_" + "b" * 24,
     3: "PH_" + "c" * 24,
     4: "PH_" + "a" * 24,
+    5: "PH_" + "d" * 24,
 }
 
 
@@ -54,7 +64,7 @@ class FakeCursor:
         # Запрос дат для серверного «Выбрать все»: пары (region_id, taken_at).
         if "r.region_id, p.taken_at" in (self._sql or ""):
             return [
-                (region_id, ENRICH_ROWS[region_id][6])
+                (region_id, ENRICH_ROWS[region_id][8])
                 for region_id in wanted
                 if region_id in ENRICH_ROWS
             ]
@@ -65,20 +75,10 @@ class FakeCursor:
         ]
 
     def fetchone(self):
-        # Подсчёт total за период: region_id из индекса, taken_at >= cutoff,
-        # фото запроса исключено.
-        if "count(*)" in (self._sql or "") and "taken_at" in (self._sql or ""):
-            wanted, cutoff, exclude = self._params[0], self._params[1], self._params[2]
-            cutoff_text = cutoff.isoformat() if hasattr(cutoff, "isoformat") else str(cutoff)
-            return (
-                sum(
-                    1
-                    for region_id in wanted
-                    if region_id in ENRICH_ROWS
-                    and (ENRICH_ROWS[region_id][6] or "")[:10] >= cutoff_text
-                    and REGION_PHOTO[region_id] != exclude
-                ),
-            )
+        # QWEN-поля фото запроса: в базовом сценарии их нет (приоритет не
+        # меняет порядок CLIP; отдельные тесты подменяют _query_qwen_fields).
+        if "FROM public.photo_qwen" in (self._sql or ""):
+            return None
         return (len(ENRICH_ROWS),)
 
 
@@ -103,13 +103,15 @@ def clip_index(tmp_path, monkeypatch):
         {"region_id": 2, "photo_id": "PH_bbbbbbbbbbbbbbbbbbbbbbbb", "crop_path": "data/crops/PH_B/crop_01.jpg", "score": 0.8},
         {"region_id": 3, "photo_id": "PH_cccccccccccccccccccccccc", "crop_path": "data/crops/PH_C/crop_01.jpg", "score": 0.7},
         {"region_id": 4, "photo_id": "PH_aaaaaaaaaaaaaaaaaaaaaaaa", "crop_path": "data/crops/PH_A/crop_02.jpg", "score": 0.6},
+        {"region_id": 5, "photo_id": "PH_dddddddddddddddddddddddd", "crop_path": "data/crops/PH_D/crop_01.jpg", "score": 0.7},
     ]
     emb = np.array(
         [
-            [1.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-            [0.35, 0.936],
+            [1.0, 0.0],        # r1 — запрос A
+            [1.0, 0.0],        # r2 — 1.0 к r1
+            [0.8, 0.6],        # r3 — ровно 0.8 к r1/r2 (на пороге)
+            [0.85, 0.52678],   # r4 — 0.85 к r1/r2 (для A — своё фото)
+            [0.7, 0.71414],    # r5 — 0.70 к r1/r2 (ниже порога)
         ],
         dtype="float32",
     )
@@ -293,9 +295,10 @@ def test_status_reports_vectors_and_freshness(clip_index):
     status = service.status()
 
     assert status["available"] is True
-    assert status["vectors"] == 4
-    assert status["db_regions"] == 4
+    assert status["vectors"] == 5
+    assert status["db_regions"] == 5
     assert status["stale"] is False
+    assert status["min_score"] == pytest.approx(0.8)
 
 
 def test_visual_endpoint_requires_exactly_one_query(clip_index):
@@ -345,9 +348,9 @@ def test_visual_total_is_recalculated_for_each_period(clip_index):
 
     # 4 строки индекса, 2 из них фото запроса (r1, r4) — исключаем всё фото.
     assert all_time["total"] == 2
-    # Ноябрьские даты (2026-11-15) не попадают в последнюю неделю.
+    # Дата r2 (20 дней назад) не попадает в последнюю неделю.
     assert week["total"] == 0
-    # 60 дней захватывает 2026-11-15, но r3 без taken_at в период не входит.
+    # 60 дней захватывает r2, но r3 без taken_at в период не входит.
     assert month["total"] == 1
 
     # Тот же total и на первой странице выдачи.
@@ -463,7 +466,7 @@ def test_all_similar_photo_ids_returns_every_match_for_period(clip_index):
     month = service.all_similar_photo_ids(
         photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=60
     )
-    # За 60 дней: только r2 (2026-11-15); у r3 даты съёмки нет.
+    # За 60 дней: только r2 (дата 20 дней назад); у r3 даты съёмки нет.
     assert month["photo_ids"] == ["PH_" + "b" * 24]
     assert month["total"] == 1
 
@@ -472,6 +475,24 @@ def test_all_similar_photo_ids_returns_every_match_for_period(clip_index):
     )
     assert week["photo_ids"] == []
     assert week["total"] == 0
+
+    # limit = число показанных в сетке совпадений: отмечаются только они,
+    # total при этом остаётся полным числом совпадений за период.
+    shown_first = service.all_similar_photo_ids(
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0, limit=1
+    )
+    assert shown_first["photo_ids"] == ["PH_" + "b" * 24]
+    assert shown_first["count"] == 1
+    assert shown_first["total"] == 2
+
+    shown_both = service.all_similar_photo_ids(
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0, limit=2
+    )
+    assert shown_both["photo_ids"] == [
+        "PH_" + "b" * 24,
+        "PH_" + "c" * 24,
+    ]
+    assert shown_both["total"] == 2
 
 
 def test_visual_all_ids_endpoint(clip_index):
@@ -486,6 +507,21 @@ def test_visual_all_ids_endpoint(clip_index):
     assert body["query_photo_id"] == "PH_aaaaaaaaaaaaaaaaaaaaaaaa"
     assert body["photo_ids"] == ["PH_" + "b" * 24]
     assert body["total"] == 1
+
+    shown = client.get(
+        "/api/v1/search/visual/all-ids",
+        params={"photo_id": "PH_aaaaaaaaaaaaaaaaaaaaaaaa", "limit": 1},
+    )
+    assert shown.status_code == 200
+    assert shown.json()["photo_ids"] == ["PH_" + "b" * 24]
+    assert shown.json()["total"] == 2
+    assert (
+        client.get(
+            "/api/v1/search/visual/all-ids",
+            params={"photo_id": "PH_aaaaaaaaaaaaaaaaaaaaaaaa", "limit": 0},
+        ).status_code
+        == 422
+    )
 
     both = client.get(
         "/api/v1/search/visual/all-ids",
@@ -634,8 +670,8 @@ def test_pending_absorb_adds_vectors_and_persists(clip_index, monkeypatch):
     assert all(match["photo_id"] != "PH_A" for match in result["matches"])
     # pending-файл вычеркнут после публикации на диск.
     assert not service.PENDING_FILE.exists() or service.PENDING_FILE.stat().st_size == 0
-    # Файлы индекса обновлены: векторов стало 5.
-    assert service.status()["vectors"] == 5
+    # Файлы индекса обновлены: к 5 базовым добавился новый вектор.
+    assert service.status()["vectors"] == 6
     _ = base64
 
 
@@ -652,7 +688,151 @@ def test_pending_absorb_is_idempotent(clip_index, monkeypatch):
     service.search_by_region(1, top_k=5)  # первое поглощение
     service.search_by_photo("PH_" + "b" * 24, top_k=5)  # второе — те же строки
 
-    assert service.status()["vectors"] == 5
+    assert service.status()["vectors"] == 6
+
+
+# ---------------------------------------------------------------------------
+# Порог сходства выдачи «Похожих» (SCENE_VISUAL_MIN_SCORE, по умолчанию 0.8)
+# ---------------------------------------------------------------------------
+
+
+def test_similarity_threshold_excludes_low_scores_by_default(clip_index):
+    """По умолчанию отдаются совпадения >= 0.8: r5 с косинусом 0.70 скрыт,
+    r3 ровно на пороге 0.8 остаётся; total считает только прошедших."""
+
+    result = service.search_by_region(1, top_k=10)
+
+    region_ids = [match["region_id"] for match in result["matches"]]
+    assert region_ids == [2, 3]
+    assert result["total"] == 2
+
+    ids = service.all_similar_photo_ids(
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0
+    )
+    assert ids["photo_ids"] == [
+        "PH_" + "b" * 24,
+        "PH_" + "c" * 24,
+    ]
+    assert ids["total"] == 2
+
+
+def test_similarity_threshold_is_configurable(clip_index, monkeypatch):
+    """SCENE_VISUAL_MIN_SCORE=0.7 возвращает r5 (0.70), 0 — всю выдачу."""
+
+    monkeypatch.setenv("SCENE_VISUAL_MIN_SCORE", "0.7")
+    relaxed = service.search_by_region(1, top_k=10)
+    assert [match["region_id"] for match in relaxed["matches"]] == [2, 3, 5]
+    assert relaxed["total"] == 3
+
+    # Все совпадения с query-фото B при пороге по умолчанию:
+    # r1, r4, r3 (>=0.8), r5 (0.70) скрыт.
+    monkeypatch.delenv("SCENE_VISUAL_MIN_SCORE")
+    by_b = service.search_by_region(2, top_k=10)
+    assert [match["region_id"] for match in by_b["matches"]] == [1, 4, 3]
+    assert by_b["total"] == 3
+
+    monkeypatch.setenv("SCENE_VISUAL_MIN_SCORE", "0")
+    off = service.search_by_region(1, top_k=10)
+    # r4 — кроп того же фото запроса, он исключается всегда.
+    assert [match["region_id"] for match in off["matches"]] == [2, 3, 5]
+
+
+# ---------------------------------------------------------------------------
+# Приоритет по доминирующему QWEN-описанию (клиент/бренд, затем описание)
+# ---------------------------------------------------------------------------
+
+
+def test_qwen_priority_puts_same_brand_above_closer_clip(clip_index, monkeypatch):
+    """Совпадение с тем же QWEN-брендом идёт выше более близкого по CLIP:
+    r3 (score 0.8, бренд Gucci) перед r2 (score 1.0, бренда нет)."""
+
+    monkeypatch.setattr(
+        service,
+        "_query_qwen_fields",
+        lambda photo_id: {
+            "client": "мегаоптика",
+            "brand": "gucci",
+            "description": set(),
+            "category": "",
+        },
+    )
+
+    def annotate(matches):
+        for match in matches:
+            if match["region_id"] == 3:
+                match.update(
+                    client="МегаОптика",
+                    brand="GUCCI",
+                    description="Реклама очков Gucci и оптики.",
+                )
+            elif match["region_id"] == 2:
+                match.update(client="Другой клиент", brand=None, description="")
+        return matches
+
+    monkeypatch.setattr(service, "_enrich", annotate)
+
+    result = service.search_by_region(1, top_k=10)
+    assert [m["region_id"] for m in result["matches"]] == [3, 2]
+    # total не зависит от приоритета — те же 2 совпадения выше порога.
+    assert result["total"] == 2
+
+    # «Выбрать все» идёт в том же порядке и с limit=1 берёт только r3.
+    ids = service.all_similar_photo_ids(
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0, limit=1
+    )
+    assert ids["photo_ids"] == ["PH_" + "c" * 24]
+    assert ids["total"] == 2
+    all_ids = service.all_similar_photo_ids(
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0
+    )
+    assert all_ids["photo_ids"] == ["PH_" + "c" * 24, "PH_" + "b" * 24]
+
+
+def test_qwen_priority_tiers_client_brand_then_description():
+    """Оба поля (клиент+бренд) > только бренд > только клиент > описание."""
+
+    query = {
+        "client": "мегаоптика",
+        "brand": "gucci",
+        "description": {"реклама", "очков", "оптика"},
+        "category": "очки",
+    }
+    matches = [
+        {
+            "region_id": 1, "score": 0.99, "client": None, "brand": None,
+            "description": "Реклама очков и оптики со скидкой.",
+        },
+        {
+            "region_id": 2, "score": 0.97, "client": "Мегаоптика",
+            "brand": "Dolce & Gabbana", "description": "Другое описание",
+        },
+        {
+            "region_id": 3, "score": 0.95, "client": "Другой",
+            "brand": "Gucci", "description": "Другое описание",
+        },
+        {
+            "region_id": 4, "score": 0.81, "client": "МЕГАОПТИКА",
+            "brand": "GUCCI", "description": "Реклама очков Gucci.",
+        },
+    ]
+
+    ranked = service._rank_by_qwen(matches, query)
+    assert [m["region_id"] for m in ranked] == [4, 3, 2, 1]
+
+    # Внутри одной группы — прежний порядок CLIP по убыванию сходства.
+    same_name = [
+        {
+            "region_id": 5, "score": 0.85, "client": "Мегаоптика",
+            "brand": "Gucci", "description": "",
+        },
+        {
+            "region_id": 6, "score": 0.92, "client": "Мегаоптика",
+            "brand": "Gucci", "description": "",
+        },
+    ]
+    assert [
+        m["region_id"] for m in service._rank_by_qwen(same_name, query)
+    ] == [6, 5]
 
 
 # ---------------------------------------------------------------------------
@@ -663,7 +843,7 @@ def test_pending_absorb_is_idempotent(clip_index, monkeypatch):
 def test_days_filter_keeps_recent_matches(clip_index):
     """days=30: остаются только совпадения со съёмкой за последний месяц."""
 
-    # r2 (фото B): taken_at 2026-11-15 — свежее; r1 (фото A, исключён);
+    # r2 (фото B): taken_at 20 дней назад — свежее; r1 (фото A, исключён);
     # r3 (фото C): taken_at None — в окно не попадает.
     result = service.search_by_region(1, top_k=10, days=30)
 

@@ -852,8 +852,9 @@ export function searchVisualByPhoto(photoId, topK = null, days = 0, offset = 0, 
 
 // Серверное «Выбрать все» в «Похожих»: все совпадения за период до конца,
 // независимо от загруженных страниц пагинации.
-export function fetchAllSimilarPhotoIds(photoId, days = 0) {
+export function fetchAllSimilarPhotoIds(photoId, days = 0, limit = null) {
   const params = new URLSearchParams({ photo_id: photoId, days: String(days) })
+  if (Number.isFinite(limit) && limit > 0) params.set('limit', String(limit))
   return getJson(`${BASE}/v1/search/visual/all-ids?${params}`)
 }
 

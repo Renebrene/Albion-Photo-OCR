@@ -71,6 +71,29 @@ def top_k_default() -> int:
     return min(default, top_k_max())
 
 
+def min_score() -> float:
+    """
+    Минимальное косинусное сходство для выдачи «Похожих» (0..1).
+
+    По умолчанию 0.8: на замере по QWEN-описаниям (2026-12-18) совпадение
+    клиента/бренда падает с 83% на 0.95-1.0 до 48% на 0.80-0.85, 35% на
+    0.75-0.80 и 27% на 0.70-0.75 — ниже 0.8 выдача в основном шум.
+    SCENE_VISUAL_MIN_SCORE <= 0 отключает порог (вся выдача, как раньше).
+    """
+
+    raw = os.getenv("SCENE_VISUAL_MIN_SCORE", "0.8")
+
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = 0.8
+
+    if value != value:  # NaN
+        return 0.8
+
+    return max(0.0, min(1.0, value))
+
+
 def resolve_top_k(value: int | None = None) -> int | None:
     """
     Явный top_k из запроса — как есть; None означает «без ограничения».
@@ -99,48 +122,48 @@ def _page_params(
     )
 
 
-def _similar_total(days: int, *, exclude_photo_id: str | None = None) -> int | None:
+def _similar_total(
+    vector,
+    days: int,
+    *,
+    exclude_photo_id: str | None = None,
+) -> int | None:
     """
     Всего совпадений за период — для заголовка диалога «Похожие».
 
-    days<=0: все строки индекса, кроме кропов самого фото запроса.
-    days>0: строки индекса с датой съёмки не раньше cutoff (один запрос
-    к БД по region_id из индекса). Сбой подсчёта — None (клиент покажет
-    число загруженных строк).
+    Считаются только совпадения не ниже ``min_score()``: порог — часть
+    выдачи, и total должен совпадать с её реальным концом. days>0 сужает
+    подсчёт по дате съёмки (один запрос к БД по region_id найденных).
+    Сбой — None (клиент покажет число загруженных строк).
     """
 
-    rows = _state.rows
-
-    if days <= 0:
-        total = len(rows)
-        if exclude_photo_id:
-            total -= len(_state.by_photo_positions.get(str(exclude_photo_id), []))
-        return max(0, total)
-
-    cutoff = (datetime.now() - timedelta(days=days)).date()
-    region_ids = [int(row["region_id"]) for row in rows]
-
-    if not region_ids:
+    available = len(_state.rows)
+    if exclude_photo_id:
+        available -= len(
+            _state.by_photo_positions.get(str(exclude_photo_id), [])
+        )
+    available = max(0, available)
+    if not available:
         return 0
 
+    matches = _search(vector, available, exclude_photo_id=exclude_photo_id)
+    if days <= 0:
+        return len(matches)
+
+    cutoff = (datetime.now() - timedelta(days=days)).date()
     try:
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT count(*)
-                    FROM public.photo_regions AS r
-                    JOIN public.photos AS p ON p.photo_id = r.photo_id
-                    WHERE r.region_id = ANY(%s::int[])
-                      AND p.taken_at >= %s::date
-                      AND (%s::text IS NULL OR p.photo_id <> %s::text)
-                    """,
-                    (region_ids, cutoff, exclude_photo_id, exclude_photo_id),
-                )
-                return int(cur.fetchone()[0])
+        dates = _taken_dates_by_region(
+            [int(match["region_id"]) for match in matches]
+        )
     except Exception:  # noqa: BLE001 - заголовок не должен ронять поиск
         return None
 
+    total = 0
+    for match in matches:
+        taken = dates.get(int(match["region_id"]))
+        if taken is not None and taken >= cutoff:
+            total += 1
+    return total
 
 class ClipIndexUnavailable(RuntimeError):
     """Индекс не собран или повреждён — поиск невозможен."""
@@ -496,10 +519,15 @@ def _persist_if_due_locked() -> bool:
 
 
 def _search(vector, top_k: int, *, exclude_photo_id: str | None = None) -> list[dict]:
-    """Косинусный поиск по индексу; меты строки маппятся на результат."""
+    """Косинусный поиск по индексу; меты строки маппятся на результат.
+
+    Результаты ниже ``min_score()`` отбрасываются: FAISS отдаёт их по
+    убыванию сходства, поэтому на первом же промахе можно остановиться.
+    """
 
     import numpy as np
 
+    threshold = min_score()
     _state.ensure()
     with _state.lock:
         query = np.asarray(vector, dtype="float32")[None, :]
@@ -515,6 +543,8 @@ def _search(vector, top_k: int, *, exclude_photo_id: str | None = None) -> list[
 
     matches: list[dict] = []
     for score, position in zip(scores[0].tolist(), hits[0].tolist()):
+        if threshold > 0 and float(score) + 1e-6 < threshold:
+            break
         if position < 0 or position >= len(_state.rows):
             continue
         row = _state.rows[position]
@@ -531,6 +561,116 @@ def _search(vector, top_k: int, *, exclude_photo_id: str | None = None) -> list[
         if len(matches) >= top_k:
             break
     return matches
+
+
+def _desc_tokens(text: object) -> set[str]:
+    """
+    Токены доминирующего QWEN-описания (первый кроп, до склейки « | »).
+
+    photo_qwen.description — все описания кропов через « | »; для
+    приоритета берём доминирующее (кроп с наибольшим щитом).
+    """
+
+    import re
+
+    dominant = str(text or "").split(" | ", 1)[0]
+    return {
+        word[:6]
+        for word in re.findall(r"[a-zа-яё0-9]+", dominant.lower())
+        if len(word) >= 3
+    }
+
+
+def _jaccard(left: set[str], right: set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
+
+
+def _query_qwen_fields(photo_id: str | None) -> dict:
+    """
+    Доминирующие QWEN-поля фото запроса (photo_qwen — агрегат кропов).
+
+    Ошибка чтения/отсутствие строки — пустой словарь: поиск работает как
+    раньше, без приоритета по QWEN.
+    """
+
+    if not photo_id:
+        return {}
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT client, brand, description, category
+                    FROM public.photo_qwen
+                    WHERE photo_id = %s
+                    """,
+                    (str(photo_id),),
+                )
+                row = cur.fetchone()
+    except Exception:  # noqa: BLE001 — приоритет не должен ронять поиск
+        return {}
+
+    if not row or len(row) < 4:
+        return {}
+
+    client = _compact_name(row[0])
+    brand = _compact_name(row[1])
+    return {
+        "client": client,
+        "brand": brand,
+        "description": _desc_tokens(row[2]),
+        "category": str(row[3] or "").strip().casefold(),
+    }
+
+
+def _qwen_priority(match: dict, query: dict) -> tuple[int, int, float]:
+    """
+    Ключ приоритета совпадения по доминирующему QWEN-описанию.
+
+    Сильнее всего одинаковый клиент/бренд (оба — выше одного; бренд
+    конкретнее клиента), затем совпадение описания (Jaccard токенов
+   >= 0.5), внутри группы — прежний порядок CLIP по убыванию сходства.
+    """
+
+    client_match = bool(
+        query.get("client")
+        and _compact_name(match.get("client")) == query["client"]
+    )
+    brand_match = bool(
+        query.get("brand")
+        and _compact_name(match.get("brand")) == query["brand"]
+    )
+    # бренд весомее клиента: оба = 3, бренд = 2, клиент = 1
+    name_tier = (2 if brand_match else 0) + (1 if client_match else 0)
+    overlap = _jaccard(
+        query.get("description") or set(),
+        _desc_tokens(match.get("description")),
+    )
+    # «То же описание» — высокая близость формулировки кампании.
+    description_match = 1 if overlap >= 0.5 else 0
+    return (-name_tier, -description_match, -float(match.get("score") or 0.0))
+
+
+def _rank_by_qwen(matches: list[dict], query: dict) -> list[dict]:
+    """Стабильная сортировка: QWEN-приоритет → CLIP-сходство."""
+
+    if not query or not (
+        query.get("client")
+        or query.get("brand")
+        or query.get("description")
+    ):
+        return matches
+
+    return sorted(
+        matches,
+        key=lambda match: (
+            *_qwen_priority(match, query),
+            int(match.get("region_id") or 0),
+        ),
+    )
 
 
 def _enrich(matches: list[dict]) -> list[dict]:
@@ -564,6 +704,8 @@ def _enrich(matches: list[dict]) -> list[dict]:
                        ad.simple_address,
                        q.brand,
                        q.client,
+                       q.description,
+                       q.category,
                        p.taken_at,
                        p.created_at
                 FROM public.photo_regions AS r
@@ -606,9 +748,11 @@ def _enrich(matches: list[dict]) -> list[dict]:
                 "address": row[3] or row[4],
                 "brand": row[5],
                 "client": row[6],
+                "description": row[7],
+                "category": row[8],
                 # Даты съёмки и загрузки — для карточки «Похожие».
-                "taken_at": _iso(row[7]),
-                "created_at": _iso(row[8]),
+                "taken_at": _iso(row[9]),
+                "created_at": _iso(row[10]),
             }
         )
     return matches
@@ -630,10 +774,18 @@ def _collect_similar(
     days: int,
     needed: int,
     exclude_photo_id: str | None = None,
+    query_photo_id: str | None = None,
 ) -> list[dict]:
     """
-    Ближайшие совпадения в порядке сходства, обрезанные по дате съёмки.
+    Совпадения в порядке приоритета, обрезанные по дате съёмки.
 
+    Если у фото запроса есть доминирующее QWEN-описание, порядок задаёт
+    сначала совпадение клиента/бренда/описания, а внутри группы — CLIP-
+    сходство. Для этого берутся все совпадения выше порога сходства:
+    иначе кандидат с тем же брендом, но чуть ниже по CLIP, не попал бы
+    в пересортировку и не смог бы подняться в начало выдачи.
+
+    Без QWEN-полей (загрузка файла, старое фото) — прежний порядок CLIP.
     Нужно ``needed`` кандидатов *после* дата-фильтра. Стартовый пул —
     ``needed * DAYS_POOL_MULTIPLIER``, но если в нём оказалось меньше
     подходящих по дате, пул удваивается до всего индекса: иначе первая
@@ -649,6 +801,26 @@ def _collect_similar(
         )
     available = max(0, available)
     needed = max(1, int(needed))
+    query_fields = _query_qwen_fields(query_photo_id)
+    rerank = bool(
+        query_fields
+        and (
+            query_fields.get("client")
+            or query_fields.get("brand")
+            or query_fields.get("description")
+        )
+    )
+
+    if rerank:
+        matches = _search(
+            vector, available, exclude_photo_id=exclude_photo_id
+        )
+        ordered = _enrich(matches)
+        filtered = _filter_by_days(
+            ordered, days, top_k=max(1, len(ordered))
+        )
+        return _rank_by_qwen(filtered, query_fields)[:needed]
+
     pool = needed if days <= 0 else min(
         available, max(needed, needed * DAYS_POOL_MULTIPLIER)
     )
@@ -749,13 +921,20 @@ def _all_ids_for_vector(
     *,
     days: int,
     exclude_photo_id: str | None = None,
+    query_photo_id: str | None = None,
+    limit: int | None = None,
 ) -> tuple[list[str], int]:
     """
-    Все совпадения по запросу за период без пагинации: photo_id в порядке
-    сходства, без дублей (несколько кропов одного фото — один id).
+    Совпадения по запросу за период в том же порядке, что и выдача
+    «Похожих» (CLIP + приоритет доминирующего QWEN): photo_id без дублей
+    (несколько кропов одного фото — один id).
 
-    Возвращает (photo_ids, total) — total здесь число кропов-совпадений
-    за период, как в ``total`` постраничного поиска.
+    ``limit`` ограничивает выборку первыми N кропами-совпадениями —
+    ровно теми, что уже показаны в сетке «Похожих» (загруженными
+    страницами). None — все совпадения за период.
+
+    Возвращает (photo_ids, total) — total здесь полное число
+    кропов-совпадений за период, как в ``total`` постраничного поиска.
     """
 
     available = len(_state.rows)
@@ -766,20 +945,16 @@ def _all_ids_for_vector(
     if available <= 0:
         return [], 0
 
-    ranked = _search(
-        vector, available, exclude_photo_id=exclude_photo_id
+    ranked = _collect_similar(
+        vector,
+        days=days,
+        needed=available,
+        exclude_photo_id=exclude_photo_id,
+        query_photo_id=query_photo_id,
     )
-    if days > 0:
-        cutoff = (datetime.now() - timedelta(days=days)).date()
-        dates = _taken_dates_by_region(
-            [int(match["region_id"]) for match in ranked]
-        )
-        ranked = [
-            match
-            for match in ranked
-            if (taken := dates.get(int(match["region_id"]))) is not None
-            and taken >= cutoff
-        ]
+    total = len(ranked)
+    if limit is not None:
+        ranked = ranked[: max(0, int(limit))]
 
     photo_ids: list[str] = []
     seen: set[str] = set()
@@ -789,18 +964,21 @@ def _all_ids_for_vector(
             continue
         seen.add(photo_id)
         photo_ids.append(photo_id)
-    return photo_ids, len(ranked)
-
+    return photo_ids, total
 
 def all_similar_photo_ids(
     *,
     photo_id: str | None = None,
     region_id: int | None = None,
     days: int = 0,
+    limit: int | None = None,
 ) -> dict:
     """
-    Серверное «Выбрать все» для диалога «Похожие»: все photo_id совпадений
-    за период до конца, независимо от пагинации и загруженных страниц.
+    Серверное «Выбрать все» для диалога «Похожие»: photo_id совпадений
+    за период. ``limit`` — сколько первых кропов-совпадений уже
+    отображается в сетке (загружено страниц); выборка ограничивается
+    ими, чтобы «Выбрать все» не отмечало невидимые карточки. Без
+    ``limit`` — все совпадения до конца выдачи.
     """
 
     if (photo_id is None) == (region_id is None):
@@ -834,6 +1012,8 @@ def all_similar_photo_ids(
         np.asarray(vector, dtype="float32"),
         days=days,
         exclude_photo_id=exclude_photo_id,
+        query_photo_id=exclude_photo_id,
+        limit=limit,
     )
     return {
         "photo_ids": photo_ids,
@@ -1004,6 +1184,7 @@ def _similar_for_row(
         days=days,
         needed=offset + size + 1,
         exclude_photo_id=photo_id,
+        query_photo_id=photo_id,
     )
     page = filtered[offset : offset + size]
     # total — полное число совпадений по запросу за период, как будто
@@ -1013,7 +1194,11 @@ def _similar_for_row(
     result = {
         "matches": page,
         "count": len(page),
-        "total": _similar_total(days, exclude_photo_id=photo_id),
+        "total": _similar_total(
+            np.asarray(vector, dtype="float32"),
+            days,
+            exclude_photo_id=photo_id,
+        ),
         "offset": offset,
         "has_more": len(filtered) > offset + size,
         **query_id,
@@ -1044,7 +1229,7 @@ def search_by_image(
         "query_image": str(path),
         "matches": page,
         "count": len(page),
-        "total": _similar_total(days),
+        "total": _similar_total(vector, days),
         "offset": offset,
         "has_more": len(filtered) > offset + size,
     }
@@ -1076,6 +1261,7 @@ def status() -> dict:
         "model": _state.info.get("model", MODEL_ID),
         "built_at": _state.info.get("built_at"),
         "db_regions": db_regions,
+        "min_score": min_score(),
         "top_k_default": top_k_default(),
         "top_k_max": top_k_max(),
         "stale": db_regions > len(_state.rows),

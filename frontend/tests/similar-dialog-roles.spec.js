@@ -41,13 +41,16 @@ function installFetch(visual = null) {
     }
 
     if (path.includes('/v1/search/visual/all-ids')) {
-      // Серверное «Выбрать все»: фото, которых нет среди загруженных
-      // карточек страницы, — выбор обязан дойти до них через бэкенд.
+      // Серверное «Выбрать все» по показанным карточкам: бэкенд получает
+      // limit = число загруженных совпадений и отдаёт id только из них.
+      const allIds = ['PH_' + 'x'.repeat(24), 'PH_' + 'y'.repeat(24)]
+      const limit = parsed.searchParams.get('limit')
+      const photoIds = limit ? allIds.slice(0, Number(limit)) : allIds
       return Promise.resolve(
         json({
-          photo_ids: ['PH_' + 'x'.repeat(24), 'PH_' + 'y'.repeat(24)],
-          count: 2,
-          total: 2,
+          photo_ids: photoIds,
+          count: photoIds.length,
+          total: allIds.length,
         }),
       )
     }
@@ -116,7 +119,7 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).not.toContain('0.95')
   })
 
-  it('заголовок показывает «найдено» рядом с «показано», «Выбрать все» работает на бэкенде', async () => {
+  it('заголовок показывает «найдено» рядом с «показано», «Выбрать все» берёт только показанные на бэкенде', async () => {
     const wrapper = await mountGridWithRole('Администратор')
     const grid = wrapper.findComponent(PhotosGrid)
 
@@ -136,16 +139,18 @@ describe('«Похожие»: служебные данные кропа', () =>
     await flushPromises()
     await nextTick()
 
-    // Выбор пришёл с бэкенда (all-ids за текущий период запроса):
-    // отмечены фото, которых нет среди загруженных карточек.
+    // Выбор пришёл с бэкенда, но ограничен показанными карточками:
+    // limit = 1 (одна загруженная карточка), поэтому второе фото
+    // из недогруженной страницы не отмечается.
     const allIdsCalls = global.fetch.mock.calls
       .map(([url]) => String(url))
       .filter((url) => url.includes('/v1/search/visual/all-ids'))
     expect(allIdsCalls).toHaveLength(1)
     expect(allIdsCalls[0]).toContain(matches[0].photo_id)
+    expect(allIdsCalls[0]).toContain('limit=1')
     expect(grid.vm.similarChecked['PH_' + 'x'.repeat(24)]).toBe(true)
-    expect(grid.vm.similarChecked['PH_' + 'y'.repeat(24)]).toBe(true)
-    expect(document.body.textContent).toContain('отмечено 2')
+    expect(grid.vm.similarChecked['PH_' + 'y'.repeat(24)]).toBeUndefined()
+    expect(document.body.textContent).toContain('отмечено 1')
   })
 
   it('при смене периода перезагружает выдачу и пересчитывает «найдено»', async () => {
