@@ -71,33 +71,34 @@ def top_k_default() -> int:
     return min(default, top_k_max())
 
 
-# Нижняя граница кнопки «Показать менее похожие»: ниже 0.75 не отдаём.
-LESS_SCORE_FLOOR = 0.75
+# Абсолютный нижний пол сходства для «Похожих» (включая «Выбрать все»):
+# ниже 0.75 не ищем и не показываем никогда.
+MIN_SCORE_FLOOR = 0.75
 
 
 def min_score() -> float:
     """
-    Минимальное косинусное сходство основной выдачи «Похожих» (0..1).
+    Минимальное косинусное сходство выдачи «Похожих» (0..1).
 
-    По умолчанию 0.79: на замере по QWEN-описаниям (18.12.2026) 0.79-0.80
-    практически не отличается от 0.8 (44% против 44% совпадения
-    клиента/бренда), но даёт заметно больше кандидатов; 0.76-0.78 уже
-    слабее (34-39%). Ниже 0.75 выдача в основном шум — там останавливает
-    кнопка «Показать менее похожие».
-    SCENE_VISUAL_MIN_SCORE <= 0 отключает порог (вся выдача, как раньше).
+    По умолчанию 0.75: показываем сразу всю выдачу до 0.75 включительно.
+    На замере по QWEN-описаниям (18.12.2026) совпадение клиента/бренда:
+    83% на 0.95-1.0, 74% на 0.90-0.95, 63% на 0.85-0.90, 48% на 0.80-0.85,
+    35% на 0.75-0.80; ниже 0.75 выдача в основном шум и не показывается.
+    SCENE_VISUAL_MIN_SCORE может только поднять порог; значения ниже 0.75
+    (включая <=0) приводятся к жёсткому полу 0.75.
     """
 
-    raw = os.getenv("SCENE_VISUAL_MIN_SCORE", "0.79")
+    raw = os.getenv("SCENE_VISUAL_MIN_SCORE", "0.75")
 
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        value = 0.79
+        value = 0.75
 
     if value != value:  # NaN
-        return 0.79
+        return 0.75
 
-    return max(0.0, min(1.0, value))
+    return max(MIN_SCORE_FLOOR, min(1.0, value))
 
 
 def resolve_top_k(value: int | None = None) -> int | None:
@@ -133,8 +134,6 @@ def _similar_total(
     days: int,
     *,
     exclude_photo_id: str | None = None,
-    score_min: float | None = None,
-    score_max: float | None = None,
 ) -> int | None:
     """
     Всего совпадений за период — для заголовка диалога «Похожие».
@@ -154,13 +153,7 @@ def _similar_total(
     if not available:
         return 0
 
-    matches = _search(
-        vector,
-        available,
-        exclude_photo_id=exclude_photo_id,
-        score_min=score_min,
-        score_max=score_max,
-    )
+    matches = _search(vector, available, exclude_photo_id=exclude_photo_id)
     if days <= 0:
         return len(matches)
 
@@ -532,26 +525,16 @@ def _persist_if_due_locked() -> bool:
     return True
 
 
-def _search(
-    vector,
-    top_k: int,
-    *,
-    exclude_photo_id: str | None = None,
-    score_min: float | None = None,
-    score_max: float | None = None,
-) -> list[dict]:
+def _search(vector, top_k: int, *, exclude_photo_id: str | None = None) -> list[dict]:
     """Косинусный поиск по индексу; меты строки маппятся на результат.
 
-    Результаты ниже порога (``min_score()`` или явного ``score_min``)
-    отбрасываются: FAISS отдаёт их по убыванию сходства, поэтому на
-    первом же промахе можно остановиться. ``score_max`` нужен для
-    дополнительной выдачи «менее похожих»: отбрасываем всё, что уже
-    показано основной выдачей.
+    Результаты ниже ``min_score()`` отбрасываются: FAISS отдаёт их по
+    убыванию сходства, поэтому на первом же промахе можно остановиться.
     """
 
     import numpy as np
 
-    threshold = min_score() if score_min is None else max(0.0, float(score_min))
+    threshold = min_score()
     _state.ensure()
     with _state.lock:
         query = np.asarray(vector, dtype="float32")[None, :]
@@ -569,8 +552,6 @@ def _search(
     for score, position in zip(scores[0].tolist(), hits[0].tolist()):
         if threshold > 0 and float(score) + 1e-6 < threshold:
             break
-        if score_max is not None and float(score) + 1e-6 >= float(score_max):
-            continue
         if position < 0 or position >= len(_state.rows):
             continue
         row = _state.rows[position]
@@ -801,8 +782,6 @@ def _collect_similar(
     needed: int,
     exclude_photo_id: str | None = None,
     query_photo_id: str | None = None,
-    score_min: float | None = None,
-    score_max: float | None = None,
 ) -> list[dict]:
     """
     Совпадения в порядке приоритета, обрезанные по дате съёмки.
@@ -839,23 +818,15 @@ def _collect_similar(
         )
     )
 
-    score_band = score_min is not None or score_max is not None
-
-    if rerank or score_band:
+    if rerank:
         matches = _search(
-            vector,
-            available,
-            exclude_photo_id=exclude_photo_id,
-            score_min=score_min,
-            score_max=score_max,
+            vector, available, exclude_photo_id=exclude_photo_id
         )
         ordered = _enrich(matches)
         filtered = _filter_by_days(
             ordered, days, top_k=max(1, len(ordered))
         )
-        if rerank:
-            filtered = _rank_by_qwen(filtered, query_fields)
-        return filtered[:needed]
+        return _rank_by_qwen(filtered, query_fields)[:needed]
 
     pool = needed if days <= 0 else min(
         available, max(needed, needed * DAYS_POOL_MULTIPLIER)
@@ -959,7 +930,6 @@ def _all_ids_for_vector(
     exclude_photo_id: str | None = None,
     query_photo_id: str | None = None,
     limit: int | None = None,
-    less: bool = False,
 ) -> tuple[list[str], int]:
     """
     Совпадения по запросу за период в том же порядке, что и выдача
@@ -988,8 +958,6 @@ def _all_ids_for_vector(
         needed=available,
         exclude_photo_id=exclude_photo_id,
         query_photo_id=query_photo_id,
-        score_min=LESS_SCORE_FLOOR if less else None,
-        score_max=min_score() if less else None,
     )
     total = len(ranked)
     if limit is not None:
@@ -1011,7 +979,6 @@ def all_similar_photo_ids(
     region_id: int | None = None,
     days: int = 0,
     limit: int | None = None,
-    less: bool = False,
 ) -> dict:
     """
     Серверное «Выбрать все» для диалога «Похожие»: photo_id совпадений
@@ -1054,7 +1021,6 @@ def all_similar_photo_ids(
         exclude_photo_id=exclude_photo_id,
         query_photo_id=exclude_photo_id,
         limit=limit,
-        less=less,
     )
     return {
         "photo_ids": photo_ids,
@@ -1071,7 +1037,6 @@ def search_by_region(
     days: int = 0,
     offset: int = 0,
     limit: int | None = None,
-    less: bool = False,
 ) -> dict:
     """Похожие кропы для сохранённого региона: модель не нужна."""
 
@@ -1089,7 +1054,6 @@ def search_by_region(
         days=days,
         offset=offset,
         limit=limit,
-        less=less,
         query_region_id=int(region_id),
     )
 
@@ -1168,7 +1132,6 @@ def search_by_photo(
     days: int = 0,
     offset: int = 0,
     limit: int | None = None,
-    less: bool = False,
 ) -> dict:
     """
     Похожие кропы для фото.
@@ -1195,7 +1158,6 @@ def search_by_photo(
         days=days,
         offset=offset,
         limit=limit,
-        less=less,
         query_photo_id=str(photo_id),
     )
 
@@ -1207,7 +1169,6 @@ def _similar_for_row(
     days: int = 0,
     offset: int = 0,
     limit: int | None = None,
-    less: bool = False,
     **query_id,
 ) -> dict:
     """Вектор строки из индекса → поиск с исключением самого фото."""
@@ -1225,16 +1186,12 @@ def _similar_for_row(
     # +1 кандидат, чтобы отличить «конец выдачи» от полной страницы.
     # Та же кампания в других кадрах этого фото — шум для карточки
     # «Похожие»: исключаем всё фото запроса.
-    score_min = LESS_SCORE_FLOOR if less else None
-    score_max = min_score() if less else None
     filtered = _collect_similar(
         np.asarray(vector, dtype="float32"),
         days=days,
         needed=offset + size + 1,
         exclude_photo_id=photo_id,
         query_photo_id=photo_id,
-        score_min=score_min,
-        score_max=score_max,
     )
     page = filtered[offset : offset + size]
     # total — полное число совпадений по запросу за период, как будто
@@ -1248,10 +1205,7 @@ def _similar_for_row(
             np.asarray(vector, dtype="float32"),
             days,
             exclude_photo_id=photo_id,
-            score_min=score_min,
-            score_max=score_max,
         ),
-        "less": less,
         "offset": offset,
         "has_more": len(filtered) > offset + size,
         **query_id,

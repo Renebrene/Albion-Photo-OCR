@@ -33,10 +33,8 @@ ENRICH_ROWS = {
     3: (0, None, None, None, None, None, None, None, None, None),
     4: (1, 51, "Адрес 1", None, None, None, None, None,
         "2026-10-01T10:00:00", "2026-10-02T10:00:00"),
-    # r5 — косинус 0.70 к r1/r2: ниже пола «менее похожих» (0.75).
+    # r5 — косинус 0.70 к r1/r2: ниже жёсткого пола выдачи 0.75.
     5: (0, 53, "Адрес 3", None, "Бренд 3", None, None, None, None, None),
-    # r6 — косинус 0.77: попадает в дополнительную выдачу 0.75..0.79.
-    6: (0, 54, "Адрес 4", None, "Бренд 4", None, None, None, None, None),
 }
 
 
@@ -46,7 +44,6 @@ REGION_PHOTO = {
     3: "PH_" + "c" * 24,
     4: "PH_" + "a" * 24,
     5: "PH_" + "d" * 24,
-    6: "PH_" + "e" * 24,
 }
 
 
@@ -107,16 +104,14 @@ def clip_index(tmp_path, monkeypatch):
         {"region_id": 3, "photo_id": "PH_cccccccccccccccccccccccc", "crop_path": "data/crops/PH_C/crop_01.jpg", "score": 0.7},
         {"region_id": 4, "photo_id": "PH_aaaaaaaaaaaaaaaaaaaaaaaa", "crop_path": "data/crops/PH_A/crop_02.jpg", "score": 0.6},
         {"region_id": 5, "photo_id": "PH_dddddddddddddddddddddddd", "crop_path": "data/crops/PH_D/crop_01.jpg", "score": 0.7},
-        {"region_id": 6, "photo_id": "PH_eeeeeeeeeeeeeeeeeeeeeeee", "crop_path": "data/crops/PH_E/crop_01.jpg", "score": 0.7},
     ]
     emb = np.array(
         [
             [1.0, 0.0],        # r1 — запрос A
             [1.0, 0.0],        # r2 — 1.0 к r1
-            [0.8, 0.6],        # r3 — 0.80 к r1/r2 (выше порога 0.79)
+            [0.8, 0.6],        # r3 — ровно 0.8 к r1/r2 (на пороге)
             [0.85, 0.52678],   # r4 — 0.85 к r1/r2 (для A — своё фото)
-            [0.7, 0.71414],    # r5 — 0.70 к r1/r2 (ниже пола 0.75)
-            [0.77, 0.63798],   # r6 — 0.77 к r1/r2 («менее похожие»)
+            [0.7, 0.71414],    # r5 — 0.70 к r1/r2 (ниже порога)
         ],
         dtype="float32",
     )
@@ -300,10 +295,10 @@ def test_status_reports_vectors_and_freshness(clip_index):
     status = service.status()
 
     assert status["available"] is True
-    assert status["vectors"] == 6
-    assert status["db_regions"] == 6
+    assert status["vectors"] == 5
+    assert status["db_regions"] == 5
     assert status["stale"] is False
-    assert status["min_score"] == pytest.approx(0.79)
+    assert status["min_score"] == pytest.approx(0.75)
 
 
 def test_visual_endpoint_requires_exactly_one_query(clip_index):
@@ -675,8 +670,8 @@ def test_pending_absorb_adds_vectors_and_persists(clip_index, monkeypatch):
     assert all(match["photo_id"] != "PH_A" for match in result["matches"])
     # pending-файл вычеркнут после публикации на диск.
     assert not service.PENDING_FILE.exists() or service.PENDING_FILE.stat().st_size == 0
-    # Файлы индекса обновлены: к 6 базовым добавился новый вектор.
-    assert service.status()["vectors"] == 7
+    # Файлы индекса обновлены: к 5 базовым добавился новый вектор.
+    assert service.status()["vectors"] == 6
     _ = base64
 
 
@@ -693,18 +688,19 @@ def test_pending_absorb_is_idempotent(clip_index, monkeypatch):
     service.search_by_region(1, top_k=5)  # первое поглощение
     service.search_by_photo("PH_" + "b" * 24, top_k=5)  # второе — те же строки
 
-    assert service.status()["vectors"] == 7
+    assert service.status()["vectors"] == 6
 
 
 # ---------------------------------------------------------------------------
-# Порог сходства выдачи «Похожих» (SCENE_VISUAL_MIN_SCORE, по умолчанию 0.79)
+# Порог сходства выдачи «Похожих» (SCENE_VISUAL_MIN_SCORE, по умолчанию 0.75)
 # ---------------------------------------------------------------------------
 
 
 def test_similarity_threshold_excludes_low_scores_by_default(clip_index):
-    """По умолчанию отдаются совпадения >= 0.79: r6 (0.77) и r5 (0.70)
-    скрыты, r3 (0.80) остаётся; total считает только прошедших."""
+    """По умолчанию сразу отдаются совпадения >= 0.75: r5 с косинусом 0.70
+    скрыт; total и all-ids считают только прошедших."""
 
+    assert service.min_score() == pytest.approx(0.75)
     result = service.search_by_region(1, top_k=10)
 
     region_ids = [match["region_id"] for match in result["matches"]]
@@ -721,60 +717,39 @@ def test_similarity_threshold_excludes_low_scores_by_default(clip_index):
     assert ids["total"] == 2
 
 
-def test_similarity_threshold_is_configurable(clip_index, monkeypatch):
-    """SCENE_VISUAL_MIN_SCORE=0.7 возвращает r5 (0.70), 0 — всю выдачу."""
+def test_similarity_threshold_is_configurable_with_hard_floor(clip_index, monkeypatch):
+    """SCENE_VISUAL_MIN_SCORE может поднять порог, но ниже 0.75 не пускает:
+    ни поиск, ни «Выбрать все» не возвращают r5 с косинусом 0.70."""
 
     monkeypatch.setenv("SCENE_VISUAL_MIN_SCORE", "0.7")
+    assert service.min_score() == pytest.approx(0.75)
     relaxed = service.search_by_region(1, top_k=10)
-    assert [match["region_id"] for match in relaxed["matches"]] == [2, 3, 6, 5]
-    assert relaxed["total"] == 4
+    assert [match["region_id"] for match in relaxed["matches"]] == [2, 3]
+    assert relaxed["total"] == 2
+    assert service.status()["min_score"] == pytest.approx(0.75)
 
     # Все совпадения с query-фото B при пороге по умолчанию:
-    # r1, r4, r3 (>=0.79), r6 (0.77) и r5 (0.70) скрыты.
+    # r1, r4, r3 (>=0.75), r5 (0.70) скрыт.
     monkeypatch.delenv("SCENE_VISUAL_MIN_SCORE")
     by_b = service.search_by_region(2, top_k=10)
     assert [match["region_id"] for match in by_b["matches"]] == [1, 4, 3]
     assert by_b["total"] == 3
 
+    # SCENE_VISUAL_MIN_SCORE=0 не отключает пол: 0.75 остаётся минимумом.
     monkeypatch.setenv("SCENE_VISUAL_MIN_SCORE", "0")
     off = service.search_by_region(1, top_k=10)
-    # r4 — кроп того же фото запроса, он исключается всегда.
-    assert [match["region_id"] for match in off["matches"]] == [2, 3, 6, 5]
-
-
-def test_less_similar_band_is_075_to_default_and_never_lower(clip_index):
-    """less=true: только дополнительная полоса 0.75 <= score < 0.79."""
-
-    less = service.search_by_region(1, top_k=10, less=True)
-    assert [match["region_id"] for match in less["matches"]] == [6]
-    assert less["total"] == 1
-    assert less["less"] is True
-
+    # r4 — кроп того же фото запроса, он исключается всегда; r5 (0.70) — ниже пола.
+    assert [match["region_id"] for match in off["matches"]] == [2, 3]
     ids = service.all_similar_photo_ids(
-        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0, less=True
+        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0
     )
-    assert ids["photo_ids"] == ["PH_" + "e" * 24]
-    assert ids["total"] == 1
+    assert ids["photo_ids"] == ["PH_" + "b" * 24, "PH_" + "c" * 24]
+    assert "PH_" + "d" * 24 not in ids["photo_ids"]
 
-    endpoint = client.get(
-        "/api/v1/search/visual",
-        params={"photo_id": "PH_aaaaaaaaaaaaaaaaaaaaaaaa", "less": "true"},
-    )
-    assert endpoint.status_code == 200
-    assert [m["region_id"] for m in endpoint.json()["matches"]] == [6]
-    assert endpoint.json()["total"] == 1
-
-    # r5 (0.70) не попадает даже в «менее похожие» — пол 0.75.
-    ids_less = client.get(
-        "/api/v1/search/visual/all-ids",
-        params={
-            "photo_id": "PH_aaaaaaaaaaaaaaaaaaaaaaaa",
-            "less": "true",
-            "limit": 5,
-        },
-    )
-    assert ids_less.status_code == 200
-    assert ids_less.json()["photo_ids"] == ["PH_" + "e" * 24]
+    # Поднять порог настройкой можно: 0.9 скрывает r3 (0.80).
+    monkeypatch.setenv("SCENE_VISUAL_MIN_SCORE", "0.9")
+    strict = service.search_by_region(1, top_k=10)
+    assert [match["region_id"] for match in strict["matches"]] == [2]
 
 
 # ---------------------------------------------------------------------------

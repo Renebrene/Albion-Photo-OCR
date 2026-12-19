@@ -2957,7 +2957,6 @@ def visual_search(
     days: int = Query(0, ge=0, le=3650),
     offset: int = Query(0, ge=0),
     limit: int | None = Query(None, ge=1),
-    less: bool = Query(False),
 ):
     """Похожие кропы для региона или фото (модель не нужна, ~20 мс).
 
@@ -2966,8 +2965,6 @@ def visual_search(
     Количество найденных не ограничивается: без ``top_k``/``limit`` отдаётся
     вся выдача за период, ``total`` — её полное число для заголовка.
     ``offset``/``limit`` — страница для ленивой подгрузки по скроллу.
-    ``less=true`` — дополнительная выдача «менее похожих»: сходство от
-    0.75 включительно до основного порога (0.79) не включительно.
     """
 
     if (region_id is None) == (photo_id is None):
@@ -2988,7 +2985,6 @@ def visual_search(
                 days=days,
                 offset=offset,
                 limit=limit,
-                less=less,
             )
         return clip_service.search_by_photo(
             photo_id,
@@ -2996,7 +2992,6 @@ def visual_search(
             days=days,
             offset=offset,
             limit=limit,
-            less=less,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=redact_paths(str(exc))) from exc
@@ -3015,12 +3010,10 @@ def visual_search_all_ids(
     photo_id: str | None = None,
     days: int = Query(0, ge=0, le=3650),
     limit: int | None = Query(None, ge=1),
-    less: bool = Query(False),
 ):
     """Серверное «Выбрать все» для «Похожих»: photo_id совпадений за период.
     limit — число уже показанных в сетке кропов-совпадений (загруженные
     страницы): выборка ограничивается ими. Без limit — все совпадения.
-    less=true — по дополнительной выдаче «менее похожих» (0.75..0.79).
     Ответ: photo_ids (без дублей, в порядке сходства), count (число фото),
     total (полное число кропов-совпадений за период)."""
 
@@ -3034,11 +3027,7 @@ def visual_search_all_ids(
 
     try:
         return clip_service.all_similar_photo_ids(
-            photo_id=photo_id,
-            region_id=region_id,
-            days=days,
-            limit=limit,
-            less=less,
+            photo_id=photo_id, region_id=region_id, days=days, limit=limit
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=redact_paths(str(exc))) from exc

@@ -834,35 +834,27 @@ export function fetchMediaSearchJob(jobId) {
 // days — окно по дате съёмки (0 = всё время).
 // topK=null — сервер берёт настройку SCENE_VISUAL_TOP_K (по умолчанию 200).
 // offset/limit — страница для ленивой подгрузки по скроллу.
-export function searchVisual(
-  regionId, topK = null, days = 0, offset = 0, limit = null, less = false,
-) {
+export function searchVisual(regionId, topK = null, days = 0, offset = 0, limit = null) {
   const params = new URLSearchParams({ region_id: String(regionId), days: String(days) })
   if (topK !== null && topK !== undefined) params.set('top_k', String(topK))
   if (offset) params.set('offset', String(offset))
   if (limit !== null && limit !== undefined) params.set('limit', String(limit))
-  if (less) params.set('less', 'true')
   return getJson(`${BASE}/v1/search/visual?${params}`)
 }
 
-export function searchVisualByPhoto(
-  photoId, topK = null, days = 0, offset = 0, limit = null, less = false,
-) {
+export function searchVisualByPhoto(photoId, topK = null, days = 0, offset = 0, limit = null) {
   const params = new URLSearchParams({ photo_id: photoId, days: String(days) })
   if (topK !== null && topK !== undefined) params.set('top_k', String(topK))
   if (offset) params.set('offset', String(offset))
   if (limit !== null && limit !== undefined) params.set('limit', String(limit))
-  if (less) params.set('less', 'true')
   return getJson(`${BASE}/v1/search/visual?${params}`)
 }
 
 // Серверное «Выбрать все» в «Похожих»: все совпадения за период до конца,
-// независимо от загруженных страниц пагинации. less — дополнительная
-// выдача «менее похожих» (0.75..0.79).
-export function fetchAllSimilarPhotoIds(photoId, days = 0, limit = null, less = false) {
+// независимо от загруженных страниц пагинации.
+export function fetchAllSimilarPhotoIds(photoId, days = 0, limit = null) {
   const params = new URLSearchParams({ photo_id: photoId, days: String(days) })
   if (Number.isFinite(limit) && limit > 0) params.set('limit', String(limit))
-  if (less) params.set('less', 'true')
   return getJson(`${BASE}/v1/search/visual/all-ids?${params}`)
 }
 
