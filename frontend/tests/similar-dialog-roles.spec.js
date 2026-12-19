@@ -57,7 +57,7 @@ function installFetch(visual = null) {
 
     if (path.includes('/v1/search/visual') && visual) {
       const days = parsed.searchParams.get('days')
-      return Promise.resolve(json(visual(days)))
+      return Promise.resolve(json(visual(days, parsed)))
     }
 
     return Promise.resolve(json({ items: [] }))
@@ -196,6 +196,62 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).toContain('Тенет')
     expect(document.body.textContent).not.toContain('кроп')
     expect(document.body.textContent).not.toContain('0.95')
+  })
+
+  it('«Показать менее похожие» активна после основной выдачи и добавляет 0.75..0.79', async () => {
+    const lessMatch = {
+      ...matches[0],
+      region_id: 59456,
+      photo_id: 'PH_' + 'b'.repeat(24),
+      score: 0.77,
+    }
+    installFetch((days, parsed) => {
+      if (parsed.searchParams.get('less') === 'true') {
+        return {
+          matches: [lessMatch],
+          count: 1,
+          total: 1,
+          offset: 0,
+          has_more: false,
+          less: true,
+        }
+      }
+      return { matches, count: 1, total: 1, offset: 0, has_more: false }
+    })
+    const wrapper = await mountGridWithRole('Администратор')
+    const grid = wrapper.findComponent(PhotosGrid)
+    grid.vm.similarHasMore = true
+    grid.vm.similarShowingLess = false
+    await nextTick()
+
+    const lessBtn = () =>
+      wrapper
+        .findAllComponents({ name: 'QBtn' })
+        .find((btn) => btn.text().includes('Показать менее похожие'))
+    // Пока показаны не все совпадения >= 0.79, кнопка неактивна.
+    expect(lessBtn()).toBeTruthy()
+    expect(lessBtn().props('disable')).toBe(true)
+
+    grid.vm.similarHasMore = false
+    await nextTick()
+    expect(lessBtn().props('disable')).toBe(false)
+
+    await lessBtn().trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    const lessCalls = global.fetch.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.includes('/v1/search/visual?')
+        && url.includes('less=true'))
+    expect(lessCalls).toHaveLength(1)
+    expect(grid.vm.similarItems).toHaveLength(2)
+    expect(grid.vm.similarShowingLess).toBe(true)
+    expect(document.body.textContent).toContain(
+      'Показаны все совпадения до сходства 0.75',
+    )
+
+    wrapper.unmount()
   })
 })
 

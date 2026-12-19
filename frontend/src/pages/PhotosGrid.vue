@@ -241,6 +241,11 @@ const similarHasMore = ref(true)
 const similarTotal = ref(null)
 const similarSelectAllBusy = ref(false)
 const similarLoadingMore = ref(false)
+// Дополнительная выдача «Показать менее похожие»: полоса сходства
+// 0.75..0.79. Доступна, когда основная выдача (>=0.79) показана целиком.
+const similarShowingLess = ref(false)
+const similarLessLoaded = ref(0)
+const similarMainTotal = ref(null)
 // Диапазон дат съёмки для «Похожих»: цикл переключателем в шапке диалога
 // (владелец, 18.11.2026). days=0 — всё время.
 const SIMILAR_RANGES = [
@@ -3297,14 +3302,32 @@ async function openSimilar(photo) {
   similarHasMore.value = true
   similarTotal.value = null
   similarLoadingMore.value = false
+  similarShowingLess.value = false
+  similarLessLoaded.value = 0
+  similarMainTotal.value = null
   similarOpen.value = true
   await loadSimilar()
+}
+
+function appendSimilarMatches(items) {
+  const seen = new Set(similarItems.value.map((item) => item.region_id))
+  let added = 0
+  for (const item of items || []) {
+    if (seen.has(item.region_id)) continue
+    similarItems.value.push(item)
+    seen.add(item.region_id)
+    added += 1
+  }
+  return added
 }
 
 async function loadSimilar() {
   similarLoading.value = true
   similarHasMore.value = true
   similarTotal.value = null
+  similarMainTotal.value = null
+  similarShowingLess.value = false
+  similarLessLoaded.value = 0
   similarItems.value = []
 
   try {
@@ -3318,8 +3341,9 @@ async function loadSimilar() {
       SIMILAR_PAGE,
     )
     similarItems.value = result.matches || []
-    similarTotal.value =
+    similarMainTotal.value =
       typeof result.total === 'number' ? result.total : null
+    similarTotal.value = similarMainTotal.value
     similarHasMore.value = Boolean(result.has_more)
   } catch (err) {
     Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
@@ -3342,20 +3366,23 @@ async function loadMoreSimilar() {
   similarLoadingMore.value = true
 
   try {
+    const offset = similarShowingLess.value
+      ? similarLessLoaded.value
+      : similarItems.value.length
     const result = await searchVisualByPhoto(
       similarPhotoId.value,
       null,
       similarRange.value.days,
-      similarItems.value.length,
+      offset,
       SIMILAR_PAGE,
+      similarShowingLess.value,
     )
-    const seen = new Set(similarItems.value.map((item) => item.region_id))
-    for (const item of result.matches || []) {
-      if (seen.has(item.region_id)) continue
-      similarItems.value.push(item)
-      seen.add(item.region_id)
+    const added = appendSimilarMatches(result.matches)
+    if (similarShowingLess.value) similarLessLoaded.value += added
+    if (!similarShowingLess.value && typeof result.total === 'number') {
+      similarMainTotal.value = result.total
+      similarTotal.value = result.total
     }
-    if (typeof result.total === 'number') similarTotal.value = result.total
     similarHasMore.value =
       Boolean(result.has_more) && Boolean((result.matches || []).length)
   } catch (err) {
@@ -3366,7 +3393,52 @@ async function loadMoreSimilar() {
   }
 }
 
+/**
+ * «Показать менее похожие»: основная выдача (>=0.79) уже показана целиком,
+ * по явному запросу добавляем полосу сходства 0.75..0.79. Ниже 0.75
+ * сервер не отдаёт; дальнейшие порции этой полосы — по кнопке.
+ */
+async function loadLessSimilar() {
+  if (
+    similarLoading.value ||
+    similarLoadingMore.value ||
+    similarHasMore.value ||
+    similarShowingLess.value ||
+    !similarPhotoId.value
+  ) {
+    return
+  }
+
+  similarLoadingMore.value = true
+
+  try {
+    const result = await searchVisualByPhoto(
+      similarPhotoId.value,
+      null,
+      similarRange.value.days,
+      0,
+      SIMILAR_PAGE,
+      true,
+    )
+    const added = appendSimilarMatches(result.matches)
+    similarLessLoaded.value = added
+    similarShowingLess.value = true
+    if (typeof result.total === 'number') {
+      similarTotal.value = (similarMainTotal.value ?? 0) + result.total
+    }
+    similarHasMore.value =
+      Boolean(result.has_more) && Boolean((result.matches || []).length)
+  } catch (err) {
+    Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
+  } finally {
+    similarLoadingMore.value = false
+  }
+}
+
 function onSimilarScroll(event) {
+  // Основная выдача догружается по скроллу; «менее похожие» — только по
+  // явному нажатию кнопки, чтобы не подмешивать их без запроса.
+  if (similarShowingLess.value) return
   const el = event.target
   if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
     loadMoreSimilar()
@@ -3414,19 +3486,47 @@ async function selectAllSimilar() {
   similarSelectAllBusy.value = true
 
   try {
-    const result = await fetchAllSimilarPhotoIds(
-      similarPhotoId.value,
-      similarRange.value.days,
-      similarItems.value.length,
+    // Отмечаем все показанные: основную выдачу (limit = загруженные
+    // карточки до 0.79) и, если открыта, порцию «менее похожих» (0.75..0.79).
+    const mainLimit = Math.max(
+      0, similarItems.value.length - similarLessLoaded.value,
     )
+    const requests = []
+    if (mainLimit > 0) {
+      requests.push(
+        fetchAllSimilarPhotoIds(
+          similarPhotoId.value,
+          similarRange.value.days,
+          mainLimit,
+        ),
+      )
+    }
+    if (similarLessLoaded.value > 0) {
+      requests.push(
+        fetchAllSimilarPhotoIds(
+          similarPhotoId.value,
+          similarRange.value.days,
+          similarLessLoaded.value,
+          true,
+        ),
+      )
+    }
+    const results = await Promise.all(requests)
     const next = {}
 
-    for (const photoId of result.photo_ids || []) {
-      next[photoId] = true
+    for (const result of results) {
+      for (const photoId of result.photo_ids || []) {
+        next[photoId] = true
+      }
     }
 
     similarChecked.value = next
-    if (typeof result.total === 'number') similarTotal.value = result.total
+    if (
+      !similarLessLoaded.value
+      && typeof results[0]?.total === 'number'
+    ) {
+      similarTotal.value = results[0].total
+    }
     Notify.create({
       type: 'positive',
       message: `Отмечено ${Object.keys(next).length} фото`,
@@ -3449,6 +3549,9 @@ function closeSimilar() {
   similarFavName.value = ''
   similarHasMore.value = true
   similarTotal.value = null
+  similarMainTotal.value = null
+  similarShowingLess.value = false
+  similarLessLoaded.value = 0
   similarLoadingMore.value = false
   similarOpen.value = false
 }
@@ -5881,11 +5984,38 @@ function tagList(meta) {
               @click="loadMoreSimilar"
             />
           </div>
+          <!-- Кнопка «Показать менее похожие» видна всегда и активна
+               только когда основная выдача >= 0.79 показана целиком:
+               добавляет полосу 0.75..0.79 по явному запросу. -->
           <div
-            v-else-if="similarItems.length"
-            class="text-caption text-grey-7 text-center q-py-md"
+            v-if="!similarLoading"
+            class="text-center q-py-md"
           >
-            Показаны все совпадения ({{ similarItems.length }})
+            <q-btn
+              v-if="!similarShowingLess"
+              flat
+              dense
+              no-caps
+              color="primary"
+              label="Показать менее похожие"
+              :disable="similarHasMore || similarLoadingMore"
+              @click="loadLessSimilar()"
+            >
+              <q-tooltip>
+                {{
+                  similarHasMore
+                    ? 'Сначала покажите все совпадения со сходством от 0.79'
+                    : 'Дополнить выдачу совпадениями со сходством от 0.79 до 0.75. Ниже 0.75 не показываем.'
+                }}
+              </q-tooltip>
+            </q-btn>
+            <div
+              v-else-if="!similarHasMore"
+              class="text-caption text-grey-7"
+            >
+              Показаны все совпадения до сходства 0.75
+              ({{ similarItems.length }})
+            </div>
           </div>
         </q-card-section>
         <!-- Лупа: увеличенное превью видно, пока мышь зажата; отпустили — пропало.
