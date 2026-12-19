@@ -74,7 +74,10 @@ def series_diagnostic(
     * ``plate_series_checked`` — для фото есть устойчивая платовая серия;
     * ``plate_series_conflict`` — прочитанный номер противоречит устойчивой
       серии соседей;
-    * ``plate_series_number`` — мажоритарный номер в серии.
+    * ``plate_series_number`` — мажоритарный номер в серии;
+    * ``plate_series_final`` — мажоритарный финал кадров этого номера в
+      серии (fallback для кадров без номера, у которых DINO вообще не
+      показал слепков владельцев).
     """
 
     from collections import Counter
@@ -90,6 +93,7 @@ def series_diagnostic(
         "plate_series_checked": None,
         "plate_series_conflict": None,
         "plate_series_number": None,
+        "plate_series_final": None,
     }
 
     diagnostic: dict[str, dict[str, Any]] = {
@@ -171,6 +175,25 @@ def series_diagnostic(
 
         plate_series_checked = bool(checked and stable and winner_number)
 
+        # Мажоритарный финал кадров, чей номер совпал с номером серии:
+        # для кадров без номера и без слепков владельцев среди кандидатов DINO
+        # это последний аргумент «серия соседей решила».
+        plate_series_final = None
+        if plate_series_checked:
+            finals_of_number = [
+                vote
+                for item in group
+                if str(getattr(item, "plate_number", None) or "")
+                == winner_number
+                and (vote := series_mod._vote(item, "previous_final_id"))
+            ]
+            if len(finals_of_number) >= min_group:
+                final_winner, final_votes = Counter(
+                    finals_of_number
+                ).most_common(1)[0]
+                if final_votes / len(finals_of_number) >= share:
+                    plate_series_final = final_winner
+
         for item in group:
             photo_id = str(item.photo_id)
             has_plate = bool(getattr(item, "plate_number", None))
@@ -196,6 +219,7 @@ def series_diagnostic(
                     "plate_series_checked": plate_series_checked,
                     "plate_series_conflict": plate_conflict,
                     "plate_series_number": winner_number if plate_series_checked else None,
+                    "plate_series_final": plate_series_final,
                 }
             )
 
@@ -279,24 +303,21 @@ def _series_plate_decision(
     owners_by_number: dict[str, list[str]],
 ) -> dict[str, Any] | None:
     """
-    Нет своей таблички — решает серия табличек соседей.
+    Серия табличек соседей — последний аргумент адреса кадра.
 
-    Свой номер не прочитан (таблички в кадре не видно), а отрыв кандидатов
-    мал: соседи по серии прочитали один номер устойчиво
-    (`plate_series_checked`). Тогда финал — лучший по DINO
-    кандидат среди владельцев этого номера, как если бы номер прочитали
-    у самого фото. Без кандидатов-владельцев — отказ (обычная логика).
+    Два случая:
+
+    * **Без своего номера** (таблички в кадре не видно): соседи по серии
+      прочитали один номер устойчиво (`plate_series_checked`) — финал лучший
+      по DINO кандидат среди владельцев этого номера, как если бы номер
+      прочитали у самого фото. Без кандидатов-владельцев решает мажоритарный
+      финал кадров номера в серии.
+    * **С номером, но финал не подтверждён DINO**: кадр 004 серии
+      «нагибина_19_Б» — общий номер двух сторон, среди кандидатов нет ни одного
+      слепка владельцев, и выбор между ними был произволом. Если серия кадров
+      этого номера дала устойчивый мажоритарный финал (владелец номера) —
+      берём его.
     """
-
-    if item.plate_number:
-        return None
-
-    if verdict.get("source") not in (
-        FINAL_SOURCE_HYBRID,
-        FINAL_SOURCE_SERIES,
-        FINAL_SOURCE_NONE,
-    ):
-        return None
 
     if not diag.get("plate_series_checked"):
         return None
@@ -310,18 +331,62 @@ def _series_plate_decision(
         return None
 
     scores = _candidate_scores(item)
-    pool = [fp for fp in owners if fp in scores]
-    if not pool:
+    verdict_final = verdict.get("final_fingerprint_id")
+
+    if item.plate_number:
+        # Номер есть, но финал не оценен ни одним кандидатом DINO: выбор
+        # среди владельцев числился, но не имел сигнала.
+        if verdict.get("source") != FINAL_SOURCE_PLATE:
+            return None
+        if verdict_final and verdict_final in scores:
+            return None
+        series_final = diag.get("plate_series_final")
+        if not series_final or series_final not in owners:
+            return None
+        if series_final == verdict_final:
+            return None
+        return {
+            "photo_id": str(item.photo_id),
+            "final_fingerprint_id": str(series_final),
+            "final_plate_number": None,
+            "source": FINAL_SOURCE_SERIES_PLATE,
+            "changed": True,
+            "reason": (
+                f"plate series {number}: финал серии кадров с номером "
+                f"{series_final}"
+            ),
+        }
+
+    if verdict.get("source") not in (
+        FINAL_SOURCE_HYBRID,
+        FINAL_SOURCE_SERIES,
+        FINAL_SOURCE_NONE,
+    ):
         return None
 
-    best = max(pool, key=lambda fp: scores[fp])
+    pool = [fp for fp in owners if fp in scores]
+    if pool:
+        best = max(pool, key=lambda fp: scores[fp])
+        reason = f"plate series {number}: соседи по серии прочитали табличку"
+    else:
+        # DINO вообще не показал слепков владельцев номера (кадр 008 серии
+        # «нагибина_19_Б»): решает мажоритарный финал кадров того же номера
+        # в серии, если он принадлежит владельцам.
+        series_final = diag.get("plate_series_final")
+        if not series_final or series_final not in owners:
+            return None
+        best = str(series_final)
+        reason = (
+            f"plate series {number}: финал серии кадров с номером {best}"
+        )
+
     return {
         "photo_id": str(item.photo_id),
         "final_fingerprint_id": best,
         "final_plate_number": None,
         "source": FINAL_SOURCE_SERIES_PLATE,
         "changed": bool(best != verdict.get("final_fingerprint_id")),
-        "reason": f"plate series {number}: соседи по серии прочитали табличку",
+        "reason": reason,
     }
 
 

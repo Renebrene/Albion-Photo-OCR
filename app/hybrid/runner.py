@@ -225,7 +225,24 @@ def hybrid_one(
 
                 def _matches_candidate2(neighbor: HybridWorkItem) -> bool:
                     neighbor_id = getattr(neighbor, "dino_best_id", None)
-                    return str(neighbor_id) == candidate2 if neighbor_id else False
+                    if not neighbor_id or str(neighbor_id) != candidate2:
+                        return False
+                    # Сосед со своим номером: его вердикт всё равно
+                    # перетирает номер, поэтому «за candidate2» он голосует
+                    # только если candidate2 — владелец его таблички.
+                    # Иначе правило соседей уводило кадр по сырому DINO
+                    # соседа, чей номер уже указывал на другой адрес
+                    # (серия «нагибина_19_Б»: соседи с №7925 дали 35_v34).
+                    neighbor_owners = list(
+                        getattr(neighbor, "plate_address_fingerprints", ()) or ()
+                    )
+                    if (
+                        getattr(neighbor, "plate_number", None)
+                        and neighbor_owners
+                        and candidate2 not in neighbor_owners
+                    ):
+                        return False
+                    return True
 
                 left_match = any(_matches_candidate2(n) for n in left_neighbors)
                 right_match = any(_matches_candidate2(n) for n in right_neighbors)

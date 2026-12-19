@@ -8,7 +8,13 @@ Since the OCR_NUMBER stage the series key can be the construction plate
 (``Разр. № …``) instead of the source folder: a permit plate is the stable
 identifier of one physical billboard across a whole burst, even when the ad
 content rotates. When the plate is known the group is keyed by it; without a
-plate the the previous behaviour (source folder + capture time) is kept.
+plate the key is the **filename family + capture date** (19.12.2026): the
+file name («нагибина_19_Б_008.JPG» → «нагибина 19 б») identifies the
+address series even across a long pause inside one folder, while the date
+keeps different days apart and different cameras («IMG_6655» vs «DSC_0123»)
+in the same folder and second apart. Camera-style names without Cyrillic
+letters fall back to the old folder + capture-time behaviour, so generic
+bursts keep the 10-second gap boundary.
 
 A misread plate splits a burst: one frame reads ``18`` where its neighbours
 read ``48``.  The plate group of that frame is too small to vote, so it falls
@@ -19,6 +25,8 @@ series disagree, the frame is left alone.
 
 from __future__ import annotations
 
+import os
+import re
 from collections import Counter
 from datetime import datetime
 from typing import Any, Iterable
@@ -28,9 +36,36 @@ DEFAULT_GAP_SECONDS = 10.0
 DEFAULT_MIN_GROUP = 3
 DEFAULT_SHARE = 0.75
 
+# Хвостовой номер кадра в имени файла: «…_008», «… (10)», «…-12».
+_SEQUENCE_SUFFIX = re.compile(r"(?:\(\d+\)|[\s_\-]+\d+)$")
+_CYRILLIC = re.compile(r"[а-яё]")
+
 
 def _as_datetime(value: Any) -> datetime | None:
     return value if isinstance(value, datetime) else None
+
+
+def _filename_family(item: Any) -> str | None:
+    """
+    Семейство имени файла без хвостового номера кадра (в нижнем регистре).
+
+    «нагибина_19_Б_008.JPG» / «Нагибина 19 Б (10).JPG» → «нагибина 19 б»:
+    один и тот же адресный ряд даёт одно семейство, даже если кадры сняты с
+    паузой. Без filename (старые объекты/тесты) — None: серия остаётся
+    прежней, по папке и времени.
+    """
+
+    filename = getattr(item, "filename", None)
+    if not filename:
+        return None
+
+    stem = os.path.splitext(str(filename))[0]
+    family = _SEQUENCE_SUFFIX.sub("", stem).strip(" _-")
+    if not family:
+        return None
+
+    # «нагибина_19_б» и «Нагибина 19 Б» — один ряд: склеиваем разделители.
+    return re.sub(r"[\s_]+", " ", family).casefold()
 
 
 def _series_key(item: Any) -> str:
@@ -42,13 +77,35 @@ def _series_key(item: Any) -> str:
     if plate and len(plate_addresses) < 2:
         return f"plate:{plate}"
 
-    source_dir = getattr(item, "source_dir", None)
-
-    return f"src:{source_dir or ''}"
+    return _folder_key(item)
 
 
 def _folder_key(item: Any) -> str:
-    return f"src:{getattr(item, 'source_dir', None) or ''}"
+    """
+    Ключ серии без номера таблички: семейство имени файла + дата съёмки.
+
+    Кириллическое (адресное) семейство — ключ с префиксом ``series:``:
+    пауза между кадрами серию не рвёт (одна папка, один адресный ряд за
+    день). Латинские камеры («IMG_…») и файлы без имени — ключ ``src:``:
+    прежнее поведение «папка + пауза 10 с», плюс разводка разных камер и
+    дней внутри папки.
+    """
+
+    source_dir = getattr(item, "source_dir", None) or ""
+    family = _filename_family(item)
+
+    if family is None:
+        return f"src:{source_dir}"
+
+    taken = _as_datetime(getattr(item, "taken_at", None))
+    day = taken.date().isoformat() if taken else "unknown"
+
+    if _CYRILLIC.search(family):
+        # Адресное имя: серия одного адреса за день целиком.
+        return f"series:{source_dir}|{day}|{family}"
+
+    # Камерное имя: дата + семейство разводят камеры, пауза рвёт серии.
+    return f"src:{source_dir}|{day}|{family}"
 
 
 def _group(
@@ -73,11 +130,12 @@ def _group(
             same_key = key(item) == key(previous)
             gap = (item.taken_at - previous.taken_at).total_seconds()
 
-            # Табличка «Разр. № …» — устойчивый идентификатор одного щита:
-            # пауза между кадрами не рвёт серию. Папка без номера по-прежнему
-            # делится по времени съёмки.
-            plate_series = same_key and key(item).startswith("plate:")
-            too_far = gap > gap_seconds and not plate_series
+            # Табличка «Разр. № …» — устойчивый идентификатор одного щита,
+            # как и адресное семейство имени файла за день: пауза между
+            # кадрами не рвёт такую серию. Камерные/безымянные серии по-прежнему
+            # делятся по времени съёмки.
+            stable_key = key(item).startswith(("plate:", "series:"))
+            too_far = gap > gap_seconds and not (same_key and stable_key)
 
             if not same_key or too_far:
                 if current:
@@ -139,6 +197,9 @@ def series_consensus(
 
     When a plate group has fewer than ``min_group`` voters (usually a misread
     plate), its frames are voted again together with the whole folder burst.
+    Frames without a plate vote in that burst too: their own series excludes
+    the plated neighbours, so without this pass they would not see the
+    numbers' verdicts at all.
     """
 
     if gap_seconds < 0:
@@ -172,9 +233,11 @@ def series_consensus(
             if getattr(item, "previous_final_id", None) != winner:
                 result[str(item.photo_id)] = winner
 
-    # Запасное голосование по папке: только для кадров с табличкой, чья
-    # группа по номеру слишком мала, чтобы что-то решить. Основная серия
-    # (по табличке) уже полученный результат не перетирает.
+    # Запасное голосование по папке (семейство имени + дата): кадры с
+    # табличкой, чья группа по номеру слишком мала, чтобы что-то решить, и
+    # кадры без номера — их основная серия не видит соседей с номером
+    # (номер у соседа вынес его в группу «plate:…»). Основная серия уже
+    # полученный результат не перетирает.
     #
     # Голосуем дважды: по прошлому вердикту Hybrid и по вердикту DINO. Если
     # оба согласны (или есть только один) — берём его; если расходятся,
@@ -198,7 +261,7 @@ def series_consensus(
 
             if photo_id in result:
                 continue
-            if plate_voters.get(photo_id, min_group) >= min_group:
+            if plate_voters.get(photo_id, 0) >= min_group:
                 continue
             if _vote(item, "previous_final_id") != winner:
                 result[photo_id] = winner

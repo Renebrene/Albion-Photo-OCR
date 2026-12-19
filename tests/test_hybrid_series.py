@@ -195,6 +195,129 @@ def test_folder_fallback_accepts_agreeing_series():
     assert series_consensus(items) == {"d": "same"}
 
 
+def _named_frame(
+    photo_id: str,
+    seconds: int,
+    final: str | None,
+    filename: str,
+    folder: str = "/photos/14,12",
+    plate: str | None = None,
+):
+    return SimpleNamespace(
+        photo_id=photo_id,
+        taken_at=datetime(2026, 12, 14, 14, 0, 0) + timedelta(seconds=seconds),
+        source_dir=folder,
+        filename=filename,
+        previous_final_id=final,
+        plate_number=plate,
+    )
+
+
+def test_filename_family_series_survives_a_long_pause():
+    """Адресное имя + дата: пауза 49 с внутри серии её не рвёт.
+
+    Серия «нагибина_19_Б» (14.12): кадры 001–007 и 008–011 разделены
+    паузой 49 с — раньше это рвало серию, и кадры без таблички (008/010/011)
+    оставались с неверным финалом.
+    """
+
+    items = [
+        _named_frame("a", 0, "zorge", "нагибина_19_Б_007.JPG", plate="7925"),
+        _named_frame("b", 49, "other", "нагибина_19_Б_008.JPG"),
+        _named_frame("c", 50, "zorge", "нагибина_19_Б_009.JPG", plate="7925"),
+        _named_frame("d", 51, "zorge", "нагибина_19_Б_010.JPG"),
+        _named_frame("e", 52, "zorge", "нагибина_19_Б_011.JPG"),
+    ]
+
+    # Пауза не делит: консенсус зорге видит всю серию (4 из 5).
+    assert series_consensus(items) == {"b": "zorge"}
+
+
+def test_filename_family_unifies_naming_styles():
+    """«нагибина_19_Б_008» и «Нагибина 19 Б (10)» — один адресный ряд."""
+
+    items = [
+        _named_frame("a", 0, "zorge", "нагибина_19_Б_008.JPG", plate="7925"),
+        _named_frame("b", 1, "zorge", "Нагибина 19 Б (10).JPG", plate="7925"),
+        _named_frame("c", 2, "zorge", "нагибина_19_Б_011.JPG"),
+        _named_frame("d", 3, "other", "Нагибина 19 Б (11).JPG"),
+    ]
+
+    # Три «зорге» из четырёх (0.75) — кадр d исправляется, несмотря на
+    # разный стиль записи имени в одной серии.
+    assert series_consensus(items) == {"d": "zorge"}
+
+
+def test_filename_family_separates_addresses_in_one_folder():
+    """В одной папке в одно время — разные адресные ряды, не одна серия."""
+
+    items = [
+        _named_frame("a", 0, "zorge", "нагибина_19_Б_001.JPG", plate="7925"),
+        _named_frame("b", 1, "zorge", "нагибина_19_Б_002.JPG", plate="7925"),
+        _named_frame("c", 2, "zorge", "нагибина_19_Б_003.JPG", plate="7925"),
+        _named_frame("d", 3, "other", "нагибина_19_А_004.JPG"),
+    ]
+
+    assert series_consensus(items) == {}
+
+
+def test_filename_family_separates_dates():
+    """Один и тот же адрес в разные дни — разные серии."""
+
+    items = [
+        _named_frame("a", 0, "zorge", "нагибина_19_Б_001.JPG", plate="7925"),
+        _named_frame("b", 1, "zorge", "нагибина_19_Б_002.JPG", plate="7925"),
+        _named_frame("c", 2, "other", "нагибина_19_Б_003.JPG"),
+    ]
+    # Тот же «день», но кадр c снят на следующие сутки.
+    items[2] = SimpleNamespace(
+        **{
+            **items[2].__dict__,
+            "taken_at": items[2].taken_at + timedelta(days=1),
+        }
+    )
+
+    assert series_consensus(items) == {}
+
+
+def test_camera_names_keep_the_folder_gap_behaviour():
+    """«IMG_6655» vs «DSC_0123» в одной папке — разные серии (разные
+    камеры), но серия такой камеры по-прежнему рвётся паузой > 10 с."""
+
+    items = [
+        _named_frame("a", 0, "zorge", "IMG_6655.JPG"),
+        _named_frame("b", 5, "zorge", "IMG_6656.JPG"),
+        _named_frame("c", 40, "other", "IMG_6657.JPG"),
+        _named_frame("d", 6, "other", "DSC_0123.JPG"),
+    ]
+
+    # IMG: пауза 35 с рвёт; DSC — отдельная серия вовсе.
+    assert series_consensus(items) == {}
+
+
+def test_camera_names_same_second_different_camines_do_not_mix():
+    """Кадры разных камер в одну секунду не голосуют друг за друга.
+
+    Серия считается внутри каждой камеры: «IMG_…» и «DSC_…» в одной папке
+    в одно время — разные серии (ориентир — дата/время, имя лишь различает
+    камеры).
+    """
+
+    items = [
+        _named_frame("a", 0, "zorge", "IMG_6655.JPG"),
+        _named_frame("b", 0, "zorge", "IMG_6656.JPG"),
+        _named_frame("c", 1, "zorge", "IMG_6657.JPG"),
+        _named_frame("d", 0, "zorge", "DSC_0123.JPG"),
+        _named_frame("e", 0, "zorge", "DSC_0124.JPG"),
+        _named_frame("f", 0, "zorge", "DSC_0125.JPG"),
+        _named_frame("g", 1, "other", "DSC_0126.JPG"),
+    ]
+
+    # Консенсус работает внутри каждой камеры: g исправляется голосами
+    # DSC-кадров (3 из 4), а IMG-серия остаётся нетронутой.
+    assert series_consensus(items) == {"g": "zorge"}
+
+
 def _plate_correction_frame(photo_id: str, seconds: int, plate: str, owners: tuple[int, ...]):
     return SimpleNamespace(
         photo_id=photo_id,

@@ -344,6 +344,46 @@ def test_small_margin_no_plate_neighbor_check_not_applied_without_candidate2_mat
     assert "margin_small_candidate2" not in (result.get("hybrid_neighbors") or "")
 
 
+def test_small_margin_neighbor_with_plate_not_supporting_candidate2_is_skipped():
+    """Сосед с №7925 (владельцы 08/23) не «голосует» за candidate2=35:
+    его номер уже указывает на другой адрес — правило соседей не срабатывает."""
+
+    items, index = _cluster(
+        right=[
+            _item(
+                best="c2",
+                photo_id=f"PH_r{i}",
+                plate="7925",
+                plate_addresses=(196, 197),
+                plate_fingerprints=("08_v33", "23_v3"),
+            )
+            for i in range(3)
+        ],
+    )
+    result = hybrid_one(items, index)
+    assert "margin_small_candidate2" not in (result.get("hybrid_neighbors") or "")
+
+
+def test_small_margin_neighbor_with_plate_owning_candidate2_supports():
+    """Сосед с номером, владелец которого и есть candidate2, — поддержка."""
+
+    items, index = _cluster(
+        right=[
+            _item(
+                best="c2",
+                photo_id=f"PH_r{i}",
+                plate="7925",
+                plate_addresses=(196, 197),
+                plate_fingerprints=("c2",),
+            )
+            for i in range(3)
+        ],
+    )
+    result = hybrid_one(items, index)
+    assert result["hybrid_final_id"] == "c2"
+    assert "margin_small_candidate2" in (result.get("hybrid_neighbors") or "")
+
+
 def test_small_margin_no_plate_neighbor_check_not_applied_when_plate_number():
     items, index = _cluster(
         plate="6440",

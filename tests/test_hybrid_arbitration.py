@@ -222,6 +222,131 @@ def test_series_diagnostic_detects_plate_conflict_in_stable_series():
     assert diagnostic["PH_1"]["plate_series_conflict"] is False
 
 
+def test_series_diagnostic_plate_series_final_majority():
+    """Мажоритарный финал кадров номера серии — fallback для кадров без номера."""
+
+    items = [
+        _series_item("PH_1", 0, plate_number="7925", plate_addresses=(196, 197)),
+        _series_item("PH_2", 1, plate_number="7925", plate_addresses=(196, 197)),
+        _series_item("PH_3", 2, plate_number="7925", plate_addresses=(196, 197)),
+        _series_item("PH_4", 3, plate_number="7925", plate_addresses=(196, 197)),
+    ]
+    finals = {
+        "PH_1": "23_v3",
+        "PH_2": "23_v3",
+        "PH_3": "23_v3",
+        "PH_4": "08_v33",
+    }
+
+    diagnostic = series_diagnostic(items, finals)
+
+    assert diagnostic["PH_1"]["plate_series_checked"] is True
+    assert diagnostic["PH_1"]["plate_series_number"] == "7925"
+    assert diagnostic["PH_1"]["plate_series_final"] == "23_v3"
+
+
+def test_series_plate_decision_uses_series_final_without_owner_candidates():
+    """DINO не показал слепков владельцев: решает финал серии кадров номера.
+
+    Кадр 008 серии «нагибина_19_Б»: среди 15 кандидатов нет ни 08_v33, ни
+    23_v3, но серия кадров №7925 дала финал 23_v3 → адрес серии.
+    """
+
+    from app.hybrid.arbitration import _series_plate_decision
+
+    item = _item(
+        plate_number=None,
+        candidates=[_candidate("89_v33", 0.85), _candidate("35_v34", 0.89)],
+    )
+    verdict = {"source": "hybrid", "final_fingerprint_id": "35_v34"}
+    diag = {
+        "plate_series_checked": True,
+        "plate_series_number": "7925",
+        "plate_series_final": "23_v3",
+    }
+    owners = {"7925": ["08_v33", "23_v3"]}
+
+    decision = _series_plate_decision(item, verdict, diag, owners)
+
+    assert decision is not None
+    assert decision["final_fingerprint_id"] == "23_v3"
+    assert decision["source"] == "series_plate"
+    assert decision["changed"] is True
+
+
+def test_series_plate_decision_ignores_series_final_outside_owners():
+    from app.hybrid.arbitration import _series_plate_decision
+
+    item = _item(plate_number=None, candidates=[_candidate("89_v33", 0.85)])
+    verdict = {"source": "hybrid", "final_fingerprint_id": "89_v33"}
+    diag = {
+        "plate_series_checked": True,
+        "plate_series_number": "7925",
+        "plate_series_final": "35_v34",  # не владелец номера — не берём
+    }
+    owners = {"7925": ["08_v33", "23_v3"]}
+
+    assert _series_plate_decision(item, verdict, diag, owners) is None
+
+
+def test_series_plate_decision_fixes_plate_frame_without_owner_scores():
+    """Кадр с номером, финал которого DINO не оценил (кадр 004 серии
+    «нагибина_19_Б»): общий номер两侧, среди кандидатов нет слепков
+    владельцев — серия кадров номера решает за 23_v3 (Нагибина 19 Б)."""
+
+    from app.hybrid.arbitration import _series_plate_decision
+
+    item = _item(
+        plate_number="7925",
+        plate_addresses=(196, 197),
+        plate_fingerprints=("08_v33", "23_v3"),
+        candidates=[_candidate("35_v34", 0.90), _candidate("06_v34", 0.89)],
+    )
+    verdict = {
+        "source": "plate",
+        "final_fingerprint_id": "08_v33",  # не среди кандидатов DINO
+    }
+    diag = {
+        "plate_series_checked": True,
+        "plate_series_number": "7925",
+        "plate_series_final": "23_v3",
+    }
+    owners = {"7925": ["08_v33", "23_v3"]}
+
+    decision = _series_plate_decision(item, verdict, diag, owners)
+
+    assert decision is not None
+    assert decision["final_fingerprint_id"] == "23_v3"
+    assert decision["source"] == "series_plate"
+    assert decision["changed"] is True
+
+
+def test_series_plate_decision_keeps_plate_frame_scored_by_dino():
+    """Если DINO оценил слепок владельцев и выбрал его — серия не вмешивается."""
+
+    from app.hybrid.arbitration import _series_plate_decision
+
+    item = _item(
+        plate_number="7925",
+        plate_addresses=(196, 197),
+        plate_fingerprints=("08_v33", "23_v3"),
+        candidates=[
+            _candidate("08_v33", 0.90),
+            _candidate("23_v3", 0.80),
+            _candidate("35_v34", 0.79),
+        ],
+    )
+    verdict = {"source": "plate", "final_fingerprint_id": "08_v33"}
+    diag = {
+        "plate_series_checked": True,
+        "plate_series_number": "7925",
+        "plate_series_final": "23_v3",
+    }
+    owners = {"7925": ["08_v33", "23_v3"]}
+
+    assert _series_plate_decision(item, verdict, diag, owners) is None
+
+
 def test_run_arbitration_without_id_finds_latest_done_run(monkeypatch):
     """Кнопка с пустым `hybrid_run_id` не падает на запросе последнего run."""
 

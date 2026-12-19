@@ -18,9 +18,11 @@ class HybridWorkItem:
     dino_confidence: str | None
     dino_status: str | None
     candidates: list[dict[str, Any]]
-    # Series consensus (capture time + source folder), computed once per run.
+    # Series consensus (filename family + capture date, fallback folder +
+    # capture time), computed once per run.
     taken_at: datetime | None = None
     source_dir: str | None = None
+    filename: str | None = None
     previous_final_id: str | None = None
     series_fp: str | None = None
     # Номер таблички «Разр. № …» (stage OCR_NUMBER). Не обязателен: без него
@@ -368,6 +370,7 @@ def get_run_items(
                     r.dino_status,
                     p.taken_at,
                     p.source_path,
+                    p.filename,
                     previous.hybrid_final_id,
                     plate.plate_number,
                     COALESCE(plates.all_numbers, ARRAY[]::text[]) AS plate_numbers
@@ -485,17 +488,20 @@ def get_run_items(
                             if run[9]
                             else None
                         ),
-                        previous_final_id=(
-                            str(run[10])
-                            if run[10] is not None
-                            else None
+                        filename=(
+                            str(run[10]) if run[10] is not None else None
                         ),
-                        plate_number=(
+                        previous_final_id=(
                             str(run[11])
                             if run[11] is not None
                             else None
                         ),
-                        plate_numbers=tuple(str(value) for value in (run[12] or []) if value),
+                        plate_number=(
+                            str(run[12])
+                            if run[12] is not None
+                            else None
+                        ),
+                        plate_numbers=tuple(str(value) for value in (run[13] or []) if value),
                     )
                 )
 
