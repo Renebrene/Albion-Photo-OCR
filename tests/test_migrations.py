@@ -106,6 +106,19 @@ def test_video_identity_migration_preserves_legacy_hashes_and_adds_metadata_keys
     assert "video_derivatives_done_output_check" in sql
 
 
+def test_ai_report_job_type_migration_covers_every_enqueued_job_type():
+    from app.jobs.database import JOB_TYPES
+
+    sql = (REPO_ROOT / "schema/072_ai_report_job_type.sql").read_text(encoding="utf-8")
+
+    assert "job_queue_job_type_check" in sql
+    assert "'AI_REPORT'" in sql
+    assert "DROP CONSTRAINT IF EXISTS job_queue_job_type_check" in sql
+
+    for job_type in JOB_TYPES:
+        assert f"'{job_type}'" in sql, job_type
+
+
 def test_video_trim_migration_preserves_job_types_and_operation_uniqueness():
     sql = (REPO_ROOT / "schema/030_video_trim.sql").read_text(encoding="utf-8")
     assert "DROP CONSTRAINT IF EXISTS video_derivatives_video_id_profile_source_sha256_key" in sql

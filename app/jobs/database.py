@@ -21,6 +21,7 @@ JOB_TYPES = {
     "HYBRID_RUN",
     "QWEN_PHOTO",
     "NL_SEARCH",
+    "AI_REPORT",
     "INGEST_DIR",
     "MEDIA_SEARCH",
     "FINGERPRINT_BUILD",

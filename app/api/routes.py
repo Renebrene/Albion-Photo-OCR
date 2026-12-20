@@ -60,6 +60,7 @@ from app.api.schemas import (
     ArbitrationOverloadsRequest,
     ArbitrationRunRequest,
     ArchiveRequest,
+    AssistantReportRequest,
     AutomationTimerCreate,
     AutomationTimerUpdate,
     AutomationUpdate,
@@ -2529,6 +2530,93 @@ def get_nl_search(job_id: int):
     return job
 
 
+@jobs_router.post(
+    "/v1/jobs/assistant-report",
+    status_code=202,
+    dependencies=[Depends(require_scope("read"))],
+)
+def enqueue_assistant_report(request: AssistantReportRequest):
+    """
+    Enqueue the dry-run AI photo report («Собери фотоотчет …»).
+
+    The trigger phrase, the plan and the search run in the worker; poll
+    GET /v1/jobs/assistant-report/{job_id} for {plan, photo_ids, count}.
+    """
+
+    job_id = jobs_db.enqueue("AI_REPORT", {"query": request.query, "dry_run": True})
+    return {"job_id": job_id}
+
+
+@jobs_router.get(
+    "/v1/jobs/assistant-report/{job_id}",
+    response_model=None,
+    dependencies=[Depends(require_scope("read"))],
+)
+def get_assistant_report(job_id: int):
+    """Return the AI-report job (status, progress, plan and found photos)."""
+
+    job = jobs_db.get_job(job_id)
+
+    if job is None or job.get("job_type") != "AI_REPORT":
+        raise HTTPException(status_code=404, detail="assistant report not found")
+
+    return job
+
+
+@jobs_router.post(
+    "/v1/jobs/assistant-report/media",
+    status_code=202,
+    dependencies=[Depends(require_scope("searches:write"))],
+)
+def enqueue_assistant_report_media(
+    file: UploadFile = File(...),
+    date_from: str | None = Form(default=None),
+    date_to: str | None = Form(default=None),
+):
+    """
+    Enqueue the dry-run report for an attached photo/video.
+
+    The similar search runs first, then its matches are kept to the period
+    from the grid's date filter. Poll GET /v1/jobs/assistant-report/{job_id}.
+    """
+
+    kind = media_search.kind_for(file.filename or "")
+    limit = (
+        media_search.MAX_VIDEO_BYTES
+        if kind == "video"
+        else media_search.MAX_FILE_BYTES
+    )
+
+    try:
+        stored = media_search.store_query(
+            file.filename,
+            file.file,
+            max_bytes=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        media_search.verify_media(stored)
+    except ValueError as exc:
+        media_search.delete_query(stored)
+
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    job_id = jobs_db.enqueue(
+        "AI_REPORT",
+        {
+            "path": str(stored),
+            "filename": stored.name,
+            "kind": kind,
+            "date_from": date_from,
+            "date_to": date_to,
+        },
+    )
+
+    return {"job_id": job_id, "kind": kind, "filename": stored.name}
+
+
 @jobs_router.get(
     "/v1/jobs",
     response_model=None,
@@ -2671,9 +2759,10 @@ def cancel_job(job_id: int):
             detail="job is not pending, running, or paused",
         )
 
-    # A media search cancelled while it was still queued never reaches the
-    # worker, so the worker cannot delete the uploaded image: do it here.
-    if was_queued and job.get("job_type") == "MEDIA_SEARCH":
+    # A media search / AI report cancelled while it was still queued never
+    # reaches the worker, so the worker cannot delete the uploaded file: do it
+    # here.
+    if was_queued and job.get("job_type") in {"MEDIA_SEARCH", "AI_REPORT"}:
         media_search.discard_query_file((job.get("payload") or {}).get("path"))
 
     return {"job_id": job_id, "status": "CANCELLED"}

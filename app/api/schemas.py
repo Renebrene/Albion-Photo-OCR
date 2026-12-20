@@ -717,6 +717,12 @@ class NlSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
 
 
+class AssistantReportRequest(BaseModel):
+    """«Собери фотоотчет …»: dry-run отчёта (план + найденные фото)."""
+
+    query: str = Field(min_length=1, max_length=500)
+
+
 class AutomationTimerCreate(BaseModel):
     """Таймер запуска планировщика в определённое время суток (HH:MM)."""
 

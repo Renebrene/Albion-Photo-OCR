@@ -34,6 +34,9 @@ import {
   previewUrl,
   searchByMedia,
   searchByQuery,
+  enqueueAssistantReport,
+  enqueueAssistantReportMedia,
+  fetchAssistantReport,
 } from '../api/client'
 import AuthImage from '../components/AuthImage.vue'
 import PhotoFieldsForm from '../components/PhotoFieldsForm.vue'
@@ -267,6 +270,16 @@ const mediaBusy = ref(false)
 const qwenElapsedSeconds = ref(0)
 const manualQwenRunning = ref(false)
 let qwenTimer = null
+
+// ИИ-отчёт по фразе («Собери фотоотчет …»): dry-run, статус живёт в строке
+// поиска, стоп отменяет задачу воркера.
+const REPORT_MEDIA_PHRASE = 'собери фотоотчет за'
+const assistantActive = ref(false)
+const assistantStatus = ref('')
+const assistantCaption = ref('')
+let assistantJobId = null
+let assistantRun = 0
+let assistantSavedQuery = ''
 
 // Номера запусков ИИ-поиска. Закрытие/очистка/сброс увеличивают номер, и
 // поздний ответ старого запуска уже не трогает грид и состояние кнопок.
@@ -1655,6 +1668,27 @@ async function apply(overrideQuery = undefined) {
     : String(overrideQuery || '').trim()
 
   const [dateFrom, dateTo] = currentDates()
+
+  if (assistantActive.value) return
+
+  if (mediaFile.value) {
+    // С файлом строка принимает только фразу отчёта: период — из фильтра.
+    if (isReportPhrase(query)) {
+      await startAssistantReport({ media: true })
+    } else {
+      Notify.create({
+        type: 'info',
+        message: `С файлом доступна только фраза «${REPORT_MEDIA_PHRASE}»`,
+      })
+    }
+    return
+  }
+
+  if (isReportPhrase(query)) {
+    await startAssistantReport({ query })
+    return
+  }
+
   await store.applyFilters({
     q: query,
     addresses: [...store.selectedAddresses],
@@ -1747,7 +1781,27 @@ function isAddressMatched(item) {
 let hadSearchTerm = false
 
 function onSearchInput(value) {
+  if (assistantActive.value) return
+
+  if (mediaFile.value) {
+    // С приложенным файлом строка остаётся активной, но вводится только
+    // фраза отчёта: период выбирается в фильтре дат. Недописанная фраза
+    // остаётся префиксом, всё остальное заменяется полной фразой.
+    const text = String(value || '')
+    q.value = REPORT_MEDIA_PHRASE.startsWith(text.trim().toLowerCase())
+      ? text
+      : REPORT_MEDIA_PHRASE
+    suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
+    suggestLayout.value = null
+    suggestOpen.value = true
+    return
+  }
+
   const term = String(value || '').trim()
+
+  // v-model больше нет (строка может показывать статус отчёта), поэтому
+  // обычный ввод пишем в q сами.
+  q.value = value
 
   scheduleSuggestions(value)
 
@@ -1762,7 +1816,23 @@ function onSearchInput(value) {
   }
 }
 
+function onSearchFocus() {
+  if (assistantActive.value || !mediaFile.value) return
+
+  suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
+  suggestLayout.value = null
+  suggestOpen.value = true
+}
+
 function onSearchClear() {
+  if (mediaFile.value) {
+    q.value = ''
+    suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
+    suggestLayout.value = null
+    suggestOpen.value = true
+    return
+  }
+
   // Некоторые версии Quasar присылают @clear без @update:model-value —
   // на этот случай грид обновляется здесь. Флаг делает вызов идемпотентным.
   if (!hadSearchTerm) return
@@ -1785,6 +1855,7 @@ const SUGGESTION_KINDS = {
   brand: 'бренд',
   category: 'категория',
   address: 'адрес',
+  assistant: 'ИИ-отчёт',
 }
 
 const SUGGESTION_ICONS = {
@@ -1793,6 +1864,7 @@ const SUGGESTION_ICONS = {
   brand: 'storefront',
   category: 'category',
   address: 'place',
+  assistant: 'auto_awesome',
 }
 
 function suggestionKind(kind) {
@@ -1840,6 +1912,14 @@ function suggestionIcon(kind) {
 
 function scheduleSuggestions(value) {
   if (suggestTimer !== null) window.clearTimeout(suggestTimer)
+
+  if (mediaFile.value) {
+    // Единственная подсказка: фраза отчёта по похожим фото.
+    suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
+    suggestLayout.value = null
+    suggestOpen.value = true
+    return
+  }
 
   // Выбор подсказки программно меняет q. Флаг снимаем, но НЕ выходим:
   // иначе он «съедал» первый символ, набранный после выбора подсказки.
@@ -1902,10 +1982,14 @@ function suggestionAlreadySelected(item) {
 }
 
 async function loadSuggestions(term) {
+  if (mediaFile.value) return
+
   try {
     const data = await fetchSearchSuggestions(term)
 
-    // Пока шёл запрос, строку уже изменили — старые подсказки не показываем.
+    // Пока шёл запрос, строку уже изменили (или приложили файл) — старые
+    // подсказки не показываем.
+    if (mediaFile.value) return
     if (String(q.value || '').trim() !== term) return
 
     const direct = (data.items || []).filter(
@@ -1967,6 +2051,11 @@ async function pickSuggestion(item) {
   suggestItems.value = []
   suggestLayout.value = null
   suggestMuted = true
+
+  if (kind === 'assistant') {
+    q.value = value
+    return
+  }
 
   // Подсказка — структурный выбор: свободный текст убираем, иначе «СТС»
   // найдёт ещё и «Ростсельмаш» подстрокой. Прежние теги при этом сохраняются:
@@ -2237,6 +2326,8 @@ async function reset(periodValue = 'week') {
 }
 
 async function refreshGrid() {
+  if (assistantActive.value) return
+
   // Одна кнопка вместо прежних двух («Обновить» + «Сбросить фильтры»,
   // владелец, 16.12.2026): сброс фильтров/периода и поиска, снятие
   // выделения фото и обновление списка в одно нажатие.
@@ -2251,7 +2342,7 @@ async function refreshGrid() {
 
 function pickMedia() {
   // Гость не имеет searches:write — поиск по файлу ему недоступен.
-  if (!canSearchMedia.value) return
+  if (!canSearchMedia.value || mediaBusy.value || assistantActive.value) return
 
   mediaInput.value?.click()
 }
@@ -2277,6 +2368,13 @@ function onMediaChosen(event) {
   const [file] = Array.from(event.target.files || [])
   event.target.value = '' // allow re-picking the same file
 
+  if (assistantActive.value) return
+
+  if (suggestTimer !== null) {
+    window.clearTimeout(suggestTimer)
+    suggestTimer = null
+  }
+
   if (file) {
     // A media query and a text query are mutually exclusive: убираем и уже
     // применённый текстовый фильтр, иначе поиск по файлу молча сузится им.
@@ -2286,6 +2384,13 @@ function onMediaChosen(event) {
 
   if (autoMode.value) {
     mediaFile.value = file || null
+
+    if (mediaFile.value) {
+      // Единственная допустимая фраза при приложенном файле.
+      suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
+      suggestLayout.value = null
+      suggestOpen.value = true
+    }
   } else if (file) {
     openManual(file)
   }
@@ -2491,6 +2596,8 @@ async function runManualSearch() {
 
 
 async function clearMedia() {
+  if (assistantActive.value) return
+
   const jobId = mediaJobId.value
 
   // Убираем файл вместе с его поиском: поздний ответ не должен вернуть ids.
@@ -2501,6 +2608,9 @@ async function clearMedia() {
   mediaFile.value = null
   mediaHashMatches.value = []
   mediaVisualMatches.value = []
+  suggestOpen.value = false
+  suggestItems.value = []
+  suggestLayout.value = null
   stopQwenElapsed()
 
   if (jobId) {
@@ -2512,6 +2622,14 @@ async function clearMedia() {
 
 async function runMediaSearch() {
   if (!mediaFile.value || mediaBusy.value) return
+
+  // С фразой отчёта кнопка запускает отчёт (похожие + период из фильтра),
+  // без неё — обычный ИИ-поиск по файлу.
+  if (isReportPhrase(q.value)) {
+    await startAssistantReport({ media: true })
+    return
+  }
+
   const run = ++mediaRun
 
   stopQwenElapsed()
@@ -2615,6 +2733,131 @@ async function stopMediaSearch() {
     Notify.create({ type: 'info', message: 'Поиск остановлен' })
   } catch (err) {
     Notify.create({ type: 'negative', message: err.message })
+  }
+}
+
+// ---- ИИ-отчёт по фразе (dry-run) -------------------------------------
+
+const REPORT_PHRASE_RE = /собери[\s\S]*фотоотч[её]т/i
+
+function isReportPhrase(text) {
+  return REPORT_PHRASE_RE.test(String(text || ''))
+}
+
+function assistantStageText(job) {
+  const stage = job && job.progress ? job.progress.stage : ''
+
+  if (!job) return 'Собираю отчёт…'
+  if (job.status === 'PENDING') return 'Собираю отчёт: в очереди…'
+  if (job.status === 'RUNNING') {
+    return stage ? `Собираю отчёт: ${stage}…` : 'Собираю отчёт…'
+  }
+  return ''
+}
+
+function onAssistantCopy(event) {
+  if (assistantActive.value) event.preventDefault()
+}
+
+function finishAssistant() {
+  assistantActive.value = false
+  assistantJobId = null
+  assistantStatus.value = ''
+  q.value = assistantSavedQuery
+}
+
+async function startAssistantReport({ query = '', media = false } = {}) {
+  if (assistantActive.value) return
+
+  const run = ++assistantRun
+  assistantSavedQuery = q.value
+  assistantCaption.value = ''
+  assistantActive.value = true
+  assistantStatus.value = media
+    ? 'Собираю отчёт по этому файлу…'
+    : 'Собираю отчёт: разбираю запрос…'
+
+  try {
+    let jobId
+
+    if (media) {
+      const [dateFrom, dateTo] = currentDates()
+      const data = await enqueueAssistantReportMedia(mediaFile.value, {
+        dateFrom,
+        dateTo,
+      })
+      jobId = data.job_id
+    } else {
+      const data = await enqueueAssistantReport(query)
+      jobId = data.job_id
+    }
+
+    if (run !== assistantRun) {
+      cancelJob(jobId).catch(() => {})
+      return
+    }
+
+    assistantJobId = jobId
+
+    let job = null
+
+    for (let i = 0; i < 600; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      if (run !== assistantRun) return
+      job = await fetchAssistantReport(jobId)
+      if (run !== assistantRun) return
+
+      const text = assistantStageText(job)
+      if (text) assistantStatus.value = text
+      if (['DONE', 'FAILED', 'CANCELLED'].includes(job.status)) break
+    }
+
+    if (run !== assistantRun) return
+
+    if (!job || ['PENDING', 'RUNNING'].includes(job.status)) {
+      cancelJob(jobId).catch(() => {})
+      assistantCaption.value = 'Ошибка: превышено время ожидания'
+      return
+    }
+
+    if (job.status === 'CANCELLED') {
+      assistantCaption.value = 'Остановлено'
+      return
+    }
+
+    if (job.status !== 'DONE') {
+      assistantCaption.value = `Ошибка: ${
+        (job && job.error_message) || (job && job.status) || 'таймаут'
+      }`
+      return
+    }
+
+    const result = job.result || {}
+    assistantCaption.value = `Найдено ${result.count || 0} фото (dry-run)`
+    await store.applyNlResults(result.photo_ids || [], jobId)
+  } catch (err) {
+    if (run === assistantRun) {
+      assistantCaption.value = `Ошибка: ${err.message}`
+      Notify.create({ type: 'negative', message: err.message })
+    }
+  } finally {
+    if (run === assistantRun) finishAssistant()
+  }
+}
+
+async function stopAssistantReport() {
+  const jobId = assistantJobId
+
+  assistantRun += 1
+  assistantCaption.value = 'Остановлено'
+  finishAssistant()
+
+  if (!jobId) return
+
+  try {
+    await cancelJob(jobId)
+  } catch {
+    // Задача уже завершилась сама.
   }
 }
 
@@ -4016,19 +4259,22 @@ function tagList(meta) {
         <div class="row items-center q-gutter-sm q-mb-sm">
           <div class="col relative-position">
             <q-input
-              v-model="q"
+              :model-value="assistantActive ? assistantStatus : q"
               dense
               outlined
-              clearable
-              :disable="!!mediaFile"
+              :clearable="!assistantActive"
+              :readonly="assistantActive"
+              :class="{ 'assistant-status': assistantActive }"
               :placeholder="
                 mediaFile
-                  ? 'Идёт поиск по этому фото — уберите файл, чтобы искать текстом'
+                  ? 'Собери фотоотчет за период из фильтра'
                   : 'Название файла, клиент, бренд, адрес'
               "
               @keyup.enter="apply()"
               @update:model-value="onSearchInput"
+              @focus="onSearchFocus"
               @clear="onSearchClear"
+              @copy="onAssistantCopy"
             >
               <template #prepend>
                 <q-icon :name="mediaFile ? 'image' : 'search'" />
@@ -4092,7 +4338,7 @@ function tagList(meta) {
           <q-chip
             v-if="canSearchMedia && mediaFile"
             dense
-            removable
+            :removable="!assistantActive"
             color="teal"
             text-color="white"
             icon="photo_camera"
@@ -4107,7 +4353,7 @@ function tagList(meta) {
             dense
             size="sm"
             label="Авто"
-            :disable="mediaBusy"
+            :disable="mediaBusy || assistantActive"
           >
             <q-tooltip>
               Авто: выбранный файл сразу распознаётся и ищется. Выкл.: откроется
@@ -4120,7 +4366,7 @@ function tagList(meta) {
             dense
             flat
             icon="photo_camera"
-            :disable="mediaBusy"
+            :disable="mediaBusy || assistantActive"
             @click="pickMedia"
           >
             <q-tooltip>Умный поиск по фото или видео</q-tooltip>
@@ -4162,7 +4408,15 @@ function tagList(meta) {
             </q-tooltip>
           </q-btn>
           <q-btn
-            v-if="mediaBusy"
+            v-if="assistantActive"
+            dense
+            color="negative"
+            icon="stop"
+            label="Стоп"
+            @click="stopAssistantReport"
+          />
+          <q-btn
+            v-else-if="mediaBusy"
             dense
             color="negative"
             icon="stop"
@@ -4191,8 +4445,12 @@ function tagList(meta) {
           <span v-if="mediaBusy" class="text-caption text-grey">
             {{ mediaStageText }}
           </span>
+          <q-spinner-dots v-if="assistantActive" color="primary" size="24px" />
+          <span v-if="assistantCaption" class="text-caption text-grey">
+            {{ assistantCaption }}
+          </span>
 
-          <q-btn class="grid-refresh" dense flat icon="refresh" :disable="mediaBusy" @click="refreshGrid()">
+          <q-btn class="grid-refresh" dense flat icon="refresh" :disable="mediaBusy || assistantActive" @click="refreshGrid()">
             <q-tooltip>Обновить: сбросить фильтры и снять выделение фото</q-tooltip>
           </q-btn>
         </div>
@@ -6051,6 +6309,12 @@ function tagList(meta) {
 </template>
 
 <style scoped>
+/* Статус ИИ-отчёта в строке поиска: только информация, не текст для правки. */
+.assistant-status :deep(.q-field__native),
+.assistant-status :deep(input) {
+  user-select: none;
+  caret-color: transparent;
+}
 /* The page itself does not scroll: the filter column is sticky and the grid
    scrolls inside its own container, so the toolbars stay in place.
    --app-chrome — суммарная высота шапки и подвала, её измеряет App.vue: низ

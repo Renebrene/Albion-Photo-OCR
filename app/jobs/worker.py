@@ -238,6 +238,33 @@ def _execute(job: dict) -> dict:
 
         return nl_run(str(payload["query"]))
 
+    if job_type == "AI_REPORT":
+        from app.api.assistant import run as assistant_run
+
+        control = job_control(int(job["id"]))
+        path = payload.get("path")
+
+        if path:
+            from app.api.media_search import delete_query
+
+            try:
+                return assistant_run(
+                    None,
+                    media_path=str(path),
+                    date_from=payload.get("date_from"),
+                    date_to=payload.get("date_to"),
+                    progress=control,
+                )
+            finally:
+                # The uploaded query file is transient by design.
+                delete_query(str(path))
+
+        return assistant_run(
+            str(payload["query"]),
+            dry_run=bool(payload.get("dry_run", True)),
+            progress=control,
+        )
+
     if job_type == "INGEST_DIR":
         from app.ingest.runner import ingest_directory
 
@@ -468,7 +495,7 @@ def _execute(job: dict) -> dict:
 
 
 # Jobs that may load the local QWEN model; used to decide idle unload.
-_MODEL_JOB_TYPES = {"QWEN_PHOTO", "NL_SEARCH", "MEDIA_SEARCH"}
+_MODEL_JOB_TYPES = {"QWEN_PHOTO", "NL_SEARCH", "AI_REPORT", "MEDIA_SEARCH"}
 
 
 def _unload_on_idle() -> bool:

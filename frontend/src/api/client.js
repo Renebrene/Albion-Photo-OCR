@@ -825,6 +825,24 @@ export function searchByQuery(filters) {
   return postJson(`${BASE}/v1/search/query`, filters)
 }
 
+// ИИ-отчёт в dry-run: фраза «Собери фотоотчет …» разбирается воркером
+// (план + найденные фото, без архива).
+export function enqueueAssistantReport(query) {
+  return postJson(`${BASE}/v1/jobs/assistant-report`, { query })
+}
+
+// То же для приложенного фото/видео: период берётся из фильтра дат.
+export function enqueueAssistantReportMedia(file, { dateFrom = null, dateTo = null } = {}) {
+  return uploadMediaQuery(file, '/v1/jobs/assistant-report/media', {
+    date_from: dateFrom,
+    date_to: dateTo,
+  })
+}
+
+export function fetchAssistantReport(jobId) {
+  return getJson(`${BASE}/v1/jobs/assistant-report/${jobId}`)
+}
+
 export function fetchMediaSearchJob(jobId) {
   return getJson(`${BASE}/v1/jobs/media-search/${jobId}`)
 }

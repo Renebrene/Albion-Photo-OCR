@@ -116,16 +116,27 @@ afterEach(() => {
 })
 
 describe('отмена умного поиска', () => {
-  it('объясняет, почему текстовый поиск выключен при выбранном файле', async () => {
+  it('оставляет строку активной и разрешает только фразу фотоотчёта', async () => {
     const wrapper = await mountGrid()
 
     await chooseFile(wrapper)
 
-    // Поле заблокировано, пока выбран файл; раньше у него просто пропадал
-    // placeholder, и выглядело это как сломанный поиск (второй аудит, 2.1).
-    const search = wrapper.find('input[placeholder*="уберите файл"]')
+    // С файлом поле не блокируется: в него можно ввести только фразу отчёта,
+    // период берётся из фильтра дат.
+    const search = wrapper.find('input[placeholder*="фотоотчет"]')
     expect(search.exists()).toBe(true)
-    expect(search.attributes('disabled')).toBeDefined()
+    expect(search.attributes('disabled')).toBeUndefined()
+    expect(search.attributes('readonly')).toBeUndefined()
+
+    // Подсказка единственная — сама фраза отчёта.
+    const items = Array.from(document.body.querySelectorAll('.q-menu .q-item'))
+    expect(items).toHaveLength(1)
+    expect(items[0].textContent).toContain('собери фотоотчет за')
+
+    // Произвольный текст не принимается — заменяется фразой отчёта.
+    await search.setValue('произвольный запрос')
+    await nextTick()
+    expect(search.element.value).toBe('собери фотоотчет за')
 
     wrapper.unmount()
   })
