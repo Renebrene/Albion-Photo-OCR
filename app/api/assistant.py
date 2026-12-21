@@ -319,10 +319,16 @@ def run(
 
     terms = [plan[key] for key in _FILTER_KEYS if plan.get(key)]
 
+    # Отчёт «за декабрь» без клиента/бренда — это все распознанные фото
+    # периода, а не поиск служебной фразы «собери фотоотчет за декабрь»
+    # (такой запрос не совпадает ни с одним полем и давал 0 фото).
+    # Если фильтров нет вообще, отчёт тоже показывает всю базу.
+    search_terms: list[str | None] = terms if terms else [None]
+
     seen: dict[str, None] = {}
     truncated = False
 
-    for term in terms or [query]:
+    for term in search_terms:
         cursor = None
 
         while True:

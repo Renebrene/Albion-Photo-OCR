@@ -155,6 +155,54 @@ def test_run_dry_run_searches_with_the_planned_period(monkeypatch):
     }
 
 
+def test_run_without_filters_searches_the_whole_period(monkeypatch):
+    """«За декабрь» без клиента — все фото периода, а не поиск служебной фразы."""
+
+    monkeypatch.setattr(
+        assistant,
+        "build_plan",
+        lambda query: {
+            "action": "photo_report",
+            "q": None,
+            "client": None,
+            "brand": None,
+            "category": None,
+            "address": None,
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-31",
+        },
+    )
+
+    calls = []
+
+    def fake_list_photos(*, limit, cursor=None, query=None, date_from=None,
+                         date_to=None, date_mode="upload", **kwargs):
+        calls.append(
+            {
+                "query": query,
+                "date_from": date_from,
+                "date_to": date_to,
+            }
+        )
+        return [_Item("PH_dec_1"), _Item("PH_dec_2")], None
+
+    from app.api import repository
+
+    monkeypatch.setattr(repository, "list_photos", fake_list_photos)
+
+    result = assistant.run("Собери фотоотчет за декабрь")
+
+    assert calls == [
+        {
+            "query": None,
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-31",
+        }
+    ]
+    assert result["photo_ids"] == ["PH_dec_1", "PH_dec_2"]
+    assert result["count"] == 2
+
+
 def test_run_rejects_the_zip_mode_for_now():
     with pytest.raises(ValueError):
         assistant.run("Собери фотоотчет за декабрь", dry_run=False)

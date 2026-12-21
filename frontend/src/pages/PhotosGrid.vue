@@ -274,6 +274,7 @@ let qwenTimer = null
 // ИИ-отчёт по фразе («Собери фотоотчет …»): dry-run, статус живёт в строке
 // поиска, стоп отменяет задачу воркера.
 const REPORT_MEDIA_PHRASE = 'собери фотоотчет за'
+const REPORT_TRIGGER_PHRASE = 'Собери фотоотчет'
 const assistantActive = ref(false)
 const assistantStatus = ref('')
 const assistantCaption = ref('')
@@ -1817,11 +1818,22 @@ function onSearchInput(value) {
 }
 
 function onSearchFocus() {
-  if (assistantActive.value || !mediaFile.value) return
+  if (assistantActive.value) return
 
-  suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
-  suggestLayout.value = null
-  suggestOpen.value = true
+  if (mediaFile.value) {
+    suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
+    suggestLayout.value = null
+    suggestOpen.value = true
+    return
+  }
+
+  const hint = reportHintFor(q.value)
+
+  if (hint) {
+    suggestItems.value = [hint]
+    suggestLayout.value = null
+    suggestOpen.value = true
+  }
 }
 
 function onSearchClear() {
@@ -1855,7 +1867,7 @@ const SUGGESTION_KINDS = {
   brand: 'бренд',
   category: 'категория',
   address: 'адрес',
-  assistant: 'ИИ-отчёт',
+  assistant: 'ключевая фраза',
 }
 
 const SUGGESTION_ICONS = {
@@ -1910,6 +1922,18 @@ function suggestionIcon(kind) {
   return SUGGESTION_ICONS[kind] || 'search'
 }
 
+/** Пока набирают ключевую фразу отчёта, показываем одну подсказку. */
+function reportHintFor(value) {
+  const normalize = (text) =>
+    String(text || '').trim().toLowerCase().replace(/ё/g, 'е')
+  const text = normalize(value)
+  const trigger = normalize(REPORT_TRIGGER_PHRASE)
+
+  if (text.length < 2 || !trigger.startsWith(text)) return null
+
+  return { kind: 'assistant', value: `${REPORT_TRIGGER_PHRASE} за ` }
+}
+
 function scheduleSuggestions(value) {
   if (suggestTimer !== null) window.clearTimeout(suggestTimer)
 
@@ -1921,6 +1945,16 @@ function scheduleSuggestions(value) {
     return
   }
 
+  const hint = reportHintFor(value)
+
+  // Ключевая фраза — отдельная категория рядом с тегами, клиентами и
+  // брендами: она не должна прятать обычные подсказки («Со» → «Солнышко»).
+  if (hint) {
+    suggestItems.value = [hint]
+    suggestLayout.value = null
+    suggestOpen.value = true
+  }
+
   // Выбор подсказки программно меняет q. Флаг снимаем, но НЕ выходим:
   // иначе он «съедал» первый символ, набранный после выбора подсказки.
   if (suggestMuted) suggestMuted = false
@@ -1928,9 +1962,9 @@ function scheduleSuggestions(value) {
   const term = String(value || '').trim()
 
   if (term.length < 2) {
-    suggestItems.value = []
+    suggestItems.value = hint ? [hint] : []
     suggestLayout.value = null
-    suggestOpen.value = false
+    suggestOpen.value = Boolean(hint)
     return
   }
 
@@ -2014,12 +2048,18 @@ async function loadSuggestions(term) {
       )
       .map((item) => ({ ...item, viaLayout: true }))
 
-    suggestItems.value = mergeSuggestions([...direct, ...layoutItems])
+    const hint = reportHintFor(q.value)
+    const merged = mergeSuggestions([...direct, ...layoutItems])
+
+    suggestItems.value = hint ? [hint, ...merged] : merged
     suggestLayout.value = layout
     suggestOpen.value = Boolean(suggestItems.value.length || suggestLayout.value)
   } catch {
-    suggestItems.value = []
+    const hint = reportHintFor(q.value)
+
+    suggestItems.value = hint ? [hint] : []
     suggestLayout.value = null
+    suggestOpen.value = Boolean(hint)
   }
 }
 
