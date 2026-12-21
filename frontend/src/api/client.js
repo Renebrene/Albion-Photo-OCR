@@ -1261,6 +1261,13 @@ export function saveRefineRules(rules) {
   return putJson(`${BASE}/v1/refine/rules`, { rules })
 }
 
+// Поиск названия клиента/бренда в интернете (DuckDuckGo + Wikidata);
+// провайдеры и лимит берутся из правил «Уточнения».
+export function fetchWebLookup(term) {
+  const params = new URLSearchParams({ q: term })
+  return getJson(`${BASE}/v1/web-lookup?${params.toString()}`)
+}
+
 export function previewRefine(payload) {
   return postJson(`${BASE}/v1/refine/preview`, payload)
 }

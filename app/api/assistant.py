@@ -58,6 +58,66 @@ _MONTH_STEMS: tuple[tuple[str, int], ...] = (
 _FILTER_KEYS = ("q", "client", "brand", "tag", "category", "address")
 _ACTIONS = ("photo_report", "similar_report", "plain_search")
 
+# Слова, не различающие название при сравнении (как в подсказках фронтенда).
+_STOP_TOKENS = frozenset(
+    {"и", "а", "но", "или", "and", "or", "the", "a", "an", "of"}
+)
+
+
+def _term_key(value: str) -> str:
+    """Нормализованный ключ названия: регистр, ё, пунктуация, союзы, буквы."""
+
+    text = str(value or "").lower().replace("ё", "е")
+    tokens = re.findall(r"[a-zа-я0-9]+", text)
+    meaningful = [
+        token
+        for token in tokens
+        if token not in _STOP_TOKENS and (len(token) > 1 or token.isdigit())
+    ]
+
+    return " ".join(meaningful) or " ".join(tokens)
+
+
+def _resolve_term(term: str) -> str:
+    """
+    Поднять опечатку к частому написанию: «вкусно и точно» → «Вкусно – и точка».
+
+    Похожесть даёт список кандидатов (`repository.suggest_terms`), но
+    решает частота: среди достаточно похожих вариантов побеждает самый
+    частый. Единичная опечатка «Вкусно и Точно» не должна перекрыть бренд
+    «Вкусно – и точка» со 114 фото.
+    """
+
+    from difflib import SequenceMatcher
+
+    from app.api import repository
+
+    try:
+        items = repository.suggest_terms(str(term), limit=10)
+    except Exception:  # noqa: BLE001 - уточнение не должно ломать отчёт
+        return term
+
+    if not items:
+        return term
+
+    target = _term_key(term)
+    scored = []
+
+    for item in items:
+        candidate = str(item.get("value") or "")
+        if not candidate:
+            continue
+        ratio = SequenceMatcher(None, target, _term_key(candidate)).ratio()
+        scored.append((ratio, int(item.get("uses") or 0), candidate))
+
+    if not scored or max(entry[0] for entry in scored) < 0.85:
+        return term
+
+    # Достаточно похожие: дальше решает частота, похожесть — тай-брейк.
+    eligible = [entry for entry in scored if entry[0] >= 0.8]
+
+    return max(eligible, key=lambda entry: (entry[1], entry[0]))[2]
+
 PROMPT = (
     "Ты планировщик фотоотчёта по базе фотографий вывесок. Сегодня {today}. "
     "Преобразуй запрос в СТРОГИЙ JSON без пояснений: "
@@ -335,7 +395,11 @@ def run(
     if progress:
         progress(1, 2, "поиск")
 
-    terms = [plan[key] for key in _FILTER_KEYS if plan.get(key)]
+    terms = [
+        _resolve_term(str(plan[key]))
+        for key in _FILTER_KEYS
+        if plan.get(key)
+    ]
 
     # Отчёт «за декабрь» без клиента/бренда — это все распознанные фото
     # периода, а не поиск служебной фразы «собери фотоотчет за декабрь»

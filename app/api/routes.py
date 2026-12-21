@@ -4036,6 +4036,20 @@ def update_refine_rules(request: RefineRulesUpdate):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@read_router.get("/v1/web-lookup", response_model=None)
+def web_lookup_search(q: str = Query(..., min_length=2, max_length=200)):
+    """
+    Проверить название клиента/бренда в интернете (DuckDuckGo + Wikidata).
+
+    Провайдеры, включение и лимит результатов берутся из правил
+    «Уточнения». Ошибки сети не ломают ответ: отдаётся то, что нашлось.
+    """
+
+    from app.web_lookup import search
+
+    return {"items": search(q)}
+
+
 @read_router.post("/v1/refine/preview", response_model=None)
 def preview_refine(request: RefinePreviewRequest):
     """Read-only preview of date-scoped description/tag proposals."""

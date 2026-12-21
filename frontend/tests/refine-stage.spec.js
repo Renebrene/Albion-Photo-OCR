@@ -37,6 +37,8 @@ async function mountStage(payload, rules = {
         ? rules
         : String(_url).endsWith('/refine/rules')
           ? { version: rules.version + 1, rules: body.rules }
+          : String(_url).includes('/web-lookup')
+            ? { items: [{ source: 'wikidata', title: 'Вкусно и точка', description: 'сеть ресторанов', url: 'https://www.wikidata.org/wiki/Q1' }] }
           : String(_url).endsWith('/refine/preview')
             ? { ...body, rules_version: rules.version + 1, rows_scanned: 10, proposal_photos: 2, description_fills: 1, tag_updates: 1, conflict_groups: 0, samples: [{ photo_id: 'PH_a', changes: { tags: ['x'] } }], preview_token: 'preview-token-1234567890', writes_performed: false }
             : { applied_photos: 2, stale_skipped: 0, writes_performed: true }
@@ -87,6 +89,44 @@ describe('этап «Уточнение»', () => {
     await applyButton.trigger('click')
     await flushPromises()
     expect(global.fetch.mock.calls.some(([url]) => String(url).includes('/refine/apply'))).toBe(true)
+  })
+
+  it('настройки интернет-поиска пишутся в правила, проверка зовёт провайдеров', async () => {
+    const wrapper = await mountStage({
+      enabled: false,
+      available: true,
+      gap_seconds: 30,
+      crop_retention_days: 7,
+      photos_ready: 12,
+    })
+
+    const duckduckgo = wrapper
+      .findAllComponents(QToggle)
+      .find((toggle) => toggle.props('label') === 'DuckDuckGo')
+    expect(duckduckgo).toBeTruthy()
+    duckduckgo.vm.$emit('update:modelValue', false)
+    await flushPromises()
+
+    const saved = global.fetch.mock.calls.find(
+      ([url, options]) =>
+        String(url).endsWith('/refine/rules') && options?.method === 'PUT',
+    )
+    expect(JSON.parse(saved[1].body).rules.web_lookup_duckduckgo).toBe(false)
+
+    const input = wrapper.find('input[placeholder="Название клиента или бренда"]')
+    expect(input.exists()).toBe(true)
+    await input.setValue('вкусно и точно')
+
+    const check = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('Проверить'))
+    await check.trigger('click')
+    await flushPromises()
+
+    expect(
+      global.fetch.mock.calls.some(([url]) => String(url).includes('/web-lookup')),
+    ).toBe(true)
+    expect(wrapper.text()).toContain('Вкусно и точка')
   })
 
   it('без QWEN выключатель заблокирован и объяснён', async () => {

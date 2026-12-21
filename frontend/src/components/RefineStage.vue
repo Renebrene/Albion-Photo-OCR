@@ -12,6 +12,7 @@ import {
   previewRefine,
   previewQwenRescan,
   fetchClientAliases,
+  fetchWebLookup,
   saveRefineRules,
   saveRefineSettings,
 } from '../api/client'
@@ -38,6 +39,26 @@ const qwenPreview = ref(null)
 const aliasSummary = ref({ clients: 0, brands: 0 })
 const cropFrequencyEnabled = ref(false)
 
+// Интернет-поиск при уточнении клиента/бренда (DuckDuckGo + Wikidata).
+// Опции хранятся в тех же JSON-правилах, что и остальные настройки этапа.
+const webLookup = ref({
+  enabled: true,
+  duckduckgo: true,
+  wikidata: true,
+  maxResults: 5,
+})
+const webLookupTerm = ref('')
+const webLookupBusy = ref(false)
+const webLookupItems = ref([])
+const webLookupError = ref('')
+
+const WEB_LOOKUP_FIELDS = {
+  enabled: 'web_lookup_enabled',
+  duckduckgo: 'web_lookup_duckduckgo',
+  wikidata: 'web_lookup_wikidata',
+  maxResults: 'web_lookup_max_results',
+}
+
 async function load() {
   loading.value = true
   try {
@@ -46,6 +67,12 @@ async function load() {
     rulesVersion.value = storedRules.version
     rulesText.value = JSON.stringify(storedRules.rules, null, 2)
     cropFrequencyEnabled.value = Boolean(storedRules.rules?.crop_frequency_enabled)
+    webLookup.value = {
+      enabled: storedRules.rules?.web_lookup_enabled ?? true,
+      duckduckgo: storedRules.rules?.web_lookup_duckduckgo ?? true,
+      wikidata: storedRules.rules?.web_lookup_wikidata ?? true,
+      maxResults: Number(storedRules.rules?.web_lookup_max_results ?? 5),
+    }
     const [clientAliases, brandAliases] = await Promise.all([
       fetchClientAliases('client'),
       fetchClientAliases('brand'),
@@ -122,6 +149,53 @@ async function setCropFrequency(value) {
     Notify.create({ type: 'negative', message: err.message || 'Не удалось сохранить правило' })
   } finally {
     rulesSaving.value = false
+  }
+}
+
+// Опция интернет-поиска: пишется новой версией правил сразу, как тумблер
+// частотного предпочтения (панель размонтируется при переключении вкладки).
+async function setWebLookup(key, value) {
+  const field = WEB_LOOKUP_FIELDS[key]
+
+  if (!field) return
+
+  const previous = webLookup.value[key]
+  webLookup.value[key] = value
+  rulesSaving.value = true
+
+  try {
+    const rules = JSON.parse(rulesText.value)
+    rules[field] = value
+    const saved = await saveRefineRules(rules)
+    rulesVersion.value = saved.version
+    rulesText.value = JSON.stringify(saved.rules, null, 2)
+    preview.value = null
+  } catch (err) {
+    webLookup.value[key] = previous
+    Notify.create({ type: 'negative', message: err.message || 'Не удалось сохранить правило' })
+  } finally {
+    rulesSaving.value = false
+  }
+}
+
+async function runWebLookup() {
+  const term = webLookupTerm.value.trim()
+
+  if (term.length < 2 || webLookupBusy.value) return
+
+  webLookupBusy.value = true
+  webLookupError.value = ''
+
+  try {
+    const data = await fetchWebLookup(term)
+    webLookupItems.value = data.items || []
+
+    if (!webLookupItems.value.length) webLookupError.value = 'Ничего не найдено'
+  } catch (err) {
+    webLookupItems.value = []
+    webLookupError.value = err.message
+  } finally {
+    webLookupBusy.value = false
   }
 }
 
@@ -299,6 +373,89 @@ onMounted(load)
         label="Справочник клиентов и брендов управляется в нормализации алиасов"
         disable
       />
+      <q-separator class="q-my-md" />
+      <div class="text-subtitle2 q-mb-sm">Поиск в интернете при уточнении</div>
+      <div class="text-caption q-mb-sm">
+        Проверяет название клиента или бренда в открытых источниках.
+        Провайдеры бесплатные, без ключей; недоступная сеть просто не даёт
+        результатов и не мешает уточнению.
+      </div>
+      <div class="row items-center q-gutter-md q-mb-sm">
+        <q-toggle
+          :model-value="webLookup.enabled"
+          label="Включить"
+          :disable="rulesSaving"
+          @update:model-value="(value) => setWebLookup('enabled', value)"
+        />
+        <q-toggle
+          :model-value="webLookup.duckduckgo"
+          label="DuckDuckGo"
+          :disable="!webLookup.enabled || rulesSaving"
+          @update:model-value="(value) => setWebLookup('duckduckgo', value)"
+        />
+        <q-toggle
+          :model-value="webLookup.wikidata"
+          label="Wikidata"
+          :disable="!webLookup.enabled || rulesSaving"
+          @update:model-value="(value) => setWebLookup('wikidata', value)"
+        />
+        <q-input
+          :model-value="webLookup.maxResults"
+          type="number"
+          dense
+          outlined
+          min="1"
+          max="20"
+          label="Результатов"
+          style="max-width: 140px"
+          :disable="!webLookup.enabled || rulesSaving"
+          @change="(value) => setWebLookup('maxResults', Number(value) || 1)"
+        />
+      </div>
+      <div class="row items-center q-gutter-sm">
+        <q-input
+          v-model="webLookupTerm"
+          dense
+          outlined
+          placeholder="Название клиента или бренда"
+          style="max-width: 320px"
+          @keyup.enter="runWebLookup"
+        />
+        <q-btn
+          color="primary"
+          no-caps
+          label="Проверить"
+          :loading="webLookupBusy"
+          @click="runWebLookup"
+        />
+      </div>
+      <div v-if="webLookupError" class="text-caption text-orange-9 q-mt-xs">
+        {{ webLookupError }}
+      </div>
+      <q-list
+        v-if="webLookupItems.length"
+        dense
+        bordered
+        separator
+        class="q-mt-sm rounded-borders"
+      >
+        <q-item
+          v-for="item in webLookupItems"
+          :key="`${item.source}:${item.url}:${item.title}`"
+        >
+          <q-item-section avatar>
+            <q-icon :name="item.source === 'wikidata' ? 'travel_explore' : 'public'" />
+          </q-item-section>
+          <q-item-section>
+            <q-item-label>
+              {{ item.title }}
+              <span class="text-caption text-grey-6">· {{ item.source }}</span>
+            </q-item-label>
+            <q-item-label caption>{{ item.description }}</q-item-label>
+          </q-item-section>
+        </q-item>
+      </q-list>
+
       <div class="text-subtitle2 q-mt-md q-mb-sm">Правила уточнения (JSON, версия {{ rulesVersion }})</div>
       <q-input
         v-model="rulesText"

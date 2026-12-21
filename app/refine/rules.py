@@ -27,6 +27,13 @@ DEFAULT_RULES: dict[str, Any] = {
     # При нескольких кропах дополнительно читать полный кадр: детектор может
     # пропустить щит (например, Бигфест рядом с Sunlight и автобусом).
     "multi_crop_full_frame_enabled": True,
+    # Поиск в интернете при уточнении клиента/бренда: бесплатные провайдеры
+    # без ключа (DuckDuckGo, Wikidata). Настройки живут здесь же, в
+    # «Уточнении» (app/web_lookup.py читает их).
+    "web_lookup_enabled": True,
+    "web_lookup_duckduckgo": True,
+    "web_lookup_wikidata": True,
+    "web_lookup_max_results": 5,
 }
 
 
@@ -69,6 +76,16 @@ def validate_rules(value: object) -> dict[str, Any]:
         raise ValueError("crop_frequency_enabled must be boolean")
     if type(value["multi_crop_full_frame_enabled"]) is not bool:
         raise ValueError("multi_crop_full_frame_enabled must be boolean")
+    for key in (
+        "web_lookup_enabled",
+        "web_lookup_duckduckgo",
+        "web_lookup_wikidata",
+    ):
+        if type(value[key]) is not bool:
+            raise ValueError(f"{key} must be boolean")
+    results = value["web_lookup_max_results"]
+    if type(results) is not int or not 1 <= results <= 20:
+        raise ValueError("web_lookup_max_results must be an integer between 1 and 20")
     for key in ("crop_frequency_date_from", "crop_frequency_date_to"):
         item = value[key]
         if not isinstance(item, str) or len(item) != 10:

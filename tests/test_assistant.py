@@ -274,6 +274,94 @@ def test_run_keeps_the_phrase_period_over_the_filter(monkeypatch):
     assert calls == [{"date_from": "2026-10-01", "date_to": "2026-10-31"}]
 
 
+def test_run_resolves_a_typo_to_the_frequent_spelling(monkeypatch):
+    """«вкусно и точно» → «Вкусно – и точка»: редкая опечатка не побеждает."""
+
+    monkeypatch.setattr(
+        assistant,
+        "build_plan",
+        lambda query: {**_plan_without_filters(), "client": "вкусно и точно"},
+    )
+
+    from app.api import repository
+
+    monkeypatch.setattr(
+        repository,
+        "suggest_terms",
+        lambda term, limit=10: [
+            {"value": "Вкусно и Точно", "kind": "brand", "uses": 1},
+            {"value": "Вкусно – и точка", "kind": "brand", "uses": 114},
+        ],
+    )
+
+    calls = []
+
+    def fake_list_photos(*, limit, cursor=None, query=None, **kwargs):
+        calls.append(query)
+        return [], None
+
+    monkeypatch.setattr(repository, "list_photos", fake_list_photos)
+
+    assistant.run("Собери фотоотчет по вкусно и точно")
+
+    assert calls == ["Вкусно – и точка"]
+
+
+def test_run_keeps_a_term_that_is_not_close_to_anything(monkeypatch):
+    monkeypatch.setattr(
+        assistant,
+        "build_plan",
+        lambda query: {**_plan_without_filters(), "client": "слоны"},
+    )
+
+    from app.api import repository
+
+    monkeypatch.setattr(
+        repository,
+        "suggest_terms",
+        lambda term, limit=10: [{"value": "Магнит", "kind": "brand", "uses": 500}],
+    )
+
+    calls = []
+
+    def fake_list_photos(*, limit, cursor=None, query=None, **kwargs):
+        calls.append(query)
+        return [], None
+
+    monkeypatch.setattr(repository, "list_photos", fake_list_photos)
+
+    assistant.run("Собери фотоотчет по слоны")
+
+    assert calls == ["слоны"]
+
+
+def test_run_keeps_the_term_when_the_suggestion_lookup_fails(monkeypatch):
+    monkeypatch.setattr(
+        assistant,
+        "build_plan",
+        lambda query: {**_plan_without_filters(), "client": "яндекс лавка"},
+    )
+
+    from app.api import repository
+
+    def broken(term, limit=10):
+        raise RuntimeError("db is down")
+
+    monkeypatch.setattr(repository, "suggest_terms", broken)
+
+    calls = []
+
+    def fake_list_photos(*, limit, cursor=None, query=None, **kwargs):
+        calls.append(query)
+        return [], None
+
+    monkeypatch.setattr(repository, "list_photos", fake_list_photos)
+
+    assistant.run("Собери фотоотчет по яндекс лавке")
+
+    assert calls == ["яндекс лавка"]
+
+
 def test_run_rejects_the_zip_mode_for_now():
     with pytest.raises(ValueError):
         assistant.run("Собери фотоотчет за декабрь", dry_run=False)
