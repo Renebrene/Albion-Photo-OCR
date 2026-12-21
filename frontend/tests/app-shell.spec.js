@@ -487,8 +487,12 @@ describe('оболочка приложения', () => {
 
       // No scroll event is sent: the first page underfills the viewport, so
       // auto-fill fetches one more page and stops once scrolling is possible.
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      await flushPromises()
+      // Autofill is a chain of async steps: wait for its result instead of a
+      // fixed pause (the pause made this test flaky under load).
+      await vi.waitFor(() => {
+        expect(calls.filter((path) => path.endsWith('/v1/photos'))).toHaveLength(2)
+        expect(grid.vm.items).toHaveLength(2)
+      })
 
       expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight)
       expect(calls.filter((path) => path.endsWith('/v1/photos'))).toHaveLength(2)

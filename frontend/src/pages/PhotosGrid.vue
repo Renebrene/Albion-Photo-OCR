@@ -275,13 +275,10 @@ let qwenTimer = null
 // поиска, стоп отменяет задачу воркера.
 const REPORT_MEDIA_PHRASE = 'собери фотоотчет за'
 const REPORT_TRIGGER_PHRASE = 'Собери фотоотчет'
-// Уточнение перед стартом: клиент / бренд / тег, пусто — все за период.
-const REPORT_FILTER_KINDS = ['client', 'brand', 'tag']
-const reportOpen = ref(false)
-const reportInput = ref('')
-const reportFilters = ref([])
-const reportItems = ref([])
-let reportTimer = null
+const REPORT_PREFIX = 'Собери фотоотчет по '
+// Фраза в строке поиска нередактируемая: поле принимает только уточнение
+// после неё (клиент/бренд/тег), сама фраза показана фиксированным префиксом.
+const reportLocked = ref(false)
 const assistantActive = ref(false)
 const assistantStatus = ref('')
 const assistantCaption = ref('')
@@ -295,6 +292,21 @@ let mediaRun = 0
 let manualRun = 0
 
 const mediaName = computed(() => (mediaFile.value ? mediaFile.value.name : ''))
+
+// Отчёт по фразе: поле показывает только хвост после фиксированного префикса.
+const reportMode = computed(() => reportLocked.value && !mediaFile.value)
+const reportSuffix = computed(() => {
+  const text = String(q.value || '')
+
+  return reportMode.value && text.startsWith(REPORT_PREFIX)
+    ? text.slice(REPORT_PREFIX.length)
+    : text
+})
+
+/** Текст, по которому строятся подсказки (без служебного префикса). */
+function suggestionTerm() {
+  return (reportMode.value ? reportSuffix.value : String(q.value || '')).trim()
+}
 
 function startQwenElapsed() {
   if (qwenTimer !== null) return
@@ -1693,9 +1705,9 @@ async function apply(overrideQuery = undefined) {
   }
 
   if (isReportPhrase(query)) {
-    // Сразу не ищем: сначала уточнение (клиент/бренд/тег), старт — кнопкой
-    // в окне отчёта.
-    openReportDialog()
+    // Уточнение (клиент/бренд/тег) набрано прямо в строке после фразы:
+    // план разбирает его из текста, пустое уточнение = все фото периода.
+    await startAssistantReport({ query, dateFrom, dateTo })
     return
   }
 
@@ -1807,6 +1819,14 @@ function onSearchInput(value) {
     return
   }
 
+  if (reportMode.value) {
+    // Фраза зафиксирована, меняется только хвост после неё.
+    const suffix = String(value || '')
+    q.value = REPORT_PREFIX + suffix
+    scheduleSuggestions(suffix)
+    return
+  }
+
   const term = String(value || '').trim()
 
   // v-model больше нет (строка может показывать статус отчёта), поэтому
@@ -1829,6 +1849,11 @@ function onSearchInput(value) {
 function onSearchFocus() {
   if (assistantActive.value) return
 
+  if (reportMode.value) {
+    scheduleSuggestions(reportSuffix.value)
+    return
+  }
+
   if (mediaFile.value) {
     suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
     suggestLayout.value = null
@@ -1846,6 +1871,15 @@ function onSearchFocus() {
 }
 
 function onSearchClear() {
+  if (reportMode.value) {
+    reportLocked.value = false
+    q.value = ''
+    suggestItems.value = []
+    suggestLayout.value = null
+    suggestOpen.value = false
+    return
+  }
+
   if (mediaFile.value) {
     q.value = ''
     suggestItems.value = [{ kind: 'assistant', value: REPORT_MEDIA_PHRASE }]
@@ -1892,15 +1926,80 @@ function suggestionKind(kind) {
   return SUGGESTION_KINDS[kind] || kind
 }
 
+/** Сколько фото у значения (сервер присылает uses; null — неизвестно). */
+function suggestionCount(item) {
+  if (!item) return null
+
+  const raw = item.uses !== undefined && item.uses !== null
+    ? item.uses
+    : item.count
+
+  if (raw === null || raw === undefined) return null
+
+  const value = Number(raw)
+
+  return Number.isFinite(value) ? value : null
+}
+
 /** Подпись подсказки: у склеенной строки — все типы («бренд · клиент · тег»). */
 function suggestionKinds(item) {
   return (item.kinds || [item.kind]).map(suggestionKind).join(' · ')
 }
 
+// Артикли и союзы в названиях не различают бренд: «Вкусно и точка» =
+// «Вкусно точка» = «The Vkusno point» для склейки подсказок.
+const SUGGESTION_STOP_TOKENS = new Set([
+  'и', 'а', 'но', 'или', 'and', 'or', 'the', 'a', 'an', 'of', '&',
+])
+
 /**
- * Одна подсказка на слово: значения, встречающиеся и у клиента, и у бренда, и
- * среди тегов, склеиваются в одну строку. Адрес — отдельная подсказка: у него
- * свой смысл и своё действие (владелец, 29.10.2026).
+ * Ключ склейки написаний: регистр, ё, пунктуация, артикли/союзы, одиночные
+ * буквы-слова и лишние пробелы не различаются
+ * («Вкусно-и Точка» = «Вкусно – и точка» = «Вкусно точка»).
+ *
+ * Одиночная буква отбрасывается только как отдельное слово: «Мегафон-М» и
+ * «Мегафон» остаются разными (буква в дефисном составе значима), а
+ * «Мегафон M» сливается с «Мегафон».
+ */
+function suggestionMergeKey(value) {
+  const text = String(value || '').toLowerCase().replace(/ё/g, 'е')
+  const kept = []
+
+  // Слова режем по пробелам ДО чистки пунктуации: дефис внутри слова
+  // («Мегафон-М») отличает его от одиночной буквы-слова («Мегафон М»).
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const tokens = word
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+
+    const hasInnerDash = /[-\u2013\u2014]/.test(word)
+    const loneLetter = tokens.length === 1 && /^\p{L}$/u.test(tokens[0])
+
+    // Одиночная буква-слово («и», «в», «м») — шум в названии.
+    if (loneLetter && !hasInnerDash) continue
+
+    for (const token of tokens) {
+      if (SUGGESTION_STOP_TOKENS.has(token)) continue
+      kept.push(token)
+    }
+  }
+
+  const normalized = text
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/\s+/g, ' ')
+
+  // Название из одних союзов/букв не должно склеиваться со всем подряд.
+  return kept.join(' ') || normalized
+}
+
+/**
+ * Одна подсказка на значение: разные написания одного названия склеиваются,
+ * как и разные категории (клиент/бренд/тег) одного значения. Показывается
+ * самое частое написание, счётчик фото суммируется. Адрес — отдельная
+ * подсказка: у него свой смысл и своё действие (владелец, 29.10.2026).
  */
 function mergeSuggestions(items) {
   const merged = new Map()
@@ -1912,15 +2011,32 @@ function mergeSuggestions(items) {
       continue
     }
 
-    const key = String(item.value || '').trim().toLowerCase()
+    const key = suggestionMergeKey(item.value)
+    const hasUses = item.uses !== undefined && item.uses !== null
+    const uses = hasUses ? Number(item.uses) || 0 : 0
     const existing = merged.get(key)
 
     if (existing) {
       if (!existing.kinds.includes(item.kind)) existing.kinds.push(item.kind)
+
+      if (hasUses) {
+        existing.uses = (existing.uses || 0) + uses
+
+        // В строке остаётся самое частое написание: по нему и ищем.
+        if (uses > existing.primaryUses) {
+          existing.primaryUses = uses
+          existing.value = item.value
+        }
+      }
       continue
     }
 
-    merged.set(key, { ...item, kinds: [item.kind] })
+    merged.set(key, {
+      ...item,
+      kinds: [item.kind],
+      uses: hasUses ? uses : null,
+      primaryUses: uses,
+    })
   }
 
   // Адреса — в конец: сначала то, что относится к текстовым полям.
@@ -1940,7 +2056,7 @@ function reportHintFor(value) {
 
   if (text.length < 2 || !trigger.startsWith(text)) return null
 
-  return { kind: 'assistant', value: `${REPORT_TRIGGER_PHRASE} по ` }
+  return { kind: 'assistant', value: REPORT_PREFIX }
 }
 
 function scheduleSuggestions(value) {
@@ -2033,7 +2149,7 @@ async function loadSuggestions(term) {
     // Пока шёл запрос, строку уже изменили (или приложили файл) — старые
     // подсказки не показываем.
     if (mediaFile.value) return
-    if (String(q.value || '').trim() !== term) return
+    if (suggestionTerm() !== term) return
 
     const direct = (data.items || []).filter(
       (item) => !suggestionAlreadySelected(item),
@@ -2103,6 +2219,14 @@ async function pickSuggestion(item) {
 
   if (kind === 'assistant') {
     q.value = value
+    reportLocked.value = !mediaFile.value && String(value).startsWith(REPORT_PREFIX)
+    return
+  }
+
+  if (reportMode.value) {
+    // В режиме отчёта подсказка дописывается после фразы как уточнение,
+    // а не превращается в структурный фильтр грида.
+    q.value = REPORT_PREFIX + value
     return
   }
 
@@ -2350,6 +2474,7 @@ async function reset(periodValue = 'week') {
   if (manualOpen.value) await closeManual({ cancel: false })
 
   q.value = ''
+  reportLocked.value = false
   // Кнопка «Сбросить фильтры» возвращает период «За неделю»; переход в
   // «Избранное» передаёт 'all' — даты за всё время (владелец, 20.11.2026).
   period.value = periodValue
@@ -2433,6 +2558,7 @@ function onMediaChosen(event) {
 
   if (autoMode.value) {
     mediaFile.value = file || null
+    reportLocked.value = false
 
     if (mediaFile.value) {
       // Единственная допустимая фраза при приложенном файле.
@@ -2813,102 +2939,6 @@ function finishAssistant() {
   assistantJobId = null
   assistantStatus.value = ''
   q.value = assistantSavedQuery
-}
-
-// ---- уточнение отчёта (клиент / бренд / тег) ----
-
-const reportPeriodLabel = computed(() => {
-  const [from, to] = currentDates()
-
-  if (!from && !to) return 'все фото'
-
-  return `${from || '…'} – ${to || '…'} (из фильтра дат)`
-})
-
-/** Открыть окно отчёта: фильтры грида подставляются как уточнение. */
-function openReportDialog() {
-  if (assistantActive.value) return
-
-  reportFilters.value = [
-    ...store.selectedClients.map((value) => ({ kind: 'client', value })),
-    ...(selectedBrand.value
-      ? [{ kind: 'brand', value: selectedBrand.value }]
-      : []),
-    ...(selectedTag.value ? [{ kind: 'tag', value: selectedTag.value }] : []),
-  ]
-  reportInput.value = ''
-  reportItems.value = []
-  reportOpen.value = true
-}
-
-function onReportInput(value) {
-  reportInput.value = value
-
-  if (reportTimer !== null) window.clearTimeout(reportTimer)
-
-  const term = String(value || '').trim()
-
-  if (term.length < 2) {
-    reportItems.value = []
-    return
-  }
-
-  reportItems.value = []
-
-  reportTimer = window.setTimeout(async () => {
-    try {
-      const data = await fetchSearchSuggestions(term, 20)
-
-      if (String(reportInput.value || '').trim() !== term) return
-
-      reportItems.value = (data.items || []).filter(
-        (item) =>
-          REPORT_FILTER_KINDS.includes(item.kind)
-          && !reportFilters.value.some(
-            (filter) =>
-              filter.kind === item.kind
-              && String(filter.value).toLowerCase()
-                === String(item.value).toLowerCase(),
-          ),
-      )
-    } catch {
-      reportItems.value = []
-    }
-  }, 250)
-}
-
-/** Одно уточнение на категорию: новый клиент заменяет прежнего. */
-function addReportFilter(item) {
-  if (!item) return
-
-  reportFilters.value = [
-    ...reportFilters.value.filter((filter) => filter.kind !== item.kind),
-    { kind: item.kind, value: item.value },
-  ]
-  reportInput.value = ''
-  reportItems.value = []
-}
-
-function removeReportFilter(target) {
-  reportFilters.value = reportFilters.value.filter((filter) => filter !== target)
-}
-
-async function startReportFromDialog() {
-  const find = (kind) =>
-    (reportFilters.value.find((filter) => filter.kind === kind) || {}).value
-    || null
-  const [dateFrom, dateTo] = currentDates()
-
-  reportOpen.value = false
-
-  await startAssistantReport({
-    query: q.value,
-    client: find('client'),
-    brand: find('brand'),
-    tag: find('tag'),
-    dateFrom,
-    dateTo,
-  })
 }
 
 async function startAssistantReport({
@@ -3420,6 +3450,12 @@ async function fillGridUntilScrollable() {
 
   return gridFillPromise
 }
+
+// Появление самого элемента грида: первый watch ниже мог сработать, пока
+// контейнера ещё не было в DOM, и автодобор молча останавливался.
+watch(gridScrollEl, (el) => {
+  if (el && store.hasMore) void fillGridUntilScrollable()
+})
 
 // Pinia exposes page completion as items/cursor plus loading=false. Run after
 // DOM patch so scrollHeight reflects the newly rendered cards. This also covers
@@ -4418,16 +4454,24 @@ function tagList(meta) {
         <div class="row items-center q-gutter-sm q-mb-sm">
           <div class="col relative-position">
             <q-input
-              :model-value="assistantActive ? assistantStatus : q"
+              :model-value="
+                assistantActive
+                  ? assistantStatus
+                  : reportMode
+                    ? reportSuffix
+                    : q
+              "
               dense
               outlined
               :clearable="!assistantActive"
               :readonly="assistantActive"
               :class="{ 'assistant-status': assistantActive }"
               :placeholder="
-                mediaFile
-                  ? 'Собери фотоотчет за период из фильтра'
-                  : 'Название файла, клиент, бренд, адрес'
+                reportMode
+                  ? 'клиент, бренд или тег'
+                  : mediaFile
+                    ? 'Собери фотоотчет за период из фильтра'
+                    : 'Название файла, клиент, бренд, адрес'
               "
               @keyup.enter="apply()"
               @update:model-value="onSearchInput"
@@ -4437,6 +4481,9 @@ function tagList(meta) {
             >
               <template #prepend>
                 <q-icon :name="mediaFile ? 'image' : 'search'" />
+              </template>
+              <template v-if="reportMode && !assistantActive" #before>
+                <span class="report-prefix">{{ REPORT_PREFIX.trim() }}</span>
               </template>
             </q-input>
 
@@ -4479,7 +4526,15 @@ function tagList(meta) {
                     />
                   </q-item-section>
                   <q-item-section>
-                    <q-item-label>{{ item.value }}</q-item-label>
+                    <q-item-label>
+                      {{ item.value }}
+                      <span
+                        v-if="suggestionCount(item) !== null"
+                        class="text-caption text-grey-6"
+                      >
+                        · {{ suggestionCount(item) }} фото
+                      </span>
+                    </q-item-label>
                     <q-item-label caption>
                       {{
                         item.viaLayout
@@ -6023,70 +6078,6 @@ function tagList(meta) {
       </q-card>
     </q-dialog>
 
-    <!-- Уточнение ИИ-отчёта: «Собери фотоотчет по …» не ищет сразу.
-         Клиент/бренд/тег или пусто — тогда все фото за период фильтра. -->
-    <q-dialog v-model="reportOpen">
-      <q-card style="min-width: 420px">
-        <q-card-section class="text-subtitle1">Фотоотчёт</q-card-section>
-        <q-separator />
-        <q-card-section class="q-gutter-sm">
-          <div class="text-body2 text-grey-8">
-            Период: <b>{{ reportPeriodLabel }}</b>
-          </div>
-          <div v-if="reportFilters.length" class="row items-center">
-            <q-chip
-              v-for="filter in reportFilters"
-              :key="filter.kind"
-              dense
-              removable
-              color="primary"
-              text-color="white"
-              @remove="removeReportFilter(filter)"
-            >
-              {{ filter.value }}
-              <span class="q-ml-xs text-caption">· {{ suggestionKind(filter.kind) }}</span>
-            </q-chip>
-          </div>
-          <q-input
-            v-model="reportInput"
-            dense
-            outlined
-            placeholder="Клиент, бренд или тег (пусто — все за период)"
-            @update:model-value="onReportInput"
-          >
-            <template #prepend>
-              <q-icon name="auto_awesome" />
-            </template>
-          </q-input>
-          <q-list v-if="reportItems.length" dense class="report-suggestions">
-            <q-item
-              v-for="item in reportItems"
-              :key="`${item.kind}:${item.value}`"
-              clickable
-              @click="addReportFilter(item)"
-            >
-              <q-item-section avatar>
-                <q-icon :name="suggestionIcon(item.kind)" />
-              </q-item-section>
-              <q-item-section>
-                <q-item-label>{{ item.value }}</q-item-label>
-                <q-item-label caption>{{ suggestionKind(item.kind) }}</q-item-label>
-              </q-item-section>
-            </q-item>
-          </q-list>
-        </q-card-section>
-        <q-card-actions align="right">
-          <q-btn flat label="Отмена" v-close-popup />
-          <q-btn
-            color="primary"
-            icon="search"
-            label="Собрать отчёт"
-            @click="startReportFromDialog"
-          />
-        </q-card-actions>
-      </q-card>
-    </q-dialog>
-
     <!-- Название нового избранного: в него уходят фото, отмеченные
          чекбоксами в гриде (владелец, 20.11.2026). -->
     <q-dialog v-model="addFavoritesOpen">
@@ -6532,6 +6523,12 @@ function tagList(meta) {
 </template>
 
 <style scoped>
+/* Нередактируемая фраза отчёта внутри строки поиска. */
+.report-prefix {
+  white-space: nowrap;
+  color: var(--q-primary);
+}
+
 /* Статус ИИ-отчёта в строке поиска: только информация, не текст для правки. */
 .assistant-status :deep(.q-field__native),
 .assistant-status :deep(input) {

@@ -116,13 +116,6 @@ function buttonWithText(wrapper, text) {
     .find((button) => button.text().includes(text))
 }
 
-// Диалоги Quasar телепортируются в body — кнопки ищем там.
-function buttonInBody(text) {
-  return Array.from(document.body.querySelectorAll('button')).find(
-    (button) => button.textContent.includes(text),
-  )
-}
-
 beforeEach(() => {
   vi.useFakeTimers()
   Notify.create = vi.fn()
@@ -161,7 +154,7 @@ describe('отмена умного поиска', () => {
     wrapper.unmount()
   })
 
-  it('по фразе открывает уточнение, запускает отчёт по кнопке, показывает статус и отменяет задание', async () => {
+  it('по фразе запускает отчёт, показывает статус и отменяет задание', async () => {
     const wrapper = await mountGrid()
 
     const search = wrapper.find('input[placeholder*="Название файла"]')
@@ -170,22 +163,8 @@ describe('отмена умного поиска', () => {
     await flushPromises()
     await nextTick()
 
-    // Сразу не ищем: сначала уточнение, старт — кнопкой.
-    expect(reportPosts).toEqual([])
-    expect(document.body.textContent).toContain('Фотоотчёт')
-    expect(document.body.textContent).toContain('Период:')
-
-    buttonInBody('Собрать отчёт').click()
-    await flushPromises()
-    await nextTick()
-
     expect(reportPosts).toHaveLength(1)
-    expect(reportPosts[0]).toMatchObject({
-      query: 'Собери фотоотчет за декабрь',
-      client: null,
-      brand: null,
-      tag: null,
-    })
+    expect(reportPosts[0]).toMatchObject({ query: 'Собери фотоотчет за декабрь' })
     expect(reportPosts[0].date_from).toBeTruthy()
     expect(reportPosts[0].date_to).toBeTruthy()
 
@@ -206,46 +185,43 @@ describe('отмена умного поиска', () => {
     wrapper.unmount()
   })
 
-  it('добавляет клиента из уточнения в задание отчёта', async () => {
-    suggestionItems = [
-      { kind: 'client', value: 'Яндекс Лавка', uses: 12 },
-      { kind: 'tag', value: 'яндекс', uses: 4 },
-    ]
+  it('дописывает выбранную подсказку уточнения после фразы', async () => {
+    suggestionItems = [{ kind: 'client', value: 'Яндекс Лавка', uses: 12 }]
 
     const wrapper = await mountGrid()
 
     const search = wrapper.find('input[placeholder*="Название файла"]')
-    await search.setValue('Собери фотоотчет за декабрь')
-    await search.trigger('keyup.enter')
+    await search.setValue('Собери фотоотч')
+    await nextTick()
+
+    Array.from(document.body.querySelectorAll('.q-menu .q-item'))
+      .find((node) => node.textContent.includes('ключевая фраза'))
+      .click()
     await flushPromises()
     await nextTick()
 
-    const dialogInput = Array.from(document.body.querySelectorAll('input')).find(
-      (node) => node.placeholder.includes('Клиент, бренд или тег'),
-    )
-    expect(dialogInput).toBeTruthy()
-
-    dialogInput.value = 'Ян'
-    dialogInput.dispatchEvent(new Event('input'))
+    // Уточнение набирается в той же строке: подсказка клиента дописывается
+    // после нередактируемой фразы, а не превращается в фильтр грида.
+    await search.setValue('Ян')
     await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
     await nextTick()
 
-    const option = Array.from(
-      document.body.querySelectorAll('.report-suggestions .q-item'),
-    ).find((node) => node.textContent.includes('Яндекс Лавка'))
+    const option = Array.from(document.body.querySelectorAll('.q-menu .q-item'))
+      .find((node) => node.textContent.includes('Яндекс Лавка'))
     expect(option).toBeTruthy()
     option.click()
     await flushPromises()
     await nextTick()
 
-    buttonInBody('Собрать отчёт').click()
+    expect(search.element.value).toBe('Яндекс Лавка')
+
+    await search.trigger('keyup.enter')
     await flushPromises()
     await nextTick()
 
     expect(reportPosts).toHaveLength(1)
-    expect(reportPosts[0].client).toBe('Яндекс Лавка')
-    expect(reportPosts[0].tag).toBeNull()
+    expect(reportPosts[0].query).toBe('Собери фотоотчет по Яндекс Лавка')
 
     wrapper.unmount()
   })
@@ -267,7 +243,68 @@ describe('отмена умного поиска', () => {
     await flushPromises()
     await nextTick()
 
-    expect(search.element.value).toBe('Собери фотоотчет по ')
+    // Фраза показана фиксированным префиксом, ввод пуст.
+    expect(wrapper.text()).toContain('Собери фотоотчет по')
+    expect(search.element.value).toBe('')
+
+    wrapper.unmount()
+  })
+
+  it('склеивает написания одного значения в одну подсказку', async () => {
+    suggestionItems = [
+      { kind: 'brand', value: 'Вкусно и Точка', uses: 36 },
+      { kind: 'brand', value: 'Вкусно – и точка', uses: 114 },
+      { kind: 'tag', value: 'Вкусно-и-Точка', uses: 80 },
+    ]
+
+    const wrapper = await mountGrid()
+
+    const search = wrapper.find('input[placeholder*="Название файла"]')
+    await search.setValue('вкусно')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    await nextTick()
+
+    const items = Array.from(document.body.querySelectorAll('.q-menu .q-item'))
+      .filter((node) => /вкусно/i.test(node.textContent))
+
+    // Регистр, ё, дефисы/тире, союзы и пунктуация не различаются.
+    expect(items).toHaveLength(1)
+    // Осталось самое частое написание, счётчики суммированы.
+    expect(items[0].textContent).toContain('Вкусно – и точка')
+    expect(items[0].textContent).toContain('230 фото')
+    expect(items[0].textContent).toContain('бренд')
+    expect(items[0].textContent).toContain('тег')
+
+    wrapper.unmount()
+  })
+
+  it('держит фразу отчёта нередактируемой: вводится только уточнение', async () => {
+    const wrapper = await mountGrid()
+
+    const search = wrapper.find('input[placeholder*="Название файла"]')
+    await search.setValue('Собери фотоотч')
+    await nextTick()
+
+    const item = Array.from(document.body.querySelectorAll('.q-menu .q-item')).find(
+      (node) => node.textContent.includes('ключевая фраза'),
+    )
+    item.click()
+    await flushPromises()
+    await nextTick()
+
+    // Поле принимает только хвост после префикса.
+    await search.setValue('яндекс лавка')
+    await nextTick()
+    expect(search.element.value).toBe('яндекс лавка')
+    expect(wrapper.text()).toContain('Собери фотоотчет по')
+
+    await search.trigger('keyup.enter')
+    await flushPromises()
+    await nextTick()
+
+    expect(reportPosts).toHaveLength(1)
+    expect(reportPosts[0].query).toBe('Собери фотоотчет по яндекс лавка')
 
     wrapper.unmount()
   })
@@ -291,6 +328,8 @@ describe('отмена умного поиска', () => {
     expect(report.textContent).toContain('Собери фотоотчет')
     expect(client).toBeTruthy()
     expect(client.textContent).toContain('клиент')
+    // Количество фото у значения — рядом с названием.
+    expect(client.textContent).toContain('3 фото')
 
     wrapper.unmount()
   })
