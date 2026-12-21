@@ -826,9 +826,21 @@ export function searchByQuery(filters) {
 }
 
 // ИИ-отчёт в dry-run: фраза «Собери фотоотчет …» разбирается воркером
-// (план + найденные фото, без архива).
-export function enqueueAssistantReport(query) {
-  return postJson(`${BASE}/v1/jobs/assistant-report`, { query })
+// (план + найденные фото, без архива). client/brand/tag — уточнение из окна
+// отчёта; dateFrom/dateTo из фильтра дат используются, только если период
+// не назван во фразе.
+export function enqueueAssistantReport(
+  query,
+  { client = null, brand = null, tag = null, dateFrom = null, dateTo = null } = {},
+) {
+  return postJson(`${BASE}/v1/jobs/assistant-report`, {
+    query,
+    client,
+    brand,
+    tag,
+    date_from: dateFrom,
+    date_to: dateTo,
+  })
 }
 
 // То же для приложенного фото/видео: период берётся из фильтра дат.

@@ -718,9 +718,19 @@ class NlSearchRequest(BaseModel):
 
 
 class AssistantReportRequest(BaseModel):
-    """«Собери фотоотчет …»: dry-run отчёта (план + найденные фото)."""
+    """«Собери фотоотчет …»: dry-run отчёта (план + найденные фото).
+
+    Поля уточнения приходят из диалога после фразы: клиент, бренд или тег.
+    Пустые значения не сужают отчёт. Период берётся из фразы, а если её в
+    ней нет — из фильтра дат грида (date_from/date_to).
+    """
 
     query: str = Field(min_length=1, max_length=500)
+    client: str | None = Field(default=None, max_length=200)
+    brand: str | None = Field(default=None, max_length=200)
+    tag: str | None = Field(default=None, max_length=200)
+    date_from: str | None = Field(default=None, max_length=10)
+    date_to: str | None = Field(default=None, max_length=10)
 
 
 class AutomationTimerCreate(BaseModel):

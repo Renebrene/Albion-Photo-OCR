@@ -2543,7 +2543,18 @@ def enqueue_assistant_report(request: AssistantReportRequest):
     GET /v1/jobs/assistant-report/{job_id} for {plan, photo_ids, count}.
     """
 
-    job_id = jobs_db.enqueue("AI_REPORT", {"query": request.query, "dry_run": True})
+    job_id = jobs_db.enqueue(
+        "AI_REPORT",
+        {
+            "query": request.query,
+            "dry_run": True,
+            "client": request.client,
+            "brand": request.brand,
+            "tag": request.tag,
+            "date_from": request.date_from,
+            "date_to": request.date_to,
+        },
+    )
     return {"job_id": job_id}
 
 

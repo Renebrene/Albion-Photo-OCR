@@ -203,6 +203,77 @@ def test_run_without_filters_searches_the_whole_period(monkeypatch):
     assert result["count"] == 2
 
 
+def _plan_without_filters():
+    return {
+        "action": "photo_report",
+        "q": None,
+        "client": None,
+        "brand": None,
+        "tag": None,
+        "category": None,
+        "address": None,
+        "date_from": None,
+        "date_to": None,
+    }
+
+
+def test_run_applies_the_dialog_clarification(monkeypatch):
+    """Клиент/бренд/тег из окна отчёта перекрывают план модели."""
+
+    monkeypatch.setattr(assistant, "build_plan", lambda query: _plan_without_filters())
+
+    calls = []
+
+    def fake_list_photos(*, limit, cursor=None, query=None, date_from=None,
+                         date_to=None, date_mode="upload", **kwargs):
+        calls.append({"query": query, "date_from": date_from, "date_to": date_to})
+        return [_Item("PH_a")], None
+
+    from app.api import repository
+
+    monkeypatch.setattr(repository, "list_photos", fake_list_photos)
+
+    assistant.run(
+        "Собери фотоотчет",
+        client="Яндекс Лавка",
+        tag="вывеска",
+        date_from="2026-12-01",
+        date_to="2026-12-31",
+    )
+
+    assert [call["query"] for call in calls] == ["Яндекс Лавка", "вывеска"]
+    assert calls[0]["date_from"] == "2026-12-01"
+    assert calls[0]["date_to"] == "2026-12-31"
+
+
+def test_run_keeps_the_phrase_period_over_the_filter(monkeypatch):
+    """Период, названный во фразе, важнее фильтра дат грида."""
+
+    plan = _plan_without_filters()
+    plan["date_from"] = "2026-10-01"
+    plan["date_to"] = "2026-10-31"
+    monkeypatch.setattr(assistant, "build_plan", lambda query: plan)
+
+    calls = []
+
+    def fake_list_photos(*, limit, cursor=None, query=None, date_from=None,
+                         date_to=None, date_mode="upload", **kwargs):
+        calls.append({"date_from": date_from, "date_to": date_to})
+        return [], None
+
+    from app.api import repository
+
+    monkeypatch.setattr(repository, "list_photos", fake_list_photos)
+
+    assistant.run(
+        "Собери фотоотчет за октябрь",
+        date_from="2026-12-01",
+        date_to="2026-12-31",
+    )
+
+    assert calls == [{"date_from": "2026-10-01", "date_to": "2026-10-31"}]
+
+
 def test_run_rejects_the_zip_mode_for_now():
     with pytest.raises(ValueError):
         assistant.run("Собери фотоотчет за декабрь", dry_run=False)

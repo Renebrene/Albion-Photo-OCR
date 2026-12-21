@@ -261,6 +261,11 @@ def _execute(job: dict) -> dict:
 
         return assistant_run(
             str(payload["query"]),
+            client=payload.get("client"),
+            brand=payload.get("brand"),
+            tag=payload.get("tag"),
+            date_from=payload.get("date_from"),
+            date_to=payload.get("date_to"),
             dry_run=bool(payload.get("dry_run", True)),
             progress=control,
         )

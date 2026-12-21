@@ -55,7 +55,7 @@ _MONTH_STEMS: tuple[tuple[str, int], ...] = (
     ("декаб", 12),
 )
 
-_FILTER_KEYS = ("q", "client", "brand", "category", "address")
+_FILTER_KEYS = ("q", "client", "brand", "tag", "category", "address")
 _ACTIONS = ("photo_report", "similar_report", "plain_search")
 
 PROMPT = (
@@ -66,8 +66,9 @@ PROMPT = (
     '"category": str|null, "address": str|null, '
     '"date_from": "YYYY-MM-DD"|null, "date_to": "YYYY-MM-DD"|null}}. '
     "Правила: название клиента на вывеске («яндекс лавка», «магнит») → client; "
-    "улица и дом → address; «за декабрь» → первый и последний день ближайшего "
-    "прошедшего декабря; «за 2025 год» → 2025-01-01..2025-12-31; "
+    "улица и дом → address; тег/категория на фото → tag; "
+    "«за декабрь» → первый и последний день ближайшего прошедшего декабря; "
+    "«за 2025 год» → 2025-01-01..2025-12-31; "
     "похожие на приложенный файл → action similar_report. "
     "Заполняй только то, что явно следует из запроса, остальное null."
 )
@@ -257,6 +258,9 @@ def run(
     query: str | None = None,
     *,
     media_path: str | None = None,
+    client: str | None = None,
+    brand: str | None = None,
+    tag: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     dry_run: bool = True,
@@ -313,6 +317,20 @@ def run(
         progress(0, 2, "план")
 
     plan = build_plan(str(query or ""))
+
+    # Уточнение из окна отчёта: клиент/бренд/тег перекрывают план модели
+    # (это явный выбор пользователя). Даты фильтра грида — только запасной
+    # вариант: период, названный во фразе, важнее.
+    if client:
+        plan["client"] = client
+    if brand:
+        plan["brand"] = brand
+    if tag:
+        plan["tag"] = tag
+    if date_from and not plan.get("date_from"):
+        plan["date_from"] = date_from
+    if date_to and not plan.get("date_to"):
+        plan["date_to"] = date_to
 
     if progress:
         progress(1, 2, "поиск")

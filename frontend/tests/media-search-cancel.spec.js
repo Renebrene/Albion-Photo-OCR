@@ -116,6 +116,13 @@ function buttonWithText(wrapper, text) {
     .find((button) => button.text().includes(text))
 }
 
+// Диалоги Quasar телепортируются в body — кнопки ищем там.
+function buttonInBody(text) {
+  return Array.from(document.body.querySelectorAll('button')).find(
+    (button) => button.textContent.includes(text),
+  )
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   Notify.create = vi.fn()
@@ -154,7 +161,7 @@ describe('отмена умного поиска', () => {
     wrapper.unmount()
   })
 
-  it('запускает отчёт по фразе, показывает статус и отменяет задание', async () => {
+  it('по фразе открывает уточнение, запускает отчёт по кнопке, показывает статус и отменяет задание', async () => {
     const wrapper = await mountGrid()
 
     const search = wrapper.find('input[placeholder*="Название файла"]')
@@ -163,9 +170,24 @@ describe('отмена умного поиска', () => {
     await flushPromises()
     await nextTick()
 
-    expect(reportPosts).toEqual([
-      { query: 'Собери фотоотчет за декабрь' },
-    ])
+    // Сразу не ищем: сначала уточнение, старт — кнопкой.
+    expect(reportPosts).toEqual([])
+    expect(document.body.textContent).toContain('Фотоотчёт')
+    expect(document.body.textContent).toContain('Период:')
+
+    buttonInBody('Собрать отчёт').click()
+    await flushPromises()
+    await nextTick()
+
+    expect(reportPosts).toHaveLength(1)
+    expect(reportPosts[0]).toMatchObject({
+      query: 'Собери фотоотчет за декабрь',
+      client: null,
+      brand: null,
+      tag: null,
+    })
+    expect(reportPosts[0].date_from).toBeTruthy()
+    expect(reportPosts[0].date_to).toBeTruthy()
 
     const status = wrapper.find('input[placeholder*="Название файла"]')
     expect(status.attributes('readonly')).toBeDefined()
@@ -180,6 +202,50 @@ describe('отмена умного поиска', () => {
     expect(cancelCalls).toEqual(['/api/v1/jobs/11/cancel'])
     expect(status.attributes('readonly')).toBeUndefined()
     expect(status.element.value).toBe('Собери фотоотчет за декабрь')
+
+    wrapper.unmount()
+  })
+
+  it('добавляет клиента из уточнения в задание отчёта', async () => {
+    suggestionItems = [
+      { kind: 'client', value: 'Яндекс Лавка', uses: 12 },
+      { kind: 'tag', value: 'яндекс', uses: 4 },
+    ]
+
+    const wrapper = await mountGrid()
+
+    const search = wrapper.find('input[placeholder*="Название файла"]')
+    await search.setValue('Собери фотоотчет за декабрь')
+    await search.trigger('keyup.enter')
+    await flushPromises()
+    await nextTick()
+
+    const dialogInput = Array.from(document.body.querySelectorAll('input')).find(
+      (node) => node.placeholder.includes('Клиент, бренд или тег'),
+    )
+    expect(dialogInput).toBeTruthy()
+
+    dialogInput.value = 'Ян'
+    dialogInput.dispatchEvent(new Event('input'))
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    await nextTick()
+
+    const option = Array.from(
+      document.body.querySelectorAll('.report-suggestions .q-item'),
+    ).find((node) => node.textContent.includes('Яндекс Лавка'))
+    expect(option).toBeTruthy()
+    option.click()
+    await flushPromises()
+    await nextTick()
+
+    buttonInBody('Собрать отчёт').click()
+    await flushPromises()
+    await nextTick()
+
+    expect(reportPosts).toHaveLength(1)
+    expect(reportPosts[0].client).toBe('Яндекс Лавка')
+    expect(reportPosts[0].tag).toBeNull()
 
     wrapper.unmount()
   })
@@ -201,7 +267,7 @@ describe('отмена умного поиска', () => {
     await flushPromises()
     await nextTick()
 
-    expect(search.element.value).toBe('Собери фотоотчет за ')
+    expect(search.element.value).toBe('Собери фотоотчет по ')
 
     wrapper.unmount()
   })

@@ -275,6 +275,13 @@ let qwenTimer = null
 // поиска, стоп отменяет задачу воркера.
 const REPORT_MEDIA_PHRASE = 'собери фотоотчет за'
 const REPORT_TRIGGER_PHRASE = 'Собери фотоотчет'
+// Уточнение перед стартом: клиент / бренд / тег, пусто — все за период.
+const REPORT_FILTER_KINDS = ['client', 'brand', 'tag']
+const reportOpen = ref(false)
+const reportInput = ref('')
+const reportFilters = ref([])
+const reportItems = ref([])
+let reportTimer = null
 const assistantActive = ref(false)
 const assistantStatus = ref('')
 const assistantCaption = ref('')
@@ -1686,7 +1693,9 @@ async function apply(overrideQuery = undefined) {
   }
 
   if (isReportPhrase(query)) {
-    await startAssistantReport({ query })
+    // Сразу не ищем: сначала уточнение (клиент/бренд/тег), старт — кнопкой
+    // в окне отчёта.
+    openReportDialog()
     return
   }
 
@@ -1931,7 +1940,7 @@ function reportHintFor(value) {
 
   if (text.length < 2 || !trigger.startsWith(text)) return null
 
-  return { kind: 'assistant', value: `${REPORT_TRIGGER_PHRASE} за ` }
+  return { kind: 'assistant', value: `${REPORT_TRIGGER_PHRASE} по ` }
 }
 
 function scheduleSuggestions(value) {
@@ -2806,7 +2815,111 @@ function finishAssistant() {
   q.value = assistantSavedQuery
 }
 
-async function startAssistantReport({ query = '', media = false } = {}) {
+// ---- уточнение отчёта (клиент / бренд / тег) ----
+
+const reportPeriodLabel = computed(() => {
+  const [from, to] = currentDates()
+
+  if (!from && !to) return 'все фото'
+
+  return `${from || '…'} – ${to || '…'} (из фильтра дат)`
+})
+
+/** Открыть окно отчёта: фильтры грида подставляются как уточнение. */
+function openReportDialog() {
+  if (assistantActive.value) return
+
+  reportFilters.value = [
+    ...store.selectedClients.map((value) => ({ kind: 'client', value })),
+    ...(selectedBrand.value
+      ? [{ kind: 'brand', value: selectedBrand.value }]
+      : []),
+    ...(selectedTag.value ? [{ kind: 'tag', value: selectedTag.value }] : []),
+  ]
+  reportInput.value = ''
+  reportItems.value = []
+  reportOpen.value = true
+}
+
+function onReportInput(value) {
+  reportInput.value = value
+
+  if (reportTimer !== null) window.clearTimeout(reportTimer)
+
+  const term = String(value || '').trim()
+
+  if (term.length < 2) {
+    reportItems.value = []
+    return
+  }
+
+  reportItems.value = []
+
+  reportTimer = window.setTimeout(async () => {
+    try {
+      const data = await fetchSearchSuggestions(term, 20)
+
+      if (String(reportInput.value || '').trim() !== term) return
+
+      reportItems.value = (data.items || []).filter(
+        (item) =>
+          REPORT_FILTER_KINDS.includes(item.kind)
+          && !reportFilters.value.some(
+            (filter) =>
+              filter.kind === item.kind
+              && String(filter.value).toLowerCase()
+                === String(item.value).toLowerCase(),
+          ),
+      )
+    } catch {
+      reportItems.value = []
+    }
+  }, 250)
+}
+
+/** Одно уточнение на категорию: новый клиент заменяет прежнего. */
+function addReportFilter(item) {
+  if (!item) return
+
+  reportFilters.value = [
+    ...reportFilters.value.filter((filter) => filter.kind !== item.kind),
+    { kind: item.kind, value: item.value },
+  ]
+  reportInput.value = ''
+  reportItems.value = []
+}
+
+function removeReportFilter(target) {
+  reportFilters.value = reportFilters.value.filter((filter) => filter !== target)
+}
+
+async function startReportFromDialog() {
+  const find = (kind) =>
+    (reportFilters.value.find((filter) => filter.kind === kind) || {}).value
+    || null
+  const [dateFrom, dateTo] = currentDates()
+
+  reportOpen.value = false
+
+  await startAssistantReport({
+    query: q.value,
+    client: find('client'),
+    brand: find('brand'),
+    tag: find('tag'),
+    dateFrom,
+    dateTo,
+  })
+}
+
+async function startAssistantReport({
+  query = '',
+  media = false,
+  client = null,
+  brand = null,
+  tag = null,
+  dateFrom = null,
+  dateTo = null,
+} = {}) {
   if (assistantActive.value) return
 
   const run = ++assistantRun
@@ -2821,14 +2934,20 @@ async function startAssistantReport({ query = '', media = false } = {}) {
     let jobId
 
     if (media) {
-      const [dateFrom, dateTo] = currentDates()
+      const [mediaFrom, mediaTo] = currentDates()
       const data = await enqueueAssistantReportMedia(mediaFile.value, {
-        dateFrom,
-        dateTo,
+        dateFrom: mediaFrom,
+        dateTo: mediaTo,
       })
       jobId = data.job_id
     } else {
-      const data = await enqueueAssistantReport(query)
+      const data = await enqueueAssistantReport(query, {
+        client,
+        brand,
+        tag,
+        dateFrom,
+        dateTo,
+      })
       jobId = data.job_id
     }
 
@@ -5900,6 +6019,70 @@ function tagList(meta) {
         <q-card-actions align="right">
           <q-btn flat label="Отмена" v-close-popup />
           <q-btn color="primary" label="Сохранить" :loading="bucketBusy" @click="saveToBucket" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
+    <!-- Уточнение ИИ-отчёта: «Собери фотоотчет по …» не ищет сразу.
+         Клиент/бренд/тег или пусто — тогда все фото за период фильтра. -->
+    <q-dialog v-model="reportOpen">
+      <q-card style="min-width: 420px">
+        <q-card-section class="text-subtitle1">Фотоотчёт</q-card-section>
+        <q-separator />
+        <q-card-section class="q-gutter-sm">
+          <div class="text-body2 text-grey-8">
+            Период: <b>{{ reportPeriodLabel }}</b>
+          </div>
+          <div v-if="reportFilters.length" class="row items-center">
+            <q-chip
+              v-for="filter in reportFilters"
+              :key="filter.kind"
+              dense
+              removable
+              color="primary"
+              text-color="white"
+              @remove="removeReportFilter(filter)"
+            >
+              {{ filter.value }}
+              <span class="q-ml-xs text-caption">· {{ suggestionKind(filter.kind) }}</span>
+            </q-chip>
+          </div>
+          <q-input
+            v-model="reportInput"
+            dense
+            outlined
+            placeholder="Клиент, бренд или тег (пусто — все за период)"
+            @update:model-value="onReportInput"
+          >
+            <template #prepend>
+              <q-icon name="auto_awesome" />
+            </template>
+          </q-input>
+          <q-list v-if="reportItems.length" dense class="report-suggestions">
+            <q-item
+              v-for="item in reportItems"
+              :key="`${item.kind}:${item.value}`"
+              clickable
+              @click="addReportFilter(item)"
+            >
+              <q-item-section avatar>
+                <q-icon :name="suggestionIcon(item.kind)" />
+              </q-item-section>
+              <q-item-section>
+                <q-item-label>{{ item.value }}</q-item-label>
+                <q-item-label caption>{{ suggestionKind(item.kind) }}</q-item-label>
+              </q-item-section>
+            </q-item>
+          </q-list>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat label="Отмена" v-close-popup />
+          <q-btn
+            color="primary"
+            icon="search"
+            label="Собрать отчёт"
+            @click="startReportFromDialog"
+          />
         </q-card-actions>
       </q-card>
     </q-dialog>
