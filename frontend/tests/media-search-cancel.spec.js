@@ -279,6 +279,33 @@ describe('отмена умного поиска', () => {
     wrapper.unmount()
   })
 
+  it('склеивает варианты по каноническому имени из справочника', async () => {
+    suggestionItems = [
+      { kind: 'brand', value: 'Союз машиностроителей', uses: 3, canonical: 'Союз машиностроителей России' },
+      { kind: 'client', value: 'СОЮЗ МАШИНОСТРОИТЕЛЕЙ РОССИИ', uses: 467, canonical: 'Союз машиностроителей России' },
+      { kind: 'brand', value: 'Магнит', uses: 500 },
+    ]
+
+    const wrapper = await mountGrid()
+
+    const search = wrapper.find('input[placeholder*="Название файла"]')
+    await search.setValue('союз')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    await nextTick()
+
+    const items = Array.from(document.body.querySelectorAll('.q-menu .q-item'))
+    const union = items.filter((node) => /союз/i.test(node.textContent))
+
+    expect(union).toHaveLength(1)
+    // Осталось самое частое написание, счётчики суммированы.
+    expect(union[0].textContent).toContain('СОЮЗ МАШИНОСТРОИТЕЛЕЙ РОССИИ')
+    expect(union[0].textContent).toContain('470 фото')
+    expect(items.some((node) => node.textContent.includes('Магнит'))).toBe(true)
+
+    wrapper.unmount()
+  })
+
   it('держит фразу отчёта нередактируемой: вводится только уточнение', async () => {
     const wrapper = await mountGrid()
 

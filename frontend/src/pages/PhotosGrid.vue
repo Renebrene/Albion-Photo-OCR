@@ -2011,7 +2011,12 @@ function mergeSuggestions(items) {
       continue
     }
 
-    const key = suggestionMergeKey(item.value)
+    // Каноническое имя из справочника алиасов сильнее нормализации:
+    // «Союз машиностроителей России» и его написания склеиваются вместе.
+    const canonical = String(item.canonical || '').trim().toLowerCase()
+    const key = canonical
+      ? `canonical:${canonical}`
+      : suggestionMergeKey(item.value)
     const hasUses = item.uses !== undefined && item.uses !== null
     const uses = hasUses ? Number(item.uses) || 0 : 0
     const existing = merged.get(key)

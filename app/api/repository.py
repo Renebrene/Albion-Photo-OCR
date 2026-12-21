@@ -3620,6 +3620,36 @@ def list_client_alias_audit(
     ]
 
 
+def client_alias_map() -> dict[str, str]:
+    """
+    lower(alias) -> canonical for both kinds, clients first.
+
+    Used by the suggestion line to merge spellings already mapped in the
+    audited dictionary. Brand aliases fill gaps but never override a client
+    mapping of the same string.
+    """
+
+    mapping: dict[str, str] = {}
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT lower(alias), canonical FROM public.client_aliases "
+                "ORDER BY (kind = 'client') DESC, alias"
+            )
+            rows = cur.fetchall()
+
+    for alias, canonical in rows:
+        mapping.setdefault(alias, canonical)
+
+    # Само каноническое имя тоже участвует в склейке: иначе самая частая
+    # строка группы не объединится со своими вариантами-алиасами.
+    for _, canonical in rows:
+        mapping.setdefault(str(canonical).lower(), canonical)
+
+    return mapping
+
+
 def list_qwen_client_names() -> list[dict]:
     """Distinct client/brand strings QWEN produced, alphabetical, with counts."""
 

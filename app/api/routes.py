@@ -880,6 +880,20 @@ def search_suggestions(
         return {"items": [], "layout": None}
 
     items = repository.suggest_terms(term, limit=limit, group=group)
+
+    # Каноническое имя из справочника алиасов: строка подсказок склеивает
+    # написания одного рекламодателя («Союз машиностроителей России» и
+    # варианты) в одну строку.
+    try:
+        aliases = repository.client_alias_map()
+    except Exception:  # noqa: BLE001 - подсказки не должны падать из-за словаря
+        aliases = {}
+
+    for item in items:
+        canonical = aliases.get(str(item.get("value") or "").strip().lower())
+
+        if canonical:
+            item["canonical"] = canonical
     layout = None
 
     # Конвертация раскладки — ПАРАЛЛЕЛЬНО набору, а не только как запасной
