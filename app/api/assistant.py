@@ -68,14 +68,55 @@ def _term_key(value: str) -> str:
     """Нормализованный ключ названия: регистр, ё, пунктуация, союзы, буквы."""
 
     text = str(value or "").lower().replace("ё", "е")
-    tokens = re.findall(r"[a-zа-я0-9]+", text)
-    meaningful = [
-        token
-        for token in tokens
-        if token not in _STOP_TOKENS and (len(token) > 1 or token.isdigit())
-    ]
+    kept: list[str] = []
 
-    return " ".join(meaningful) or " ".join(tokens)
+    # Одиночная буква-слово («Мегафон M») — шум. Но буква в дефисном
+    # составе значима: «Мегафон-М» и «Мегафон» — разные названия.
+    for word in text.split():
+        tokens = re.findall(r"[a-zа-я0-9]+", word)
+        if not tokens:
+            continue
+        has_inner_dash = any(ch in word for ch in "-–—")
+        lone_letter = (
+            len(tokens) == 1 and len(tokens[0]) == 1 and tokens[0].isalpha()
+        )
+
+        if lone_letter and not has_inner_dash:
+            continue
+
+        for token in tokens:
+            if token in _STOP_TOKENS:
+                continue
+            kept.append(token)
+
+    if kept:
+        return " ".join(kept)
+
+    return " ".join(re.findall(r"[a-zа-я0-9]+", text))
+
+
+def _literal_key(value: str) -> tuple[str, ...]:
+    """Все слова названия без пунктуации — для значимых одиночных букв."""
+
+    text = str(value or "").lower().replace("ё", "е")
+
+    return tuple(re.findall(r"[a-zа-я0-9]+", text))
+
+
+def _dash_letters(value: str) -> set[str]:
+    """Одиночные буквы внутри дефисных слов («-М», «-S»)."""
+
+    text = str(value or "").lower().replace("ё", "е")
+    letters: set[str] = set()
+
+    for word in text.split():
+        if not any(ch in word for ch in "-–—"):
+            continue
+        for token in re.findall(r"[a-zа-я0-9]+", word):
+            if len(token) == 1 and token not in _STOP_TOKENS:
+                letters.add(token)
+
+    return letters
 
 
 def _resolve_term(term: str) -> str:
@@ -86,6 +127,11 @@ def _resolve_term(term: str) -> str:
     решает частота: среди достаточно похожих вариантов побеждает самый
     частый. Единичная опечатка «Вкусно и Точно» не должна перекрыть бренд
     «Вкусно – и точка» со 114 фото.
+
+    Сравнение идёт без пробелов («би лайн» ≈ «Билайн»), но с защитой
+    значимых деталей: цифры и дефисные буквы должны совпадать, а если
+    запрос начинается с отдельной буквы-слова («т банк»), выбирается
+    кандидат, который её сохраняет («Т БАНК», а не «банк»).
     """
 
     from difflib import SequenceMatcher
@@ -100,22 +146,77 @@ def _resolve_term(term: str) -> str:
     if not items:
         return term
 
-    target = _term_key(term)
-    scored = []
+    target_key = _term_key(term)
+    target_compact = target_key.replace(" ", "")
+    target_tokens = set(target_key.split())
+    literal_tokens = set(_literal_key(term))
+    dropped_lone = {
+        token
+        for token in literal_tokens
+        if len(token) == 1
+        and token.isalpha()
+        and token not in _STOP_TOKENS
+        and token not in target_tokens
+    }
+    required_letters = _dash_letters(term)
+    target_digits = {token for token in target_tokens if token.isdigit()}
+
+    prepared: list[tuple[float, int, str, set[str]]] = []
 
     for item in items:
         candidate = str(item.get("value") or "")
         if not candidate:
             continue
-        ratio = SequenceMatcher(None, target, _term_key(candidate)).ratio()
-        scored.append((ratio, int(item.get("uses") or 0), candidate))
 
-    if not scored or max(entry[0] for entry in scored) < 0.85:
+        candidate_literal = set(_literal_key(candidate))
+        candidate_key = _term_key(candidate)
+        candidate_tokens = set(candidate_key.split())
+
+        # Цифры значимы: «ТВ-канал 1» не должен становиться «ТВ-канал 5».
+        if target_digits != {
+            token for token in candidate_tokens if token.isdigit()
+        }:
+            continue
+
+        # Дефисная одиночная буква значима в обе стороны: «Мегафон-М» ≠
+        # «Мегафон», и общей запрос не должен уходить в модель с буквой.
+        if not required_letters <= candidate_literal:
+            continue
+
+        if not _dash_letters(candidate) <= literal_tokens:
+            continue
+
+        ratio = SequenceMatcher(
+            None, target_compact, candidate_key.replace(" ", "")
+        ).ratio()
+        prepared.append(
+            (ratio, int(item.get("uses") or 0), candidate, candidate_literal)
+        )
+
+    # «Мегафон M» без дефиса — шумовая буква: сливаем с «МегаФон», если
+    # поблизости нет кандидата, который её сохраняет. «т банк» находит
+    # «Т БАНК» и не проваливается в общий тег «банк».
+    if dropped_lone:
+        preserving = [
+            entry for entry in prepared if dropped_lone <= entry[3]
+        ]
+
+        if preserving:
+            prepared = preserving
+
+    # Слишком далёкие кандидаты не рассматриваются («би лайн» и «Биг Ланч»),
+    # а редкая почти-опечатка не должна подменять запрос: для одноразовых
+    # строк нужна почти точная похожесть.
+    eligible = [
+        entry
+        for entry in prepared
+        if entry[0] >= 0.8 and not (entry[1] < 2 and entry[0] < 0.95)
+    ]
+
+    if not eligible or max(entry[0] for entry in eligible) < 0.85:
         return term
 
     # Достаточно похожие: дальше решает частота, похожесть — тай-брейк.
-    eligible = [entry for entry in scored if entry[0] >= 0.8]
-
     return max(eligible, key=lambda entry: (entry[1], entry[0]))[2]
 
 PROMPT = (

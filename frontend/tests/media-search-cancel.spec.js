@@ -306,6 +306,41 @@ describe('отмена умного поиска', () => {
     wrapper.unmount()
   })
 
+  it('склеивает частично размеченный канон и не путает Мегафон-М с Мегафоном', async () => {
+    suggestionItems = [
+      { kind: 'brand', value: 'Вкусно – и точка', uses: 84, canonical: 'Вкусно – и точка' },
+      { kind: 'brand', value: 'Вкусно - и точка', uses: 6 },
+      { kind: 'brand', value: 'Вкусно и точка', uses: 11 },
+      { kind: 'brand', value: 'Полёт', uses: 17, canonical: 'Полёт' },
+      { kind: 'brand', value: 'Полет', uses: 4 },
+      { kind: 'brand', value: 'Мегафон', uses: 100 },
+      { kind: 'brand', value: 'Мегафон-М', uses: 5 },
+    ]
+
+    const wrapper = await mountGrid()
+
+    const search = wrapper.find('input[placeholder*="Название файла"]')
+    await search.setValue('вкусно')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushPromises()
+    await nextTick()
+
+    const items = Array.from(document.body.querySelectorAll('.q-menu .q-item'))
+    const vkusno = items.filter((node) => /вкусно/i.test(node.textContent))
+    const polet = items.filter((node) => /пол[её]т/i.test(node.textContent))
+    const megafon = items.filter((node) => /мегафон/i.test(node.textContent))
+
+    // Вариант без алиаса всё равно склеивается с каноном по нормализации.
+    expect(vkusno).toHaveLength(1)
+    expect(vkusno[0].textContent).toContain('101 фото')
+    expect(polet).toHaveLength(1)
+    expect(polet[0].textContent).toContain('21 фото')
+    // Одиночная буква после дефиса значима: «Мегафон-М» — отдельная строка.
+    expect(megafon).toHaveLength(2)
+
+    wrapper.unmount()
+  })
+
   it('держит фразу отчёта нередактируемой: вводится только уточнение', async () => {
     const wrapper = await mountGrid()
 

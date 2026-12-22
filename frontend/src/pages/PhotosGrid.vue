@@ -2013,10 +2013,11 @@ function mergeSuggestions(items) {
 
     // Каноническое имя из справочника алиасов сильнее нормализации:
     // «Союз машиностроителей России» и его написания склеиваются вместе.
-    const canonical = String(item.canonical || '').trim().toLowerCase()
-    const key = canonical
-      ? `canonical:${canonical}`
-      : suggestionMergeKey(item.value)
+    // Сам канон тоже нормализуем: если у части вариантов алиаса ещё нет
+    // («Вкусно - и точка», «Полет»), они всё равно попадают в ту же строку,
+    // а «Мегафон-М» остаётся отдельным от «Мегафон».
+    const canonical = suggestionMergeKey(item.canonical)
+    const key = canonical || suggestionMergeKey(item.value)
     const hasUses = item.uses !== undefined && item.uses !== null
     const uses = hasUses ? Number(item.uses) || 0 : 0
     const existing = merged.get(key)
