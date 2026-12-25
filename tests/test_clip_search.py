@@ -379,13 +379,16 @@ def test_collect_similar_expands_pool_until_page_is_full(clip_index, monkeypatch
             for i in range(1, top_k + 1)
         ]
 
+    # Даты считаем от сегодняшнего дня: «в последнюю неделю» попадают только
+    # чётные номера, нечётные — заведомо вне окна. Жёсткие даты протухали.
+    recent = (date.today() - timedelta(days=1)).isoformat() + "T10:00:00"
+    old = (date.today() - timedelta(days=60)).isoformat() + "T10:00:00"
+
     def fake_enrich(matches):
         for match in matches:
             # В последнюю неделю попадают только чётные номера.
             match["taken_at"] = (
-                "2026-12-14T10:00:00"
-                if match["region_id"] % 2 == 0
-                else "2026-01-01T10:00:00"
+                recent if match["region_id"] % 2 == 0 else old
             )
         return matches
 

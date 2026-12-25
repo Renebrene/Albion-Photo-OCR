@@ -91,3 +91,10 @@ viewport. Для ручного smoke-test нужны авторизованны
 ## См. также
 
 - Мобильное PWA-приложение: `mobile/README.md`, `docs/mobile_pwa_complete_report.md`
+
+## Дополнение 2026-12-25
+
+- `_get_pool()` без `INGEST_DB_PASSWORD` больше не ждёт 60 с в
+  `_wait_for_db` — импорт API в тестах ~2 с вместо ~122 с.
+- Полные сьюты локально: бэкенд `pytest` — 1657 passed / 153 skipped
+  (~62 с), фронтенд `vitest` — 508 passed (64 файла).

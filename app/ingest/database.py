@@ -86,6 +86,13 @@ def _get_pool() -> ConnectionPool | None:
     if not _pool_enabled() or _pool_disabled_in_child:
         return None
 
+    # Без пароля подключение невозможно в принципе: не ждём 60 с в
+    # `_wait_for_db` на каждый заход (так юнит-тесты без БД и сервис с
+    # незаданным окружением падали в долгие ретраи ещё на импорте
+    # `app.api.repository`). get_connection ниже сразу упадёт на _conn_params.
+    if not os.getenv("INGEST_DB_PASSWORD"):
+        return None
+
     if _pool is None:
         with _pool_lock:
             if _pool is None:
