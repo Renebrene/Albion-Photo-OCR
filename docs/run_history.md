@@ -701,3 +701,32 @@ KB).
   (Wikidata) находит «Вкусно — и точка» и «Пятёрочка».
 - Тесты: `test_term_resolution` — 14 passed; фронтенд 508 passed,
   `npm run build` зелёная.
+
+## 25.12 — валидация sort и date_mode (422 вместо 500)
+
+- `GET /api/v1/photos?sort=hack|brand|category|size` падал с 500: проверка
+  ключа сортировки сидела после обращения к `repository.list_photos`, а там
+  неизвестный ключ бросал `ValueError`. Проверка перенесена в начало хендлера:
+  неизвестный ключ теперь 422 `unsupported sort key`; обращение к
+  репозиторию для такого sort больше не происходит.
+- `GET /v1/search/matches?date_mode=hack` падал с 500 из repository
+  (`date_mode must be 'upload' or 'capture'`); добавлен pattern
+  `^(upload|capture)$` на Query-параметр, как у остальных эндпоинтов.
+- Тесты: `test_photos_filters.py::test_unknown_sort_key_returns_422_not_500`
+  и `tests/test_search_matches.py::test_route_rejects_unknown_date_mode_with_422`
+  (7 passed в `tests/test_search_matches.py`).
+
+## 25.12 — сценарий ИИ-отчёта и поисковик (dry-run)
+
+- Фразы и варианты проверены через `POST /api/v1/jobs/assistant-report` +
+  опрос `GET /api/v1/jobs/assistant-report/{id}` (mode `dry_run`):
+  «Собри фотоотчет по пятерочке» → план с q `пятерочке`, count 777;
+  «Собри фотоотчет по пятерочке» + tag `пятерочка` → count 777,
+  plan tag `пятерочка`; «Собри фотоотчет за» → count 4215
+  (период из фильтра дат); «Собри фотоотчет по» → count 48501
+  (нет уточнения — все фото за период из фильтра).
+- Подсказки по ключевым написаниям: «мегафон-м» не склеивается с
+  «МегаФон», «вкусно и точно» → «Вкусно – и точка» (114 фото),
+  «т банк» → «Т БАНК», «тинькофф» не уходит в опечатку.
+- Интернет-поиск: Wikidata находит «Вкусно — и точка» и «Пятёрочка»;
+  DuckDuckGo/Wikidata — best effort, один провайдер недоступен не ломает ответ.

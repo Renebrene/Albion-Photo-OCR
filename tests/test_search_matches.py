@@ -122,3 +122,19 @@ def test_unknown_date_mode_is_rejected(monkeypatch):
 
     with pytest.raises(ValueError):
         repository.search_matches(query="Байков", date_mode="bogus")
+
+
+def test_route_rejects_unknown_date_mode_with_422():
+    """Query-параметр date_mode в /v1/search/matches должен отдавать 422
+    (FastAPI pattern), а не 500 из repository."""
+    from fastapi.testclient import TestClient
+
+    from app.api.main import app
+
+    client = TestClient(app, raise_server_exceptions=False)
+
+    response = client.get(
+        "/api/v1/search/matches", params={"q": "Байков", "date_mode": "bogus"}
+    )
+
+    assert response.status_code == 422

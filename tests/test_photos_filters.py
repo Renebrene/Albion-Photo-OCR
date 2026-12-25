@@ -668,3 +668,15 @@ def test_group_scope_keeps_unresolved_sub_bucket(monkeypatch):
     )
 
     assert seen["addresses"] == ["addr:unresolved:no_number"]
+
+
+def test_unknown_sort_key_returns_422_not_500():
+    """Раньше ключ передавался в repository.list_photos, который бросал
+    ValueError, и запрос падал с 500 вместо ожидаемого 422."""
+
+    response = client.get(
+        "/api/v1/photos", params={"limit": 5, "sort": "hack", "count": "0"}
+    )
+
+    assert response.status_code == 422
+    assert "unsupported sort key" in response.json()["detail"]

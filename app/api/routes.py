@@ -251,6 +251,15 @@ def list_photos(
 ):
     date_from, date_to = _date_params(date_from, date_to)
 
+    # Sort-ключ валидируем до обращения к репозиторию: repository.list_photos
+    # отбрасывает неизвестный ключ как ValueError, а здесь ответ должен быть
+    # 422, а не 500.
+    if sort not in repository.SORT_KEYS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unsupported sort key: {sort}",
+        )
+
     # A collection belongs to its owner; asking for somebody else's yields an
     # empty page rather than 404, so the response does not reveal that the id
     # exists. Only photo collections are valid here: address/client
@@ -335,12 +344,6 @@ def list_photos(
         order=order,
         group_addresses=group_addresses,
     )
-
-    if sort not in repository.SORT_KEYS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"unsupported sort key: {sort}",
-        )
 
     # The grid label («За период N фото») needs the size of the whole filtered
     # set, not just the loaded page. Count once, on the first page: subsequent
@@ -919,7 +922,7 @@ def search_matches(
     q: str = Query("", max_length=100),
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
-    date_mode: str = Query("upload"),
+    date_mode: str = Query("upload", pattern="^(upload|capture)$"),
     group: str | None = Query(
         None, pattern="^(screens|small|rostov|roads|cities)$"
     ),
@@ -937,9 +940,6 @@ def search_matches(
 
     if len(term) < 2:
         return {"names": [], "addresses": []}
-
-    if date_mode not in {"upload", "capture"}:
-        raise HTTPException(status_code=422, detail="date_mode must be 'upload' or 'capture'")
 
     return cache.cached(
         ("search-matches", term, date_from, date_to, date_mode, group),
