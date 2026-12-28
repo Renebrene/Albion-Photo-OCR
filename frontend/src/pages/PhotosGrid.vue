@@ -178,6 +178,13 @@ const isAdmin = computed(() => {
 
 const canSeeScores = isAdmin
 
+// Менеджеру в карточке «Похожих» оставляем только юридический адрес и дату
+// съёмки: бренд/клиент и дата загрузки — лишняя текстовая информация
+// (владелец, 28.12.2026).
+const similarManagerTextOnly = computed(
+  () => session.authEnabled && session.user?.role === 'Менеджер',
+)
+
 // Режим «Избранные фото»: панели адресов и клиентов скрываются и недоступны,
 // пока режим не снят (повторный пункт меню, «Обновить», перезагрузка).
 const favoritesActive = computed(() => Boolean(store.favoritesCollectionId))
@@ -6313,15 +6320,22 @@ function tagList(meta) {
                   {{ item.address || '—' }}
                 </div>
                 <div
+                  v-if="!similarManagerTextOnly"
                   class="text-caption text-grey-7 ellipsis-2-lines"
                   :title="item.brand || item.client || ''"
                 >
                   {{ item.brand || item.client || '—' }}
                 </div>
-                <div class="text-caption text-grey-8 q-mt-xs">
+                <div
+                  class="text-caption text-grey-8"
+                  :class="{ 'q-mt-xs': !similarManagerTextOnly }"
+                >
                   съёмка {{ day(item.taken_at) || '—' }}
                 </div>
-                <div class="text-caption text-grey-8">
+                <div
+                  v-if="!similarManagerTextOnly"
+                  class="text-caption text-grey-8"
+                >
                   загрузка {{ day(item.created_at) || '—' }}
                 </div>
                 <!-- Служебные данные кропа (номер вырезки и сходство) —

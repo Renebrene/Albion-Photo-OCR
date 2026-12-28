@@ -1,6 +1,8 @@
 // «Похожие»: служебные данные кропа (номер вырезки и сходство CLIP) видит
 // только администратор. Менеджер и гость получают карточку объявления без
 // внутренней механики поиска (владелец, 21.11.2026).
+// Менеджеру при этом оставляем только юрадрес и дату съёмки (владелец,
+// 28.12.2026).
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -111,12 +113,24 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(document.body.textContent).toContain('0.95')
   })
 
-  it('менеджер не видит ни номера кропа, ни сходства', async () => {
+  it('менеджер видит только адрес и дату съёмки, без бренда, загрузки и механики поиска', async () => {
     await mountGridWithRole('Менеджер')
 
-    expect(document.body.textContent).toContain('Тенет')
-    expect(document.body.textContent).not.toContain('кроп')
-    expect(document.body.textContent).not.toContain('0.95')
+    const text = document.body.textContent
+    expect(text).toContain('Нагибина M. пр-кт 19/1, A')
+    expect(text).toContain('съёмка 2026-11-20')
+    expect(text).not.toContain('Тенет')
+    expect(text).not.toContain('загрузка')
+    expect(text).not.toContain('кроп')
+    expect(text).not.toContain('0.95')
+  })
+
+  it('администратор по-прежнему видит бренд и дату загрузки', async () => {
+    await mountGridWithRole('Администратор')
+
+    const text = document.body.textContent
+    expect(text).toContain('Тенет')
+    expect(text).toContain('загрузка 2026-11-21')
   })
 
   it('заголовок показывает «найдено» рядом с «показано», «Выбрать все» берёт только показанные на бэкенде', async () => {
