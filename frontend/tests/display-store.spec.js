@@ -182,6 +182,7 @@ describe('display store', () => {
       rightPanelWidth: 340,
       sideListHeight: 300,
       lastFolders: {},
+      similarRankMode: 'client_brand',
     })
 
     display.reset()

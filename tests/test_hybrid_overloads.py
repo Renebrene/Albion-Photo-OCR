@@ -462,3 +462,45 @@ def test_cluster_anchor_abstains_without_fingerprint():
 
     assert ClusterAnchorOverload().decide(ctx) is not None
     assert ClusterAnchorOverload().decide(ctx2) is None
+
+
+def test_cluster_anchor_abstains_when_unique_plate_owner_candidate_confirms_other():
+    from app.hybrid.overloads import ClusterAnchorOverload
+
+    class _Item:
+        plate_address_ids = (208,)
+        plate_address_fingerprints = ("02_v33",)
+        candidates = [{"id": "02_v33", "score": 0.93}, {"id": "92_v36", "score": 0.92}]
+
+    ctx = _ctx(
+        [],
+        item=_Item(),
+        screen_fp_by_address={211: "92_v36"},
+        address_fps={211: ("92_v36",), 208: ("02_v33",)},
+        scope_candidate_scores={"92_v36": 0.92, "02_v33": 0.93},
+        series_majority_address_id=211,
+    )
+
+    assert ClusterAnchorOverload().decide(ctx) is None
+
+
+def test_cluster_anchor_decides_when_plate_owner_has_no_candidate():
+    from app.hybrid.overloads import ClusterAnchorOverload
+
+    class _Item:
+        plate_address_ids = (208,)
+        plate_address_fingerprints = ("02_v33",)
+        candidates = [{"id": "92_v36", "score": 0.92}]
+
+    ctx = _ctx(
+        [],
+        item=_Item(),
+        screen_fp_by_address={211: "92_v36"},
+        address_fps={211: ("92_v36",), 208: ("02_v33",)},
+        scope_candidate_scores={"92_v36": 0.92},
+        series_majority_address_id=211,
+    )
+
+    decision = ClusterAnchorOverload().decide(ctx)
+    assert decision is not None
+    assert decision.address_id == 211

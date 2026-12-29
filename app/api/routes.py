@@ -3095,6 +3095,7 @@ def visual_search(
     days: int = Query(0, ge=0, le=3650),
     offset: int = Query(0, ge=0),
     limit: int | None = Query(None, ge=1),
+    rank: str = Query("client_brand"),
 ):
     """Похожие кропы для региона или фото (модель не нужна, ~20 мс).
 
@@ -3103,6 +3104,9 @@ def visual_search(
     Количество найденных не ограничивается: без ``top_k``/``limit`` отдаётся
     вся выдача за период, ``total`` — её полное число для заголовка.
     ``offset``/``limit`` — страница для ленивой подгрузки по скроллу.
+    ``rank`` — порядок: ``client_brand`` (выше фото с доминирующим
+    клиентом/брендом среди совпадений score>=0.95, затем схожесть)
+    или ``score`` (только визуальная схожесть).
     """
 
     if (region_id is None) == (photo_id is None):
@@ -3111,6 +3115,8 @@ def visual_search(
         )
 
     _visual_validate(top_k, offset, limit)
+    if rank not in {"score", "client_brand"}:
+        rank = "client_brand"
 
     if photo_id is not None:
         photo_id = _validate_photo_id(photo_id)
@@ -3123,6 +3129,7 @@ def visual_search(
                 days=days,
                 offset=offset,
                 limit=limit,
+                rank=rank,
             )
         return clip_service.search_by_photo(
             photo_id,
@@ -3130,6 +3137,7 @@ def visual_search(
             days=days,
             offset=offset,
             limit=limit,
+            rank=rank,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=redact_paths(str(exc))) from exc
@@ -3148,6 +3156,7 @@ def visual_search_all_ids(
     photo_id: str | None = None,
     days: int = Query(0, ge=0, le=3650),
     limit: int | None = Query(None, ge=1),
+    rank: str = Query("client_brand"),
 ):
     """Серверное «Выбрать все» для «Похожих»: photo_id совпадений за период.
     limit — число уже показанных в сетке кропов-совпадений (загруженные
@@ -3163,9 +3172,16 @@ def visual_search_all_ids(
     if photo_id is not None:
         photo_id = _validate_photo_id(photo_id)
 
+    if rank not in {"score", "client_brand"}:
+        rank = "client_brand"
+
     try:
         return clip_service.all_similar_photo_ids(
-            photo_id=photo_id, region_id=region_id, days=days, limit=limit
+            photo_id=photo_id,
+            region_id=region_id,
+            days=days,
+            limit=limit,
+            rank=rank,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=redact_paths(str(exc))) from exc

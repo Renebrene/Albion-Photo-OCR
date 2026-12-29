@@ -191,8 +191,13 @@ async function afterAuth() {
     statsPoller.start()
   }
   // Стадию прогона опрашивает шапка: она видна на любой странице. Гостю
-  // число совпадений недоступно (нет jobs:read), но стадия показывается.
-  pipeline.start(() => ({ withMatched: canRunPipeline.value }))
+  // числа недоступны (нет jobs:read), но стадия показывается; менеджеру
+  // нужен прогресс текущего процесса.
+  const canSeeProgress =
+    !session.authEnabled
+    || session.user?.role === 'Администратор'
+    || session.user?.role === 'Менеджер'
+  pipeline.start(() => ({ withMatched: canSeeProgress }))
   booted.value = true
 
   // Шапка и подвал уже отрисованы: измеряем их и отдаём размер странице фото,
@@ -437,7 +442,11 @@ function toggleDark() {
         >
           <span v-if="pipeline.stageBusy || pipeline.active" class="blink-dot q-mr-xs" />
           <span class="ellipsis">
-            {{ pipeline.active ? 'Обновление базы: ' : '' }}{{ pipeline.stageLine || 'выполняется…' }}
+            {{
+              pipeline.stageLine
+                ? ((pipeline.active && pipeline.kind === 'pipeline' ? 'Обновление базы: ' : '') + pipeline.stageLine)
+                : (pipeline.sortLine || ((pipeline.active ? (pipeline.kind === 'pipeline' ? 'Обновление базы: ' : '') : '') + 'выполняется…'))
+            }}
             <q-tooltip>
               <div v-for="line in pipeline.stageDetails" :key="line">
                 {{ line }}

@@ -334,6 +334,107 @@ def test_hybrid_save_success_is_idempotent():
         save()  # must not raise on the duplicate (run, photo)
 
         assert hybrid_db.completed_photo_ids(hybrid_run_id) == {PROBE_PHOTO}
+
+        # Чистый вердикт HYBRID сохраняется отдельно от арбитражного финала:
+        # пересчёт/повтор сохраняет verdict и сбрасывает маркер арбитража.
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE public.hybrid_results "
+                    "SET hybrid_final_id = '99_v33', arbitrated_at = NOW() "
+                    "WHERE hybrid_run_id = %s AND photo_id = %s",
+                    (hybrid_run_id, PROBE_PHOTO),
+                )
+        save()
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT hybrid_verdict_id, hybrid_final_id, arbitrated_at "
+                    "FROM public.hybrid_results "
+                    "WHERE hybrid_run_id = %s AND photo_id = %s",
+                    (hybrid_run_id, PROBE_PHOTO),
+                )
+                verdict_id, final_id, arbitrated_at = cur.fetchone()
+        assert verdict_id == "78_v33"
+        assert final_id == "78_v33"
+        assert arbitrated_at is None
+    finally:
+        _cleanup()
+
+
+@requires_db
+def test_get_run_items_ignores_current_run_and_uses_raw_verdict():
+    _cleanup()
+    _ensure_photo()
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO public.dino_batches (
+                        run_type, status, total_count, completed_count, failed_count
+                    )
+                    VALUES ('NORMAL', 'DONE', 1, 1, 0)
+                    RETURNING batch_id
+                    """
+                )
+                batch_id = int(cur.fetchone()[0])
+                cur.execute(
+                    """
+                    INSERT INTO public.dino_runs (
+                        photo_id, run_type, status, batch_id
+                    )
+                    VALUES (%s, 'NORMAL', 'DONE', %s)
+                    RETURNING run_id
+                    """,
+                    (PROBE_PHOTO, batch_id),
+                )
+                dino_run_id = int(cur.fetchone()[0])
+                cur.execute(
+                    """
+                    INSERT INTO public.dino_candidates (
+                        run_id, rank, fingerprint_id, score,
+                        global_score, environment_score, color_score,
+                        spatial_score, best_image, best_image_score
+                    )
+                    SELECT %s, 1, f.fingerprint_id, 0.9, 0.9, 0.9, 0.9, 0.9, 0, 0.9
+                    FROM public.fingerprints f
+                    WHERE f.active
+                    LIMIT 1
+                    """,
+                    (dino_run_id,),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO public.hybrid_runs (
+                        dino_batch_id, status, total_count,
+                        completed_count, failed_count, started_at
+                    )
+                    VALUES (%s, 'DONE', 1, 1, 0, CURRENT_TIMESTAMP)
+                    RETURNING hybrid_run_id
+                    """,
+                    (batch_id,),
+                )
+                current_run = int(cur.fetchone()[0])
+                cur.execute(
+                    """
+                    INSERT INTO public.hybrid_results (
+                        hybrid_run_id, photo_id, dino_run_id,
+                        hybrid_original_id, hybrid_final_id, hybrid_changed,
+                        status, finished_at
+                    )
+                    VALUES (%s, %s, %s, '78_v33', '99_v33', TRUE, 'DONE', NOW())
+                    """,
+                    (current_run, PROBE_PHOTO, dino_run_id),
+                )
+
+        # У текущей строки нет hybrid_verdict_id (старый формат): нельзя
+        # брать её арбитражный финал как previous_final_id того же прогона.
+        items = hybrid_db.get_run_items(current_run)
+        current = next(item for item in items if item.photo_id == PROBE_PHOTO)
+        assert current.previous_final_id is None
+        assert current.plate_number is None
     finally:
         _cleanup()
 

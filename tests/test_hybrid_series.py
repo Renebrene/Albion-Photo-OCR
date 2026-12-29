@@ -462,3 +462,37 @@ def test_plate_series_corrections_does_not_transfer_across_bursts():
     ]
 
     assert plate_series_corrections(items) == {}
+
+
+def test_filename_family_breaks_on_long_gap():
+    """Большой разрыв (5 минут) рвёт адресную серию: номер не переносится."""
+
+    items = [
+        _named_frame("a", 0, "zorge", "Таганрогская 157 (1).JPG", plate="11530"),
+        _named_frame("b", 1, "zorge", "Таганрогская 157 (2).JPG", plate="11530"),
+        _named_frame("c", 2, "zorge", "Таганрогская 157 (3).JPG", plate="11530"),
+        _named_frame("d", 300, "other", "Таганрогская 157 (24).JPG"),
+    ]
+
+    assert series_consensus(items) == {}
+    assert plate_series_corrections(items) == {}
+
+
+def test_filename_family_keeps_short_pause_within_limit():
+    """Пауза 49 с (как «нагибина_19_Б») всё ещё внутри одной серии."""
+
+    items = [
+        _named_frame("a", 0, "zorge", "нагибина_19_Б_007.JPG", plate="7925"),
+        _named_frame("b", 49, "other", "нагибина_19_Б_008.JPG"),
+    ]
+
+    # Без номера у b, но серия из 2 голосов не консенсус; проверим перенос
+    # номера по короткой паузе на трёх кадрах.
+    items2 = [
+        _named_frame("a", 0, "zorge", "нагибина_19_Б_007.JPG", plate="7925"),
+        _named_frame("c", 49, "zorge", "нагибина_19_Б_009.JPG", plate="7925"),
+        _named_frame("b", 50, "other", "нагибина_19_Б_008.JPG"),
+    ]
+
+    assert plate_series_corrections(items2) == {}
+    assert series_consensus(items2) == {"b": "zorge"}

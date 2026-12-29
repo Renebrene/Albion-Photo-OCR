@@ -57,7 +57,9 @@ def suspected_photos(cur) -> dict[str, int | None]:
         """
         WITH latest AS (
             SELECT DISTINCT ON (photo_id)
-                   photo_id, hybrid_run_id, dino_run_id, hybrid_final_id
+                   photo_id, hybrid_run_id, dino_run_id,
+                   COALESCE(hybrid_verdict_id, hybrid_final_id)
+                       AS hybrid_final_id
             FROM public.hybrid_results
             WHERE status = 'DONE'
             ORDER BY photo_id, finished_at DESC NULLS LAST, hybrid_run_id DESC
@@ -128,7 +130,8 @@ def main() -> int:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT photo_id, hybrid_final_id
+                    SELECT photo_id,
+                           COALESCE(hybrid_verdict_id, hybrid_final_id)
                     FROM public.hybrid_results
                     WHERE hybrid_run_id = %s AND status = 'DONE'
                     """,

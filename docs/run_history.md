@@ -815,3 +815,40 @@ KB).
   deep-scan без кропа при следующем прогоне OCR.
 - Тесты: 1685 passed, 153 skipped (backend), 509 passed (frontend vitest), vite
   build зелёная.
+
+
+## 30.12 — «Похожие»: доминирующий клиент/бренд среди score >= 0.95 и переключатель rank
+
+- Ранжирование «Похожих» в режиме `rank=client_brand` (по умолчанию):
+  доминирующие клиент и бренд определяются по совпадениям со score >= 0.95
+  (`RERANK_TOP_SCORE`), а не по полям исходного фото `photo_qwen`; затем по
+  ним ранжируется вся выдача (оба поля > бренд > клиент, внутри группы —
+  CLIP). Если среди score >= 0.95 клиента/бренда нет — чистый CLIP.
+  Переключатель «По рейтингу схожести» / «По совпадению клиент/бренд» в
+  настройках отображения (доступен всем ролям), пробрасывается в
+  `/v1/search/visual` и `/v1/search/visual/all-ids` (включая «Выбрать все»).
+- При дата-фильтре пул расширяется не только до заполнения страницы, но и
+  пока в пуле есть совпадения score >= 0.95 (или пока не исчерпан индекс).
+- Обновлены тесты `tests/test_clip_search.py`, `frontend/tests/display-store.spec.js`
+  (новый ключ `similarRankMode`), `docs/clip_search.txt`.
+
+## 30.12 — HYBRID/арбитраж: чистый вердикт, серии по паузе, защита уникального владельца
+
+- Добавлена колонка `hybrid_results.hybrid_verdict_id` (schema/073): сырой
+  вердикт `hybrid_one` отдельно от арбитражного `hybrid_final_id`. Ранние
+  источники (серии, overload-контексты, `previous_final_id`, `latest_finals`,
+  scripts) читают `COALESCE(hybrid_verdict_id, hybrid_final_id)`. `save_success`
+  пишет verdict и сбрасывает `arbitrated_at`.
+- `get_run_items` берёт `previous_final_id` только из другого прогона —
+  арбитраж не самоподтверждает прошлый финал. `arbitrate_run` ставит
+  `idle_in_transaction_session_timeout = '30min'` на свою транзакцию.
+- Серии (`app/hybrid/series.py`): разрыв кириллических адресных семейств
+  паузой > 60 c (`SERIES_FAMILY_GAP_SECONDS`), `plate:`-серии не рвутся,
+  камерные/безымянные — 10 c.
+- Overload-правила не перебивают уникального владельца таблички, если его
+  слепок есть среди кандидатов DINO и правило уводит в другой адрес.
+- `set_numbering_override` и `arbitration._insert_numbering_address`
+  перепривязывают только `source='numbering'`, `manual`/`legacy` не трогают.
+- Пересчитаны прогоны 50 и 51 (`hybrid_one → save_success → finish_run →
+  arbitrate_run`); для массового переарбитража — `scripts/rearbitrate_all.py`.
+- Обновлён `docs/sorting_numbering_hybrid.md`.

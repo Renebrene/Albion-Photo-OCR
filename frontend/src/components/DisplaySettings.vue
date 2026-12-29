@@ -8,6 +8,7 @@ import { confirmDialog } from '../composables/confirmDialog'
 import {
   DOWNLOAD_NAME_MODES,
   LIST_FIELDS,
+  SIMILAR_RANK_MODES,
   TILE_COUNTS,
   useDisplayStore,
 } from '../stores/display'
@@ -121,6 +122,27 @@ async function resetDisplay() {
         номер (из имени файла, а если его нет — порядковый в выгрузке). У фото
         без сопоставленного адреса имя остаётся исходным. Справочник адресов —
         раздел «Адреса» в техническом разделе.
+      </div>
+    </div>
+
+    <div>
+      <div class="text-subtitle2">Похожие фото: порядок</div>
+      <q-select
+        v-model="display.similarRankMode"
+        :options="SIMILAR_RANK_MODES"
+        dense
+        outlined
+        emit-value
+        map-options
+        option-label="label"
+        option-value="value"
+        class="q-mt-xs"
+        style="max-width: 340px"
+      />
+      <div class="text-caption text-grey">
+        «По рейтингу схожести» — как нашёл CLIP. «По совпадению клиент/бренд» —
+        выше фото с клиентом/брендом, которые доминируют среди самых похожих
+        совпадений (score ≥ 0.95), внутри — по схожести.
       </div>
     </div>
 

@@ -342,8 +342,8 @@ const mediaStageText = computed(() => {
 const manualQwenText = computed(() => {
   if (manualStage.value !== 'describing') return ''
   if (manualQwenRunning.value) return `Распознаётся… ${qwenElapsedSeconds.value} с`
-  if (qwenElapsedSeconds.value > 0) return `QWEN завершил за ${qwenElapsedSeconds.value} с`
-  return 'В очереди QWEN…'
+  if (qwenElapsedSeconds.value > 0) return `Описание готово за ${qwenElapsedSeconds.value} с`
+  return 'В очереди на описание…'
 })
 // По умолчанию — дата съёмки за последнюю неделю (решение владельца):
 // свежие съёмки видны сразу, а переключатель «Дата загрузки / съёмки»
@@ -3740,7 +3740,7 @@ async function open(photo) {
 }
 
 /**
- * Похожие объявления (CLIP по кропам щитов): берём первый кроп фото,
+ * Похожие фото (CLIP по кропам щитов): берём первый кроп фото,
  * показываем сетку совпадений. Диапазон дат съёмки переключается в шапке;
  * отмеченные чекбоксами фото уходят в «Избранное» грида.
  */
@@ -3784,6 +3784,7 @@ async function loadSimilar() {
       similarRange.value.days,
       0,
       SIMILAR_PAGE,
+      display.similarRankMode,
     )
     similarItems.value = result.matches || []
     similarTotal.value =
@@ -3816,6 +3817,7 @@ async function loadMoreSimilar() {
       similarRange.value.days,
       similarItems.value.length,
       SIMILAR_PAGE,
+      display.similarRankMode,
     )
     const seen = new Set(similarItems.value.map((item) => item.region_id))
     for (const item of result.matches || []) {
@@ -3847,6 +3849,14 @@ function cycleSimilarRange() {
   similarChecked.value = {}
   if (similarOpen.value) loadSimilar()
 }
+
+watch(
+  () => display.similarRankMode,
+  () => {
+    similarChecked.value = {}
+    if (similarOpen.value) loadSimilar()
+  },
+)
 
 function toggleSimilarCheck(item) {
   const next = { ...similarChecked.value }
@@ -3886,6 +3896,7 @@ async function selectAllSimilar() {
       similarPhotoId.value,
       similarRange.value.days,
       similarItems.value.length,
+      display.similarRankMode,
     )
     const next = {}
 
@@ -5068,7 +5079,7 @@ function tagList(meta) {
                     <q-tooltip>
                       {{
                         photo.has_billboard_crop
-                          ? 'Похожие объявления'
+                          ? 'Похожие фото'
                           : 'Щит не найден — искать похожие не по чему'
                       }}
                     </q-tooltip>
@@ -5672,7 +5683,7 @@ function tagList(meta) {
             <q-tooltip>
               {{
                 current?.has_billboard_crop
-                  ? 'Похожие объявления (визуальный поиск)'
+                  ? 'Похожие фото (визуальный поиск)'
                   : 'Щит не найден — искать похожие не по чему'
               }}
             </q-tooltip>
@@ -5756,24 +5767,8 @@ function tagList(meta) {
                     </q-btn>
                   </div>
                   <div>{{ info?.legal_address || '—' }}</div>
-                  <template v-if="details?.address_override">
-                    <q-badge
-                      color="orange"
-                      :label="addressOverrideLabel(details.address_override)"
-                      class="q-mt-xs"
-                    />
-                    <div class="text-caption text-grey-7">
-                      Когда: {{ addressOverrideTimestamp(details.address_override.updated_at) }}
-                    </div>
-                    <div class="text-caption text-grey-7">
-                      Кто: не записан
-                      <span v-if="details.address_override.source === 'numbering' && details.address_override.plate_number">
-                        · номер {{ details.address_override.plate_number }}
-                      </span>
-                    </div>
-                  </template>
                   <div
-                    v-else-if="!info?.legal_address"
+                    v-if="!info?.legal_address && !details?.address_override"
                     class="text-caption text-grey-6"
                   >
                     Справочник адресов ещё не подключён.
@@ -5804,7 +5799,7 @@ function tagList(meta) {
 
                 <!-- QWEN status: grey НЕТ, red !!!, orange ..., green ЕСТЬ -->
                 <div class="row items-center q-gutter-xs q-mt-sm">
-                  <div class="text-caption text-grey">QWEN</div>
+                  <div class="text-caption text-grey">Описание</div>
                   <q-badge
                     :color="qwenStatus(qwen).color"
                     :label="qwenStatus(qwen).label"
@@ -5841,7 +5836,7 @@ function tagList(meta) {
                         >
                           <q-item-section>
                             Локально
-                            <span v-if="qwenModels.ollama" class="text-grey-7">
+                            <span v-if="isAdmin && qwenModels.ollama" class="text-grey-7">
                               ({{ qwenModels.ollama }})
                             </span>
                           </q-item-section>
@@ -5853,7 +5848,7 @@ function tagList(meta) {
                         >
                           <q-item-section>
                             В облаке
-                            <span v-if="qwenModels.openai" class="text-grey-7">
+                            <span v-if="isAdmin && qwenModels.openai" class="text-grey-7">
                               ({{ qwenModels.openai }})
                             </span>
                           </q-item-section>
@@ -5869,7 +5864,7 @@ function tagList(meta) {
                       </q-list>
                     </q-menu>
                   </q-btn>
-                  <span v-if="qwen?.qwen_model" class="text-caption text-grey">
+                  <span v-if="isAdmin && qwen?.qwen_model" class="text-caption text-grey">
                     {{ qwen.qwen_model }}
                     <template v-if="qwen.qwen_time_sec">
                       · {{ qwen.qwen_time_sec.toFixed(1) }} c
@@ -5952,7 +5947,7 @@ function tagList(meta) {
                 </q-expansion-item>
 
                 <div v-if="!qwen" class="text-caption text-grey q-mt-md">
-                  QWEN-метаданных нет.
+                  Описания нет.
                 </div>
 
                 <div v-if="current?.source_directory" class="q-mt-md text-caption text-grey-7 ellipsis" :title="current.source_directory">
@@ -6272,7 +6267,7 @@ function tagList(meta) {
       </q-card>
     </q-dialog>
 
-    <!-- Похожие объявления (CLIP): сетка совпадений для открытого фото.
+    <!-- Похожие фото (CLIP): сетка совпадений для открытого фото.
          Диапазон дат съёмки — циклом; отмеченные фото уходят в «Избранное».
          Score видит только администратор (владелец, 18.11.2026). -->
     <q-dialog v-model="similarOpen">
@@ -6287,7 +6282,7 @@ function tagList(meta) {
         <q-card-section class="row items-center similar-head">
           <div class="col">
             <div class="text-subtitle1">
-              Похожие объявления
+              Похожие фото
               <span class="text-caption text-grey-7">
                 (найдено {{ similarTotal ?? similarItems.length }} · показано
                 {{ similarItems.length }} · отмечено {{ similarCheckedCount }})
@@ -6628,7 +6623,7 @@ function tagList(meta) {
   font-weight: 600;
 }
 
-/* Похожие объявления: карточка — flex-колонка фиксированной максимальной
+/* Похожие фото: карточка — flex-колонка фиксированной максимальной
    высоты. Шапка и нижняя панель с кнопками не сжимаются, прокручивается
    только тело, поэтому «Выбрать все» (после него в панели появляется поле
    названия избранного) не выдавливает кнопки за пределы диалога

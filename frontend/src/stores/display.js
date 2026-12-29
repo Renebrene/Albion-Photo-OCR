@@ -72,6 +72,20 @@ function normaliseDownloadNameMode(value) {
     : DEFAULT_DOWNLOAD_NAME_MODE
 }
 
+// Ранжирование результатов «Похожие фото» (CLIP): по умолчанию — по
+// визуальной схожести (score). Альтернатива — поднимать выше фото с тем же
+// клиентом/брендом, что у исходного кадра (теги — вторичный признак).
+export const SIMILAR_RANK_MODES = [
+  { value: 'score', label: 'По рейтингу схожести' },
+  { value: 'client_brand', label: 'По совпадению клиент/бренд' },
+]
+
+function normaliseSimilarRankMode(value) {
+  return SIMILAR_RANK_MODES.some((option) => option.value === value)
+    ? value
+    : DEFAULT_SIMILAR_RANK_MODE
+}
+
 // Как складываются адреса и клиенты (владелец, 20.11.2026): переключатель
 // ○/△/□ заменён двумя чекбоксами в заголовках панелей — «Адреса» (△),
 // «Клиенты/бренд» (□); оба отмечены — объединение (○). Снять оба нельзя:
@@ -93,6 +107,7 @@ const DEFAULT_LIST_FIELDS = ['filename', 'address', 'client']
 const DEFAULT_TILE_SHOW_ADDRESS_NAME = true
 const DEFAULT_TILE_SHOW_FILENAME = true
 const DEFAULT_DOWNLOAD_NAME_MODE = 'filename'
+const DEFAULT_SIMILAR_RANK_MODE = 'client_brand'
 // The side panels of the photo page (addresses/collections on the left,
 // clients/collections on the right). Each can be collapsed to the edge; the
 // floating edge button brings it back.
@@ -164,6 +179,7 @@ export const useDisplayStore = defineStore('display', () => {
   const tileColumns = ref(DEFAULT_TILE_COLUMNS)
   const listFields = ref([...DEFAULT_LIST_FIELDS])
   const downloadNameMode = ref(DEFAULT_DOWNLOAD_NAME_MODE)
+  const similarRankMode = ref(DEFAULT_SIMILAR_RANK_MODE)
   const tileShowFilename = ref(DEFAULT_TILE_SHOW_FILENAME)
   // Короткое имя адреса в плитке. Включено — короткое (simple_address),
   // выключено — юридическое (legal_address). Имя файла — отдельная настройка.
@@ -304,6 +320,7 @@ export const useDisplayStore = defineStore('display', () => {
     }
 
     downloadNameMode.value = normaliseDownloadNameMode(saved.downloadNameMode)
+    similarRankMode.value = normaliseSimilarRankMode(saved.similarRankMode)
 
     addressClientMode.value = ADDRESS_CLIENT_MODES.some(
       (option) => option.value === saved.addressClientMode,
@@ -414,6 +431,7 @@ export const useDisplayStore = defineStore('display', () => {
       tileColumns: tileColumns.value,
       listFields: [...listFields.value],
       downloadNameMode: downloadNameMode.value,
+      similarRankMode: similarRankMode.value,
       tileShowFilename: tileShowFilename.value,
       tileShowAddressName: tileShowAddressName.value,
       dateFilterMode: dateFilterMode.value,
@@ -680,6 +698,7 @@ export const useDisplayStore = defineStore('display', () => {
     tileColumns.value = DEFAULT_TILE_COLUMNS
     listFields.value = [...DEFAULT_LIST_FIELDS]
     downloadNameMode.value = DEFAULT_DOWNLOAD_NAME_MODE
+    similarRankMode.value = DEFAULT_SIMILAR_RANK_MODE
     tileShowFilename.value = DEFAULT_TILE_SHOW_FILENAME
     tileShowAddressName.value = DEFAULT_TILE_SHOW_ADDRESS_NAME
     dateFilterMode.value = 'capture'
@@ -720,6 +739,7 @@ export const useDisplayStore = defineStore('display', () => {
     tileColumns,
     listFields,
     downloadNameMode,
+    similarRankMode,
     tileShowFilename,
     tileShowAddressName,
     dateFilterMode,

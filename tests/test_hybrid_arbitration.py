@@ -512,7 +512,8 @@ def test_arbitrate_run_shared_two_side_number_without_fingerprints_inserts_side_
     assert params == ("PH_shared", 10, "7391")
     assert "source='numbering'" in sql.replace("'numbering'", "'numbering'") or "'numbering'" in sql
     assert "VALUES (%s, %s, 'numbering', %s)" in sql
-    assert "ON CONFLICT (photo_id) DO NOTHING" in sql
+    assert "ON CONFLICT (photo_id) DO UPDATE" in sql
+    assert "source = 'numbering'" in sql
     assert result["side_a_fallbacks"] == 1
 
 
@@ -594,7 +595,8 @@ def test_non_video_screen_number_overrides_disagreeing_fingerprints(monkeypatch)
     sql, params = inserts[0]
     assert params == ("PH_numbered", 2127, "4138")
     assert "VALUES (%s, %s, 'numbering', %s)" in sql
-    assert "ON CONFLICT (photo_id) DO NOTHING" in sql
+    assert "ON CONFLICT (photo_id) DO UPDATE" in sql
+    assert "source = 'numbering'" in sql
     assert result["side_a_fallbacks"] == 1
 
 

@@ -389,10 +389,15 @@ def get_run_items(
                       AND pr.plate_number IS NOT NULL
                 ) AS plates ON TRUE
                 LEFT JOIN LATERAL (
-                    SELECT h.hybrid_final_id
+                    SELECT COALESCE(h.hybrid_verdict_id, h.hybrid_final_id)
+                               AS hybrid_final_id
                     FROM public.hybrid_results AS h
                     WHERE h.photo_id = r.photo_id
                       AND h.status = 'DONE'
+                      -- Прошлый вердикт только из ДРУГОГО прогона: текущий
+                      -- прогон не должен подтверждать сам себя (и тем более
+                      -- прошлый арбитражный финал этого же прогона).
+                      AND h.hybrid_run_id <> %s
                     ORDER BY h.finished_at DESC NULLS LAST,
                              h.hybrid_run_id DESC
                     LIMIT 1
@@ -407,7 +412,7 @@ def get_run_items(
                          p.filename ASC,
                          p.photo_id ASC
                 """,
-                (dino_batch_id,),
+                (hybrid_run_id, dino_batch_id),
             )
 
             runs = cur.fetchall()
@@ -833,6 +838,7 @@ def save_success(
                     dino_run_id,
                     hybrid_original_id,
                     hybrid_final_id,
+                    hybrid_verdict_id,
                     hybrid_changed,
                     hybrid_old_score,
                     hybrid_score,
@@ -844,13 +850,14 @@ def save_success(
                     finished_at
                 )
                 VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     'DONE', NULL, %s, CURRENT_TIMESTAMP
                 )
                 ON CONFLICT (hybrid_run_id, photo_id) DO UPDATE SET
                     dino_run_id = EXCLUDED.dino_run_id,
                     hybrid_original_id = EXCLUDED.hybrid_original_id,
                     hybrid_final_id = EXCLUDED.hybrid_final_id,
+                    hybrid_verdict_id = EXCLUDED.hybrid_verdict_id,
                     hybrid_changed = EXCLUDED.hybrid_changed,
                     hybrid_old_score = EXCLUDED.hybrid_old_score,
                     hybrid_score = EXCLUDED.hybrid_score,
@@ -858,6 +865,7 @@ def save_success(
                     hybrid_neighbors = EXCLUDED.hybrid_neighbors,
                     status = 'DONE',
                     error_message = NULL,
+                    arbitrated_at = NULL,
                     hybrid_time_sec = EXCLUDED.hybrid_time_sec,
                     finished_at = CURRENT_TIMESTAMP
                 """,
@@ -866,6 +874,7 @@ def save_success(
                     photo_id,
                     dino_run_id,
                     hybrid_original_id,
+                    hybrid_final_id,
                     hybrid_final_id,
                     bool(hybrid_changed),
                     hybrid_old_score,

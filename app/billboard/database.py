@@ -365,19 +365,24 @@ def set_numbering_override(
     Присвоить адрес по номеру, не перетирая ручную правку.
 
     `photo_address_overrides` — та же таблица, что и ручной выбор адреса в
-    карточке фото; поэтому `ON CONFLICT DO NOTHING` сохраняет приоритет
-    человека над автоматикой. `source`/`plate_number` отличают автоматику
-    режима «только нумерация» от ручной правки.
+    карточке фото; поэтому обновляем только автоматическую строку
+    (`source='numbering'`), а `manual`/`legacy` сохраняют приоритет человека.
+    `source`/`plate_number` отличают автоматику режима «только нумерация»
+    от ручной правки.
     """
 
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO public.photo_address_overrides
+                INSERT INTO public.photo_address_overrides AS o
                     (photo_id, address_id, source, plate_number)
                 VALUES (%s, %s, 'numbering', %s)
-                ON CONFLICT (photo_id) DO NOTHING
+                ON CONFLICT (photo_id) DO UPDATE
+                SET address_id = EXCLUDED.address_id,
+                    plate_number = EXCLUDED.plate_number,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE o.source = 'numbering'
                 """,
                 (photo_id, int(address_id), plate_number),
             )

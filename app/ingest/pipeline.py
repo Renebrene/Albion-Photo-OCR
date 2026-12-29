@@ -38,6 +38,14 @@ def taken_at_date(taken_at: object) -> date | None:
         return None
 
 
+def _fallback_taken_at(taken_at: object) -> str | None:
+    """Use ingestion (upload) time when EXIF capture date is missing."""
+
+    if taken_at:
+        return str(taken_at)
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
 def default_workers() -> int:
     """Use half of the available logical CPU threads."""
     cpu_count = os.cpu_count() or 1
@@ -85,7 +93,7 @@ def process_file(path: str | Path) -> PhotoRecord:
         width=integrity["width"],
         height=integrity["height"],
         size_bytes=integrity["size_bytes"],
-        taken_at=integrity["taken_at"],
+        taken_at=_fallback_taken_at(integrity["taken_at"]),
     )
 
 

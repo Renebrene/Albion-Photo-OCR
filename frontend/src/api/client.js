@@ -877,19 +877,21 @@ export function searchVisual(regionId, topK = null, days = 0, offset = 0, limit 
   return getJson(`${BASE}/v1/search/visual?${params}`)
 }
 
-export function searchVisualByPhoto(photoId, topK = null, days = 0, offset = 0, limit = null) {
+export function searchVisualByPhoto(photoId, topK = null, days = 0, offset = 0, limit = null, rank = 'client_brand') {
   const params = new URLSearchParams({ photo_id: photoId, days: String(days) })
   if (topK !== null && topK !== undefined) params.set('top_k', String(topK))
   if (offset) params.set('offset', String(offset))
   if (limit !== null && limit !== undefined) params.set('limit', String(limit))
+  if (rank) params.set('rank', String(rank))
   return getJson(`${BASE}/v1/search/visual?${params}`)
 }
 
 // Серверное «Выбрать все» в «Похожих»: все совпадения за период до конца,
 // независимо от загруженных страниц пагинации.
-export function fetchAllSimilarPhotoIds(photoId, days = 0, limit = null) {
+export function fetchAllSimilarPhotoIds(photoId, days = 0, limit = null, rank = 'client_brand') {
   const params = new URLSearchParams({ photo_id: photoId, days: String(days) })
   if (Number.isFinite(limit) && limit > 0) params.set('limit', String(limit))
+  if (rank) params.set('rank', String(rank))
   return getJson(`${BASE}/v1/search/visual/all-ids?${params}`)
 }
 

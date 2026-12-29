@@ -547,14 +547,27 @@ def _insert_numbering_address(
     address_id: int,
     plate_number: str,
 ) -> bool:
-    """Insert automatic `numbering`, preserving any existing human/legacy choice."""
+    """Insert automatic `numbering`, preserving any existing human/legacy choice.
+
+    Устаревшая автоматическая строка (`source='numbering'`, например от
+    прошлого прогона с неверным владельцем номера) перепривязывается к
+    актуальному адресу; ручные (`manual`/`legacy`) не перезаписываются.
+    """
 
     cur.execute(
         """
         INSERT INTO public.photo_address_overrides
             (photo_id, address_id, source, plate_number)
         VALUES (%s, %s, 'numbering', %s)
-        ON CONFLICT (photo_id) DO NOTHING
+        ON CONFLICT (photo_id) DO UPDATE
+        SET address_id = EXCLUDED.address_id,
+            plate_number = EXCLUDED.plate_number,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE public.photo_address_overrides.source = 'numbering'
+          AND (
+                public.photo_address_overrides.address_id <> EXCLUDED.address_id
+             OR public.photo_address_overrides.plate_number IS DISTINCT FROM EXCLUDED.plate_number
+          )
         """,
         (photo_id, int(address_id), plate_number),
     )
@@ -663,7 +676,8 @@ def arbitrate_run(
             )
             cur.execute(
                 """
-                SELECT photo_id, hybrid_final_id
+                SELECT photo_id,
+                       COALESCE(hybrid_verdict_id, hybrid_final_id)
                 FROM public.hybrid_results
                 WHERE hybrid_run_id = %s AND status = 'DONE'
                 """,
@@ -689,7 +703,18 @@ def arbitrate_run(
                 )
                 disputed_ids = {str(row[0]) for row in cur.fetchall()}
 
-            series_diag = series_diagnostic(items, finals)
+            # Внутри текущего прогона previous_final_id для серийных проверок
+            # должен быть чистым вердиктом HYBRID (а не прошлым арбитражным
+            # финалом из той же строки, который сам себя подтверждал).
+            raw_finals = {
+                str(item.photo_id): (
+                    finals.get(str(item.photo_id))
+                    if finals.get(str(item.photo_id)) is not None
+                    else item.previous_final_id
+                )
+                for item in items
+            }
+            series_diag = series_diagnostic(items, raw_finals)
 
             # Overload-правила адресов («дабл» и подобные): контекст строится
             # по геометрии табличек и цвету серии; сбой обогащения означает
@@ -714,7 +739,8 @@ def arbitrate_run(
             if item_photo_ids:
                 cur.execute(
                     """
-                    SELECT DISTINCT ON (photo_id) photo_id, hybrid_final_id
+                    SELECT DISTINCT ON (photo_id) photo_id,
+                           COALESCE(hybrid_verdict_id, hybrid_final_id)
                     FROM public.hybrid_results
                     WHERE status = 'DONE' AND photo_id = ANY(%s)
                     ORDER BY photo_id,
@@ -778,6 +804,20 @@ def arbitrate_run(
                     decision = overloads_module.decide_with_overloads(
                         ctx, enabled=enabled_overloads
                     )
+                    if decision is not None:
+                        # Подтверждённый номером единственный владелец важнее
+                        # overload-правила: его слепок есть среди кандидатов,
+                        # а правило уводит в другой адрес.
+                        owner_ids = tuple(item.plate_address_ids or ())
+                        owner_fps = set(item.plate_address_fingerprints or ())
+                        candidate_ids = set(_candidate_scores(item))
+                        if (
+                            len(owner_ids) == 1
+                            and owner_fps
+                            and owner_fps & candidate_ids
+                            and decision.final_fingerprint_id not in owner_fps
+                        ):
+                            decision = None
                     if decision is not None:
                         overload_decided = True
                         verdict["final_fingerprint_id"] = (
@@ -875,6 +915,25 @@ def arbitrate_run(
                         )
                     side_a_fallbacks += int(inserted)
                     verdict["numbering_address_id"] = numbering_address_id
+                    verdict["numbering_inserted"] = inserted
+
+                # Уникальный владелец таблички: его адрес должен быть и
+                # автоматическим override. Перепривязываем устаревшую
+                # numbering-строку прошлого прогона (ручные не трогаем),
+                # даже если overload/plate уже не решал это фото.
+                elif (
+                    not dry_run
+                    and item.plate_number
+                    and len(plate_address_ids) == 1
+                ):
+                    inserted = _insert_numbering_address(
+                        cur,
+                        photo_id=photo_id,
+                        address_id=plate_address_ids[0],
+                        plate_number=item.plate_number,
+                    )
+                    side_a_fallbacks += int(inserted)
+                    verdict["numbering_address_id"] = plate_address_ids[0]
                     verdict["numbering_inserted"] = inserted
 
                 verdict.update(series_diag.get(photo_id) or {})

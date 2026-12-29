@@ -15,6 +15,7 @@ scheme. Running it without the migration fails loudly in
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 from app.ingest.identity import create_identity
@@ -59,7 +60,7 @@ def process_file_metadata(path: str | Path):
             width=integrity["width"],
             height=integrity["height"],
             size_bytes=integrity["size_bytes"],
-            taken_at=integrity["taken_at"],
+            taken_at=integrity["taken_at"] or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
 
     # Incomplete metadata: the only trustworthy identity is the content SHA.
@@ -86,5 +87,5 @@ def process_file_metadata(path: str | Path):
         width=deep["width"],
         height=deep["height"],
         size_bytes=deep["size_bytes"],
-        taken_at=deep["taken_at"],
+        taken_at=deep["taken_at"] or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )

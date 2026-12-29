@@ -75,8 +75,8 @@ class FakeCursor:
         ]
 
     def fetchone(self):
-        # QWEN-поля фото запроса: в базовом сценарии их нет (приоритет не
-        # меняет порядок CLIP; отдельные тесты подменяют _query_qwen_fields).
+        # Базовый сценарий без данных QWEN: доминирующие клиент/бренд
+        # отсутствуют, порядок — по CLIP.
         if "FROM public.photo_qwen" in (self._sql or ""):
             return None
         return (len(ENRICH_ROWS),)
@@ -760,50 +760,76 @@ def test_similarity_threshold_is_configurable_with_hard_floor(clip_index, monkey
 # ---------------------------------------------------------------------------
 
 
-def test_qwen_priority_puts_same_brand_above_closer_clip(clip_index, monkeypatch):
-    """Совпадение с тем же QWEN-брендом идёт выше более близкого по CLIP:
-    r3 (score 0.8, бренд Gucci) перед r2 (score 1.0, бренда нет)."""
+def test_qwen_priority_uses_dominant_client_brand_from_top_matches(monkeypatch):
+    """Доминирующие клиент/бренд берутся из совпадений score >= 0.95, затем
+    по ним ранжируется вся выдача: r4 (score 0.8, тот же клиент+бренд) выше
+    более близкого по CLIP r3 (score 0.9, без совпадения), но ниже r2
+    (score 0.99, тоже клиент+бренд)."""
 
-    monkeypatch.setattr(
-        service,
-        "_query_qwen_fields",
-        lambda photo_id: {
-            "client": "мегаоптика",
-            "brand": "gucci",
-            "description": set(),
-            "category": "",
-        },
-    )
+    matches_base = [
+        {"region_id": 1, "photo_id": "PH_" + "a" * 24, "crop_path": "", "score": 1.0},
+        {"region_id": 2, "photo_id": "PH_" + "b" * 24, "crop_path": "", "score": 0.99},
+        {"region_id": 3, "photo_id": "PH_" + "c" * 24, "crop_path": "", "score": 0.9},
+        {"region_id": 4, "photo_id": "PH_" + "d" * 24, "crop_path": "", "score": 0.8},
+    ]
+
+    def fake_search(vector, top_k, exclude_photo_id=None):
+        return [dict(m) for m in matches_base[:top_k]]
 
     def annotate(matches):
         for match in matches:
-            if match["region_id"] == 3:
-                match.update(
-                    client="МегаОптика",
-                    brand="GUCCI",
-                    description="Реклама очков Gucci и оптики.",
-                )
+            if match["region_id"] == 1:
+                match.update(client="МегаОптика", brand=None, description="")
             elif match["region_id"] == 2:
+                match.update(client="МегаОптика", brand="GUCCI", description="")
+            elif match["region_id"] == 3:
                 match.update(client="Другой клиент", brand=None, description="")
+            elif match["region_id"] == 4:
+                match.update(client="мегаоптика", brand="gucci", description="")
         return matches
 
+    service._state.rows = [{} for _ in range(4)]
+    service._state.by_photo_positions = {}
+    monkeypatch.setattr(service, "_search", fake_search)
     monkeypatch.setattr(service, "_enrich", annotate)
 
-    result = service.search_by_region(1, top_k=10)
-    assert [m["region_id"] for m in result["matches"]] == [3, 2]
-    # total не зависит от приоритета — те же 2 совпадения выше порога.
-    assert result["total"] == 2
+    ranked = service._collect_similar([1.0, 0.0], days=0, needed=4)
+    assert [m["region_id"] for m in ranked] == [2, 4, 1, 3]
 
-    # «Выбрать все» идёт в том же порядке и с limit=1 берёт только r3.
-    ids = service.all_similar_photo_ids(
-        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0, limit=1
+    # Переключатель rank="score" — чистая визуальная схожесть.
+    by_score = service._collect_similar(
+        [1.0, 0.0], days=0, needed=4, rank="score"
     )
-    assert ids["photo_ids"] == ["PH_" + "c" * 24]
-    assert ids["total"] == 2
-    all_ids = service.all_similar_photo_ids(
-        photo_id="PH_aaaaaaaaaaaaaaaaaaaaaaaa", days=0
-    )
-    assert all_ids["photo_ids"] == ["PH_" + "c" * 24, "PH_" + "b" * 24]
+    assert [m["region_id"] for m in by_score] == [1, 2, 3, 4]
+
+
+def test_qwen_priority_without_dominant_top_falls_back_to_score(monkeypatch):
+    """Если среди совпадений score >= 0.95 нет клиента/бренда — порядок
+    остаётся по убыванию CLIP."""
+
+    matches_base = [
+        {"region_id": 1, "photo_id": "PH_" + "a" * 24, "crop_path": "", "score": 1.0},
+        {"region_id": 2, "photo_id": "PH_" + "b" * 24, "crop_path": "", "score": 0.8},
+    ]
+
+    def fake_search(vector, top_k, exclude_photo_id=None):
+        return [dict(m) for m in matches_base[:top_k]]
+
+    def annotate(matches):
+        for match in matches:
+            if match["region_id"] == 1:
+                match.update(client=None, brand=None, description="")
+            else:
+                match.update(client="МегаОптика", brand="Gucci", description="")
+        return matches
+
+    service._state.rows = [{} for _ in range(2)]
+    service._state.by_photo_positions = {}
+    monkeypatch.setattr(service, "_search", fake_search)
+    monkeypatch.setattr(service, "_enrich", annotate)
+
+    ranked = service._collect_similar([1.0, 0.0], days=0, needed=2)
+    assert [m["region_id"] for m in ranked] == [1, 2]
 
 
 def test_qwen_priority_tiers_client_brand_then_description():

@@ -34,6 +34,12 @@ from typing import Any, Iterable
 
 
 DEFAULT_GAP_SECONDS = 10.0
+# Адресное (кириллическое) семейство имени файла переживает короткую паузу
+# внутри одной съёмки (например 49 с у «нагибина_19_Б»), но не переносит
+# номер/голоса через большой разрыв: по месяцу медиана пауз внутри серии
+# 1–20 с, p90 пауз >10 с — 53 с, p95 — 85 с. 60 с отсекает разрывы вроде
+# «Таганрогская 157» (297 с), сохраняя реальные серии.
+SERIES_FAMILY_GAP_SECONDS = 60.0
 DEFAULT_MIN_GROUP = 3
 DEFAULT_SHARE = 0.75
 
@@ -203,6 +209,7 @@ def _group(
     key,
     *,
     gap_seconds: float,
+    family_gap_seconds: float = SERIES_FAMILY_GAP_SECONDS,
 ) -> list[list[Any]]:
     """Разбить кадры на серии по ключу; пауза рвёт только не-table серии."""
 
@@ -220,12 +227,20 @@ def _group(
             same_key = key(item) == key(previous)
             gap = (item.taken_at - previous.taken_at).total_seconds()
 
-            # Табличка «Разр. № …» — устойчивый идентификатор одного щита,
-            # как и адресное семейство имени файла за день: пауза между
-            # кадрами не рвёт такую серию. Камерные/безымянные серии по-прежнему
-            # делятся по времени съёмки.
-            stable_key = key(item).startswith(("plate:", "series:"))
-            too_far = gap > gap_seconds and not (same_key and stable_key)
+            # Табличка «Разр. № …» — устойчивый идентификатор одного щита:
+            # пауза между кадрами не рвёт такую серию. Адресное семейство
+            # имени файла переживает короткую паузу (≤ SERIES_FAMILY_GAP_SECONDS),
+            # но большой разрыв (как 297 с у «Таганрогской 157») рвёт серию
+            # и не переносит номер. Камерные/безымянные серии по-прежнему
+            # делятся по времени съёмки (10 с).
+            current_key = key(item)
+            if same_key and current_key.startswith("plate:"):
+                max_gap = None
+            elif same_key and current_key.startswith("series:"):
+                max_gap = max(gap_seconds, family_gap_seconds)
+            else:
+                max_gap = gap_seconds
+            too_far = max_gap is not None and gap > max_gap
 
             if not same_key or too_far:
                 if current:
@@ -275,6 +290,7 @@ def series_consensus(
     items: Iterable[Any],
     *,
     gap_seconds: float = DEFAULT_GAP_SECONDS,
+    family_gap_seconds: float = SERIES_FAMILY_GAP_SECONDS,
     min_group: int = DEFAULT_MIN_GROUP,
     share: float = DEFAULT_SHARE,
 ) -> dict[str, str]:
@@ -332,7 +348,12 @@ def series_consensus(
     # Голосуем дважды: по прошлому вердикту Hybrid и по вердикту DINO. Если
     # оба согласны (или есть только один) — берём его; если расходятся,
     # ничего не меняем: серия неоднозначна.
-    for group in _group(usable, _folder_key, gap_seconds=gap_seconds):
+    for group in _group(
+        usable,
+        _folder_key,
+        gap_seconds=gap_seconds,
+        family_gap_seconds=family_gap_seconds,
+    ):
         hybrid_winner = _winner(group, min_group=min_group, share=share)
         dino_winner = _winner(
             group, min_group=min_group, share=share, attr="dino_best_id"
@@ -363,6 +384,7 @@ def plate_series_corrections(
     items: Iterable[Any],
     *,
     gap_seconds: float = DEFAULT_GAP_SECONDS,
+    family_gap_seconds: float = SERIES_FAMILY_GAP_SECONDS,
     min_group: int = DEFAULT_MIN_GROUP,
     share: float = DEFAULT_SHARE,
     known_plates: Collection[str] | None = None,
@@ -398,7 +420,12 @@ def plate_series_corrections(
 
     corrections: dict[str, str] = {}
 
-    for group in _group(usable, _folder_key, gap_seconds=gap_seconds):
+    for group in _group(
+        usable,
+        _folder_key,
+        gap_seconds=gap_seconds,
+        family_gap_seconds=family_gap_seconds,
+    ):
         numbers = [
             str(item.plate_number)
             for item in group

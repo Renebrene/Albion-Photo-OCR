@@ -963,6 +963,10 @@ onBeforeUnmount(() => {
             Список моделей провайдера недоступен, введите имя вручную
           </template>
         </div>
+        <div v-if="provider === 'openai'" class="text-caption text-grey-8 q-mb-md">
+          Для описаний в облаке (Bothub) проверен <code>qwen3-vl-235b-a22b-instruct</code>
+          (быстрее и дешевле <code>qwen2.5-vl-72b-instruct</code>; таблички OCR выгоднее оставлять локальной <code>qwen3-vl:2b-instruct</code>).
+        </div>
 
         <div class="row q-gutter-sm items-center q-mb-md">
           <q-input

@@ -547,3 +547,22 @@ def test_single_agreed_burst_neighbor_beats_best_image_when_no_plate():
     assert result["hybrid_changed"] is False
     neighbors = json.loads(result["hybrid_neighbors"])
     assert neighbors["votes"] == {"18_v33": 1}
+
+
+def test_without_plate_confident_verdict_survives_series_after_gap():
+    """После разрыва серии (series_fp=None) уверенный вердикт не перетирается."""
+
+    target = _item(
+        best="31_v33",
+        margin=0.03,
+        series_fp=None,
+        candidates=[
+            _candidate("31_v33", 0.94, 0.99),
+            _candidate("07_v34", 0.91, 0.70),
+        ],
+    )
+
+    result = hybrid_one([target], 0)
+
+    assert result["hybrid_final_id"] == "31_v33"
+    assert result["hybrid_changed"] is False

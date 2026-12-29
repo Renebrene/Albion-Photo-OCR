@@ -227,5 +227,16 @@ def test_numbering_override_does_not_replace_manual(
     )
 
     assert billboard_db.set_numbering_override(sample_photo, address["address_id"])
-    # Повторная автоматика не перетирает уже записанный адрес.
+    # Повторная автоматика перепривязывает только свою строку (`numbering`).
+    assert billboard_db.set_numbering_override(sample_photo, address["address_id"])
+    # Ручная правка не перетирается автоматикой.
+    from app.ingest.database import get_connection
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE public.photo_address_overrides SET source = 'manual' "
+                "WHERE photo_id = %s",
+                (sample_photo,),
+            )
     assert not billboard_db.set_numbering_override(sample_photo, address["address_id"])

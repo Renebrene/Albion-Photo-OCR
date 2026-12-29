@@ -246,8 +246,14 @@ export const usePipelineStore = defineStore('pipeline', {
     // Строка шапки: «Превью 340 / 3000».
     stageLine(state) {
       const entry = this.currentStage
+      if (entry) return stageText(entry)
 
-      return entry ? stageText(entry) : ''
+      // Прогресс по числам недоступен (нет stages / нет прав), но этап
+      // известен — показываем хотя бы название текущего процесса.
+      const stage = STAGE_LABELS[state.stage] || ''
+      if (stage) return stage
+      if (this.sortLine) return this.sortLine
+      return ''
     },
 
     // Полная картина этапов — для подсказки: она появляется по наведению,

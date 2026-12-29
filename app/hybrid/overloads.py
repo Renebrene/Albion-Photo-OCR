@@ -570,6 +570,36 @@ SCOPE_PLATES.update(pair.plate for pair in SHARED_NUMBER_PAIRS)
 CLUSTER_ADDRESSES = sorted({a for cluster in CLUSTERS for a in cluster})
 
 
+def _plate_owner_confirms_other(ctx: ArbitrationContext, anchor: int) -> bool:
+    """
+    Подтверждённый номером единственный владелец вне якоря кластера.
+
+    Номер таблички — 100% обоснование адреса; если у фото есть уникальный
+    владелец таблички и его активный слепок присутствует среди кандидатов
+    DINO, серия соседей (якорь кластера) не должна уводить кадр в другой
+    адрес.
+    """
+
+    item = getattr(ctx, "item", None)
+    if item is None:
+        return False
+
+    owner_ids = tuple(getattr(item, "plate_address_ids", ()) or ())
+    if len(owner_ids) != 1 or owner_ids[0] == anchor:
+        return False
+
+    owner_fps = set(getattr(item, "plate_address_fingerprints", ()) or ())
+    if not owner_fps:
+        return False
+
+    candidate_ids = {
+        str(candidate.get("id"))
+        for candidate in (getattr(item, "candidates", None) or [])
+        if candidate.get("id") is not None
+    }
+    return bool(owner_fps & candidate_ids)
+
+
 class ClusterAnchorOverload:
     """
     Якорь кластера по серии: большинство финалов соседей выигрывает
@@ -591,6 +621,10 @@ class ClusterAnchorOverload:
     def decide(self, ctx: ArbitrationContext) -> OverloadDecision | None:
         anchor = ctx.series_majority_address_id
         if anchor is None or not self.applies(ctx):
+            return None
+        # Подтверждённый владелец таблички вне якоря важнее серии соседей:
+        # иначе ошибочный финал серии закрепляется кластером как override.
+        if _plate_owner_confirms_other(ctx, anchor):
             return None
         # У адреса без слепков финал нечего штамповать: решение только
         # по большинству превратилось бы в потерю адреса (override без
@@ -1023,6 +1057,10 @@ def build_overload_contexts(
                 )
 
             # Большинство финалов соседей по серии (якорь кластеров).
+            # Голоса считаем по прошлому вердикту Hybrid, а не по текущему
+            # финалу: иначе ошибочный финал от прошлого арбитража (например
+            # 92_v36/33_v33 по серии без видимой таблички) сам себя
+            # подтверждает через «финалы» и закрепляет кластер навсегда.
             fp_to_address = {
                 fp.lower(): address_id
                 for address_id, fps in address_fps.items()
@@ -1030,14 +1068,12 @@ def build_overload_contexts(
             }
             majority_votes: Counter = Counter()
             for mate in group:
-                mate_fp = (
-                    getattr(mate, "previous_final_id", None)
-                    or finals.get(str(mate.photo_id))
-                )
-                if mate_fp:
-                    mate_address = fp_to_address.get(str(mate_fp).lower())
-                    if mate_address is not None:
-                        majority_votes[mate_address] += 1
+                mate_fp = getattr(mate, "previous_final_id", None)
+                if not mate_fp:
+                    continue
+                mate_address = fp_to_address.get(str(mate_fp).lower())
+                if mate_address is not None:
+                    majority_votes[mate_address] += 1
             majority_address_id = None
             total_votes = sum(majority_votes.values())
             if total_votes >= 2 and majority_votes:
