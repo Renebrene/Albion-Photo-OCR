@@ -55,10 +55,12 @@ def same_burst(
     """
     Кадры одного временного burst-а: та же папка, та же дата и |Δt| ≤ gap.
 
-    Если у любого кадра нет времени съёмки или папки, границы неизвестны —
-    возвращаем True, чтобы сохранить прежнее позиционное поведение
-    (соседи по списку без метаданных). Соседи из разных папок/дней или с
-    паузой больше ``gap_seconds`` — не один burst.
+    Известные папки сравниваются всегда, даже если у кадра нет времени
+    съёмки: фото без даты не должны получать голоса соседей из других папок.
+    Если папка неизвестна, а также если дата неизвестна, но папка та же —
+    возвращаем True, чтобы сохранить прежнее позиционное поведение (соседи
+    по списку). Соседи из разных папок/дней или с паузой больше
+    ``gap_seconds`` — не один burst.
     """
 
     left_taken = _as_datetime(getattr(left, "taken_at", None))
@@ -66,16 +68,15 @@ def same_burst(
     left_dir = getattr(left, "source_dir", None)
     right_dir = getattr(right, "source_dir", None)
 
-    if (
-        left_taken is None
-        or right_taken is None
-        or not left_dir
-        or not right_dir
-    ):
+    if not left_dir or not right_dir:
         return True
 
     if str(left_dir) != str(right_dir):
         return False
+
+    if left_taken is None or right_taken is None:
+        return True
+
     if left_taken.date() != right_taken.date():
         return False
 

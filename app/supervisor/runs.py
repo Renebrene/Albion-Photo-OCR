@@ -1377,9 +1377,11 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
             }
         done_photos += deep_done_photos
         failed_photos += deep_failed_photos
-    elif bool(ref.get("deep_scan")) and failed_photos == 0:
+    elif bool(ref.get("deep_scan")) and (failed_photos == 0 or done_photos > 0):
         # Второй проход: после завершения основных job-ов читаем верхнюю часть
-        # кадра для фото, у которых номер так и не определился.
+        # кадра для фото, у которых номер так и не определился. Частичный сбой
+        # основных job-ов (есть и DONE, и FAILED) добор не отключает;
+        # пропускаем его, только когда не завершился ни один основной job.
         main_photo_ids: list[str] = []
         for job in main_jobs:
             if job is None:
@@ -1392,6 +1394,22 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
             retry_ids = ocr_module.filter_photos_without_number(main_photo_ids)
         except Exception:  # noqa: BLE001 - без БД добор пропускаем
             retry_ids = []
+
+        # Фото без billboard-региона основная выборка не берёт: детектор для
+        # них уже отработал (барьер), щит не найден. В режиме «all» добавляем
+        # их в deep-добор — читается весь кадр, при найденном номере
+        # создаётся synthetic-регион (process_photo_deep).
+        if str(ref.get("mode") or "") == "all":
+            try:
+                extra_deep_ids = ocr_module.select_photos_without_region(run)
+            except Exception:  # noqa: BLE001 - без БД добор пропускаем
+                extra_deep_ids = []
+            known_ids = set(main_photo_ids) | {str(pid) for pid in retry_ids}
+            for extra_id in extra_deep_ids:
+                extra_id = str(extra_id)
+                if extra_id not in known_ids:
+                    retry_ids.append(extra_id)
+                    known_ids.add(extra_id)
 
         if retry_ids:
             base_job = next((job for job in main_jobs if job is not None), None)
@@ -1503,6 +1521,19 @@ def _stage_hybrid(run: dict, stage: dict) -> dict:
         batch_id = (dino_stage["ref"] or {}).get("batch_id")
 
         if batch_id is None:
+            nf = (dino_stage["ref"] or {}).get("number_first")
+            if (
+                isinstance(nf, dict)
+                and int(nf.get("candidates") or 0) > 0
+                and int(nf.get("dino") or 0) == 0
+            ):
+                return {
+                    "outcome": "SKIPPED",
+                    "message": (
+                        "номер-first: все фото разрешены номером — "
+                        "HYBRID не нужен"
+                    ),
+                }
             return {"outcome": "SKIPPED", "message": "нет DINO batch"}
 
         hybrid, job_id, _history_id = hybrid_db.create_and_enqueue_run(
@@ -1569,6 +1600,20 @@ def _stage_arbitration(run: dict, stage: dict) -> dict:
         hybrid_run_id = (hybrid_stage.get("ref") or {}).get("hybrid_run_id")
 
         if hybrid_run_id is None:
+            dino_stage = _stage_row(_raw_stage(run["run_id"], "DINO"))
+            nf = (dino_stage.get("ref") or {}).get("number_first")
+            if (
+                isinstance(nf, dict)
+                and int(nf.get("candidates") or 0) > 0
+                and int(nf.get("dino") or 0) == 0
+            ):
+                return {
+                    "outcome": "SKIPPED",
+                    "message": (
+                        "номер-first: все фото разрешены номером — "
+                        "арбитраж не нужен"
+                    ),
+                }
             return {"outcome": "SKIPPED", "message": "нет HYBRID run"}
 
         from app.hybrid import arbitration as arbitration_module

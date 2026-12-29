@@ -584,9 +584,8 @@ def deep_scan_plate(
             and (len(ranked) == 1 or ranked[0][1] > ranked[1][1])
         ):
             accepted = ranked[0][0]
-        elif tiebreaker_row is not None:
-            # Полосы разошлись, большинства нет — решает центральный тайл.
-            accepted = str(tiebreaker_row["number"])
+        # Тайбрейкер — только дополнительный голос: если он не создал
+        # большинства (третий номер при 1:1), результат остаётся REVIEW.
 
     if accepted is None:
         return {
@@ -654,10 +653,10 @@ def process_photo_deep(
     ):
         return {"photo_id": photo_id, "status": "SKIPPED", "regions": []}
 
-    target = next(
-        (region for region in regions if not region.get("plate_number")),
-        None,
-    )
+    # После сохранения последнего номера REVIEW-регион тоже может хранить
+    # plate_number, поэтому целимся в первый billboard-регион, а не в
+    # «первый без номера»: иначе создался бы лишний synthetic-регион.
+    target = regions[0] if regions else None
     started = time.perf_counter()
     source_image = load_source_image(record.source_path)
 
@@ -685,7 +684,7 @@ def process_photo_deep(
         if not result.get("number"):
             return {
                 "photo_id": photo_id,
-                "status": "DONE",
+                "status": str(result.get("status") or "NONE"),
                 "regions": [],
                 "deep_status": result.get("status"),
             }
@@ -1240,12 +1239,59 @@ def merge_numbering_pool(
     return sorted(set(photo_ids) | set(extra))
 
 
+def select_photos_without_region(run: dict | None = None) -> list[str]:
+    """
+    Фото окна прогона без billboard-региона — кандидаты deep-скана.
+
+    Основная выборка ``select_photo_ids`` такие фото не берёт (ей нужен
+    billboard-регион). К моменту deep-добора детектор для них уже отработал
+    (барьер ``_ocr_detect_barrier``), щит не найден; ``process_photo_deep``
+    просканирует весь кадр и при найденном номере создаст synthetic-регион.
+    """
+
+    where: list[str] = [
+        "NOT EXISTS ("
+        "  SELECT 1 FROM public.photo_regions AS pr"
+        "  WHERE pr.photo_id = p.photo_id AND pr.kind = 'billboard'"
+        ")"
+    ]
+    params: list[Any] = []
+
+    manifest = (run or {}).get("manifest") or {}
+    photo_since = manifest.get("photo_since")
+    if photo_since:
+        where.append("p.created_at > %s::timestamp")
+        params.append(str(photo_since))
+    photo_cutoff = manifest.get("photo_cutoff")
+    if photo_cutoff:
+        where.append("p.created_at <= %s::timestamp")
+        params.append(str(photo_cutoff))
+
+    sql = (
+        "SELECT p.photo_id "
+        "FROM public.photos AS p "
+        "WHERE " + " AND ".join(where) + " "
+        "ORDER BY p.photo_id"
+    )
+
+    from app.ingest.database import get_connection
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute(sql, params)
+            return [str(row[0]) for row in cur.fetchall()]
+
+
 def select_new_photos(photo_ids: list[str]) -> list[str]:
     """
-    Только фото без успешного результата OCR (без billboard DONE-номера).
+    Только фото без успешного результата OCR (без известного DONE-номера).
 
     Флаг ``scan_only_new``: повторный прогон не трогает уже прочитанные
-    таблички, а сканирует только «новые» кадры.
+    таблички, а сканирует только «новые» кадры. Известным считается
+    DONE-номер, зарегистрированный в ``address_directory``: шумовой
+    незарегистрированный номер (например «127») не должен навсегда
+    исключать фото из автоматического перечитывания.
     """
 
     if not photo_ids:
@@ -1263,6 +1309,10 @@ def select_new_photos(photo_ids: list[str]) -> list[str]:
                   AND NOT EXISTS (
                       SELECT 1
                       FROM public.photo_regions AS pr
+                      JOIN public.address_directory AS ad
+                        ON ad.active
+                       AND ad.number IS NOT NULL
+                       AND btrim(ad.number) = btrim(pr.plate_number)
                       WHERE pr.photo_id = p.photo_id
                         AND pr.kind = 'billboard'
                         AND pr.plate_status = 'DONE'
@@ -1456,116 +1506,12 @@ def run(
     # половина ядер; 1 — последовательно. GPU-часть (Ollama/Paddle) сама
     # распределяется, процессы не множим. Сопоставление с адресами делает
     # родительский процесс, чтобы override не конфликтовал между воркерами.
-    #
-    # `both` — это действительно два устройства сразу: доля `gpu_ratio`
-    # обрабатывается GPU-потоком, остальное — пулом CPU-процессов, параллельно.
-    # Иначе переключатель был бы заглушкой: один и тот же gpu-путь, а деление
-    # по пачкам работает только при нескольких воркерах очереди.
-    gpu_ratio = ocr_config.resolve_gpu_ratio(payload.get("gpu_ratio"))
-
-    if device == "both":
-        # Края доли — это чистый CPU (0) или чистый GPU (1), второй половине
-        # тогда нечего делать.
-        if gpu_ratio <= 0.0:
-            gpu = False
-        elif gpu_ratio >= 1.0:
-            gpu = True
-
-    use_dual = device == "both" and len(photo_ids) > 1 and 0.0 < gpu_ratio < 1.0
     use_cpu_pool = (not gpu) and workers > 1 and len(photo_ids) > 1
 
     run_started = time.perf_counter()
     mapped = 0
 
-    if use_dual:
-        import threading
-        from concurrent.futures import (
-            ProcessPoolExecutor,
-            ThreadPoolExecutor,
-            as_completed,
-        )
-        from functools import partial
-
-        gpu_count = max(1, min(len(photo_ids) - 1, int(round(len(photo_ids) * gpu_ratio))))
-        gpu_ids = photo_ids[:gpu_count]
-        cpu_ids = photo_ids[gpu_count:]
-
-        outcomes: list[dict] = []
-        counter = {"done": 0}
-        counter_lock = threading.Lock()
-
-        def _tick() -> None:
-            with counter_lock:
-                counter["done"] += 1
-                done_now = counter["done"]
-                # Контроль тоже под замком: колбэк не обязан быть потокобезопасным.
-                _control(control, done_now, total, progress_label)
-
-        def _gpu_chunk() -> list[dict]:
-            backends = _backend_list(backend_name, gpu=True, workers=1, model=model_name, provider=provider_name)
-            local: list[dict] = []
-            for photo_id in gpu_ids:
-                local.append(
-                    _process_photo_single(
-                        photo_id,
-                        variants=variants,
-                        backends=backends,
-                        strip_max_width=strip_max_width,
-                        edge_fraction=edge_fraction,
-                        max_candidates=max_candidates,
-                        enhance=enhance,
-                        deep=deep_only,
-                    )
-                )
-                _tick()
-            return local
-
-        # Модульная функция + partial: замыкание не передать в процесс пула.
-        cpu_task = partial(
-            _process_photo_pool,
-            variants=variants,
-            backend_name=backend_name,
-            gpu=False,
-            workers=workers,
-            model=model_name,
-            strip_max_width=strip_max_width,
-            edge_fraction=edge_fraction,
-            max_candidates=max_candidates,
-            enhance=enhance,
-            deep=deep_only,
-        )
-
-        with ProcessPoolExecutor(max_workers=max(1, workers)) as pool, ThreadPoolExecutor(
-            max_workers=1
-        ) as gpu_pool:
-            gpu_future = gpu_pool.submit(_gpu_chunk)
-            cpu_futures = [pool.submit(cpu_task, photo_id) for photo_id in cpu_ids]
-
-            for future in as_completed(cpu_futures):
-                try:
-                    outcomes.append(future.result())
-                except Exception as exc:  # noqa: BLE001 - fail-soft
-                    outcomes.append(
-                        {"photo_id": None, "status": "FAILED",
-                         "error": redact_absolute_paths(str(exc)), "regions": []}
-                    )
-                _tick()
-
-            try:
-                outcomes.extend(gpu_future.result())
-            except Exception as exc:  # noqa: BLE001 - fail-soft
-                outcomes.append(
-                    {"photo_id": None, "status": "FAILED",
-                     "error": redact_absolute_paths(str(exc)), "regions": []}
-                )
-
-        processed = total
-        by_photo = {outcome.get("photo_id"): outcome for outcome in outcomes}
-        ordered = [
-            by_photo.get(photo_id, {"photo_id": photo_id, "status": "FAILED", "regions": []})
-            for photo_id in photo_ids
-        ]
-    elif use_cpu_pool:
+    if use_cpu_pool:
         from concurrent.futures import ProcessPoolExecutor
 
         outcomes: list[dict] = []

@@ -6,8 +6,9 @@ can be assigned that address directly — DINO would only confirm what the
 number already says.  Everything ambiguous still goes to DINO.
 
 The module is read-only on planning; ``apply_overrides`` writes the automatic
-``numbering`` overrides for the skipped photos.  Existing overrides (manual,
-legacy, or another automatic one) are never replaced.
+``numbering`` overrides for the skipped photos.  Manual and legacy overrides
+are never replaced; a stale automatic ``numbering`` override is rebound to the
+current number's owner.
 """
 
 from __future__ import annotations
@@ -153,20 +154,27 @@ def _screen_address_ids() -> set[int]:
             return {int(row[0]) for row in cur.fetchall()}
 
 
-def _existing_overrides(photo_ids: list[str]) -> set[str]:
+def _existing_overrides(photo_ids: list[str]) -> dict[str, dict[str, Any]]:
     if not photo_ids:
-        return set()
+        return {}
 
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT photo_id FROM public.photo_address_overrides
+                SELECT photo_id, address_id, source
+                FROM public.photo_address_overrides
                 WHERE photo_id = ANY(%s)
                 """,
                 (photo_ids,),
             )
-            return {str(row[0]) for row in cur.fetchall()}
+            return {
+                str(photo_id): {
+                    "address_id": int(address_id),
+                    "source": str(source or "manual"),
+                }
+                for photo_id, address_id, source in cur.fetchall()
+            }
 
 
 def build_plan(
@@ -267,8 +275,15 @@ def build_plan(
             if not (screen_final and not owner_is_screen):
                 if number:
                     plan.numbers[photo_id] = str(number)
-                if photo_id not in existing:
+                current = existing.get(photo_id)
+                if current is None:
                     plan.assignments[photo_id] = owner_id
+                elif current.get("source") == "numbering":
+                    # Автоматический override прошлого прогона: если номер
+                    # теперь ведёт к другому владельцу — перепривязываем.
+                    # Ручные (`manual`) и `legacy` правки не трогаем.
+                    if int(current.get("address_id")) != owner_id:
+                        plan.assignments[photo_id] = owner_id
                 continue
 
         plan.dino_ids.append(photo_id)
@@ -277,7 +292,12 @@ def build_plan(
 
 
 def apply_overrides(plan: NumberFirstPlan) -> int:
-    """Write automatic `numbering` overrides for resolved photos."""
+    """Write automatic `numbering` overrides for resolved photos.
+
+    Новые строки вставляются; устаревшая автоматическая строка
+    (`source='numbering'`) перепривязывается к актуальному владельцу номера.
+    Ручные (`manual`) и `legacy` строки не перезаписываются.
+    """
 
     if not plan.assignments:
         return 0
@@ -290,12 +310,16 @@ def apply_overrides(plan: NumberFirstPlan) -> int:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO public.photo_address_overrides
+                INSERT INTO public.photo_address_overrides AS o
                     (photo_id, address_id, source, plate_number)
                 SELECT photo_id, address_id, 'numbering', plate_number
                 FROM unnest(%s::text[], %s::int[], %s::text[])
                      AS t(photo_id, address_id, plate_number)
-                ON CONFLICT (photo_id) DO NOTHING
+                ON CONFLICT (photo_id) DO UPDATE
+                SET address_id = EXCLUDED.address_id,
+                    plate_number = EXCLUDED.plate_number,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE o.source = 'numbering'
                 """,
                 (photo_ids, address_ids, numbers),
             )

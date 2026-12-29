@@ -46,7 +46,7 @@ def _patch(
         number_first, "_screen_address_ids", lambda: set(screen_addresses)
     )
     monkeypatch.setattr(
-        number_first, "_existing_overrides", lambda ids: set(overrides)
+        number_first, "_existing_overrides", lambda ids: dict(overrides or {})
     )
     # The series stage is exercised by its own tests; here the raw number is
     # what matters, so keep the correction map empty.
@@ -126,7 +126,40 @@ def test_existing_override_skips_dino_without_rewrite(monkeypatch):
         monkeypatch,
         numbers={"8461": {176}},
         fingerprints={176: ["fp176"]},
-        overrides={"PH_1"},
+        overrides={"PH_1": {"address_id": 999, "source": "manual"}},
+    )
+
+    plan = number_first.build_plan(["PH_1"])
+
+    assert plan.modes["skip"] == 1
+    assert plan.dino_ids == []
+    # Ручную правку не перезаписываем.
+    assert plan.assignments == {}
+
+
+def test_stale_numbering_override_is_rebound_to_number_owner(monkeypatch):
+    _patch(
+        monkeypatch,
+        numbers={"9001": {210}},
+        fingerprints={210: ["fp210"]},
+        overrides={"PH_1": {"address_id": 176, "source": "numbering"}},
+        plate_number="9001",
+    )
+
+    plan = number_first.build_plan(["PH_1"])
+
+    assert plan.modes["skip"] == 1
+    assert plan.dino_ids == []
+    assert plan.assignments == {"PH_1": 210}
+    assert plan.numbers == {"PH_1": "9001"}
+
+
+def test_consistent_numbering_override_skips_without_rewrite(monkeypatch):
+    _patch(
+        monkeypatch,
+        numbers={"8461": {176}},
+        fingerprints={176: ["fp176"]},
+        overrides={"PH_1": {"address_id": 176, "source": "numbering"}},
     )
 
     plan = number_first.build_plan(["PH_1"])
@@ -134,6 +167,47 @@ def test_existing_override_skips_dino_without_rewrite(monkeypatch):
     assert plan.modes["skip"] == 1
     assert plan.dino_ids == []
     assert plan.assignments == {}
+
+
+def test_apply_overrides_rebinds_only_numbering_rows(monkeypatch):
+    executed = []
+
+    class _Cursor:
+        rowcount = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            executed.append((" ".join(str(sql).split()), params))
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _Cursor()
+
+    monkeypatch.setattr(number_first, "get_connection", lambda: _Conn())
+
+    plan = number_first.NumberFirstPlan(
+        assignments={"PH_1": 210},
+        numbers={"PH_1": "9001"},
+    )
+
+    assert number_first.apply_overrides(plan) == 1
+
+    sql, params = executed[0]
+    assert "ON CONFLICT (photo_id) DO UPDATE" in sql
+    assert "WHERE o.source = 'numbering'" in sql
+    assert "ON CONFLICT (photo_id) DO NOTHING" not in sql
+    assert params == (["PH_1"], [210], ["9001"])
 
 
 def test_number_without_fingerprints_needs_dino(monkeypatch):

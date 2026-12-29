@@ -381,6 +381,9 @@ def test_same_burst_requires_same_folder_date_and_close_time():
         **{**a.__dict__, "photo_id": "e", "taken_at": a.taken_at + timedelta(days=1)}
     )
     no_time = SimpleNamespace(photo_id="f", taken_at=None, source_dir="/p/17.12")
+    no_time_other_folder = SimpleNamespace(
+        photo_id="g", taken_at=None, source_dir="/p/28,12"
+    )
 
     from app.hybrid.series import same_burst
 
@@ -390,6 +393,8 @@ def test_same_burst_requires_same_folder_date_and_close_time():
     assert same_burst(a, other_day) is False
     # Unknown boundaries keep positional behavior.
     assert same_burst(a, no_time) is True
+    # Но известные разные папки — не один burst даже без даты.
+    assert same_burst(a, no_time_other_folder) is False
 
 
 def test_series_consensus_allows_two_to_one_small_series():

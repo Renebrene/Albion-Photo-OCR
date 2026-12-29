@@ -128,6 +128,26 @@ def test_the_grid_asks_only_for_recognized_photos(monkeypatch):
     assert seen["recognized_only"] is True
 
 
+def test_admin_no_number_filter_bypasses_recognized_only():
+    where, _ = repository._photo_where(recognized_only=True, no_number=True)
+
+    assert "public.photo_plate" in where
+    assert repository._recognized_sql("t") not in where
+
+
+def test_admin_no_crop_filter_bypasses_recognized_only():
+    where, _ = repository._photo_where(recognized_only=True, no_crop=True)
+
+    assert "pr.detector IS DISTINCT FROM 'deep_scan_fullframe'" in where
+    assert repository._recognized_sql("t") not in where
+
+
+def test_admin_filters_off_keep_recognized_scope():
+    where, _ = repository._photo_where(recognized_only=True)
+
+    assert repository._recognized_sql("t") in where
+
+
 def test_structured_suggestions_pass_exact_filters(monkeypatch):
     seen: dict = {}
 

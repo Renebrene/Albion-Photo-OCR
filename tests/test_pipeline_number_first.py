@@ -82,3 +82,51 @@ def test_dino_stage_legacy_keeps_all_photos(monkeypatch):
     )
 
     assert created["photo_ids"] == ["PH_a", "PH_b"]
+
+
+def test_hybrid_stage_skips_with_number_first_message(monkeypatch):
+    monkeypatch.setattr(pipeline_runs, "_raw_stage", lambda run_id, stage: object())
+    monkeypatch.setattr(
+        pipeline_runs,
+        "_stage_row",
+        lambda row: {"ref": {"number_first": {"candidates": 3, "dino": 0, "skip": 3}}},
+    )
+
+    result = pipeline_runs._stage_hybrid(
+        {"run_id": 5, "manifest": {}}, {"status": "PENDING", "ref": {}}
+    )
+
+    assert result["outcome"] == "SKIPPED"
+    assert "все фото разрешены номером" in result["message"]
+
+
+def test_hybrid_stage_without_batch_keeps_default_message(monkeypatch):
+    monkeypatch.setattr(pipeline_runs, "_raw_stage", lambda run_id, stage: object())
+    monkeypatch.setattr(pipeline_runs, "_stage_row", lambda row: {"ref": {}})
+
+    result = pipeline_runs._stage_hybrid(
+        {"run_id": 5, "manifest": {}}, {"status": "PENDING", "ref": {}}
+    )
+
+    assert result["outcome"] == "SKIPPED"
+    assert result["message"] == "нет DINO batch"
+
+
+def test_arbitration_skips_with_number_first_message(monkeypatch):
+    monkeypatch.setattr(pipeline_runs, "_raw_stage", lambda run_id, stage: stage)
+    monkeypatch.setattr(
+        pipeline_runs,
+        "_stage_row",
+        lambda row: (
+            {"ref": {}}
+            if row == "HYBRID"
+            else {"ref": {"number_first": {"candidates": 2, "dino": 0}}}
+        ),
+    )
+
+    result = pipeline_runs._stage_arbitration(
+        {"run_id": 5, "manifest": {}}, {"status": "PENDING", "ref": {}}
+    )
+
+    assert result["outcome"] == "SKIPPED"
+    assert "все фото разрешены номером" in result["message"]

@@ -28,6 +28,8 @@ QWEN_BASE_URL = os.getenv("QWEN_BASE_URL", "").strip()
 
 # Vision-capable model. The exact tag depends on the provider; for Ollama it is
 # whatever has been pulled locally (qwen3-vl:8b, qwen3-vl:4b-instruct, ...).
+# Это env-fallback: рабочая модель выбирается в настройках
+# (app_settings.qwen_model, в проде — qwen3-vl:4b-instruct).
 QWEN_MODEL = os.getenv("QWEN_MODEL", "qwen3-vl:8b")
 
 # Seconds to wait for one image analysis.

@@ -863,21 +863,6 @@ def arbitrate_run(
                                 cur, no_fp_candidates
                             )
 
-                    elif (
-                        numbering_only_enabled
-                        and not final_is_screen_fp
-                        and len(plate_address_ids) == 2
-                        and not item.plate_address_fingerprints
-                        and verdict.get("source") != FINAL_SOURCE_PLATE
-                    ):
-                        # Один номер, две стороны не-экрана, без слепков:
-                        # выбираем сторону A. Ручные правки не перезаписываются.
-                        numbering_address_id = _preferred_side_a_address_id(
-                            cur, plate_address_ids
-                        )
-                        if numbering_address_id is not None:
-                            verdict["preferred_side_a"] = numbering_address_id
-
                 if numbering_address_id is not None and item.plate_number:
                     if dry_run:
                         inserted = not _numbering_override_exists(cur, photo_id)
@@ -891,8 +876,6 @@ def arbitrate_run(
                     side_a_fallbacks += int(inserted)
                     verdict["numbering_address_id"] = numbering_address_id
                     verdict["numbering_inserted"] = inserted
-                    if verdict.get("preferred_side_a") is not None:
-                        verdict["preferred_side_a_inserted"] = inserted
 
                 verdict.update(series_diag.get(photo_id) or {})
 

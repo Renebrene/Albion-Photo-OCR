@@ -1120,6 +1120,7 @@ def test_ocr_stage_enqueues_deep_jobs_after_main_jobs(monkeypatch):
     }
     monkeypatch.setattr(pipeline_runs.jobs_db, "get_job", lambda job_id: jobs.get(job_id))
     monkeypatch.setattr(ocr_module, "filter_photos_without_number", lambda ids: ["PH_b"])
+    monkeypatch.setattr(ocr_module, "select_photos_without_region", lambda run=None: [])
     monkeypatch.setattr(ocr_module, "chunk_device", lambda *a, **k: {"device": "gpu", "gpu": True})
 
     enqueued = []
@@ -1151,6 +1152,183 @@ def test_ocr_stage_enqueues_deep_jobs_after_main_jobs(monkeypatch):
     assert payload["deep_only"] is True
     assert stages and stages[-1]["ref"]["deep_job_ids"] == [99]
     assert stages[-1]["ref"]["deep_total"] == 1
+
+
+def test_ocr_stage_enqueues_deep_jobs_after_partial_main_failure(monkeypatch):
+    from app.billboard import ocr as ocr_module
+    from app.billboard import ocr_config as ocr_config_module
+
+    monkeypatch.setattr(ocr_config_module, "resolve_settings", lambda: {})
+    monkeypatch.setattr(ocr_config_module, "resolve_gpu_ratio", lambda value=None: 0.5)
+
+    jobs = {
+        11: {
+            "status": "DONE",
+            "payload": {"photo_ids": ["PH_a", "PH_b"], "device": "gpu", "mode": "all"},
+            "progress": {"done": 2},
+        },
+        12: {
+            "status": "FAILED",
+            "payload": {"photo_ids": ["PH_c"], "device": "gpu", "mode": "all"},
+            "progress": {"done": 0},
+        },
+    }
+    monkeypatch.setattr(pipeline_runs.jobs_db, "get_job", lambda job_id: jobs.get(job_id))
+    monkeypatch.setattr(ocr_module, "filter_photos_without_number", lambda ids: ["PH_b"])
+    monkeypatch.setattr(ocr_module, "select_photos_without_region", lambda run=None: [])
+    monkeypatch.setattr(ocr_module, "chunk_device", lambda *a, **k: {"device": "gpu", "gpu": True})
+
+    enqueued = []
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db,
+        "enqueue",
+        lambda job_type, payload, **kw: enqueued.append((job_type, payload)) or 99,
+    )
+    stages = []
+    monkeypatch.setattr(
+        pipeline_runs, "_set_stage", lambda run_id, stage, **kw: stages.append(kw)
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {
+            "status": "RUNNING",
+            "ref": {"job_ids": [11, 12], "deep_scan": True, "mode": "all", "device": "gpu"},
+            "total_count": 3,
+        },
+    )
+
+    assert result["outcome"] == "WAIT"
+    assert enqueued and enqueued[0][1]["photo_ids"] == ["PH_b"]
+    assert enqueued[0][1]["deep_only"] is True
+    assert stages[-1]["ref"]["deep_job_ids"] == [99]
+
+
+def test_ocr_stage_skips_deep_jobs_when_all_main_failed(monkeypatch):
+    from app.billboard import ocr as ocr_module
+    from app.billboard import ocr_config as ocr_config_module
+
+    monkeypatch.setattr(ocr_config_module, "resolve_settings", lambda: {})
+
+    jobs = {
+        11: {
+            "status": "FAILED",
+            "payload": {"photo_ids": ["PH_a"], "device": "gpu", "mode": "all"},
+            "progress": {"done": 0},
+        },
+    }
+    monkeypatch.setattr(pipeline_runs.jobs_db, "get_job", lambda job_id: jobs.get(job_id))
+    monkeypatch.setattr(
+        ocr_module,
+        "filter_photos_without_number",
+        lambda ids: (_ for _ in ()).throw(AssertionError("must not be called")),
+    )
+
+    enqueued = []
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db,
+        "enqueue",
+        lambda job_type, payload, **kw: enqueued.append((job_type, payload)) or 99,
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {
+            "status": "RUNNING",
+            "ref": {"job_ids": [11], "deep_scan": True, "mode": "all", "device": "gpu"},
+            "total_count": 1,
+        },
+    )
+
+    assert result["outcome"] == "SKIPPED"
+    assert enqueued == []
+
+
+def test_ocr_stage_deep_jobs_include_photos_without_region(monkeypatch):
+    from app.billboard import ocr as ocr_module
+    from app.billboard import ocr_config as ocr_config_module
+
+    monkeypatch.setattr(ocr_config_module, "resolve_settings", lambda: {})
+    monkeypatch.setattr(ocr_config_module, "resolve_gpu_ratio", lambda value=None: 0.5)
+
+    jobs = {
+        11: {
+            "status": "DONE",
+            "payload": {"photo_ids": ["PH_a"], "device": "gpu", "mode": "all"},
+            "progress": {"done": 1},
+        },
+    }
+    monkeypatch.setattr(pipeline_runs.jobs_db, "get_job", lambda job_id: jobs.get(job_id))
+    monkeypatch.setattr(ocr_module, "filter_photos_without_number", lambda ids: [])
+    monkeypatch.setattr(
+        ocr_module,
+        "select_photos_without_region",
+        lambda run=None: ["PH_a", "PH_c"],
+    )
+    monkeypatch.setattr(ocr_module, "chunk_device", lambda *a, **k: {"device": "gpu", "gpu": True})
+
+    enqueued = []
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db,
+        "enqueue",
+        lambda job_type, payload, **kw: enqueued.append((job_type, payload)) or 99,
+    )
+    monkeypatch.setattr(pipeline_runs, "_set_stage", lambda run_id, stage, **kw: None)
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {
+            "status": "RUNNING",
+            "ref": {"job_ids": [11], "deep_scan": True, "mode": "all", "device": "gpu"},
+            "total_count": 1,
+        },
+    )
+
+    assert result["outcome"] == "WAIT"
+    # PH_a уже в основном списке (дедуп), PH_c — фото без региона.
+    assert enqueued and enqueued[0][1]["photo_ids"] == ["PH_c"]
+    assert enqueued[0][1]["deep_only"] is True
+
+
+def test_ocr_stage_deep_jobs_skip_no_region_outside_all_mode(monkeypatch):
+    from app.billboard import ocr as ocr_module
+    from app.billboard import ocr_config as ocr_config_module
+
+    monkeypatch.setattr(ocr_config_module, "resolve_settings", lambda: {})
+
+    jobs = {
+        11: {
+            "status": "DONE",
+            "payload": {"photo_ids": ["PH_a"], "device": "gpu", "mode": "disputed"},
+            "progress": {"done": 1},
+        },
+    }
+    monkeypatch.setattr(pipeline_runs.jobs_db, "get_job", lambda job_id: jobs.get(job_id))
+    monkeypatch.setattr(ocr_module, "filter_photos_without_number", lambda ids: [])
+    monkeypatch.setattr(
+        ocr_module,
+        "select_photos_without_region",
+        lambda run=None: (_ for _ in ()).throw(AssertionError("must not be called")),
+    )
+
+    enqueued = []
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db,
+        "enqueue",
+        lambda job_type, payload, **kw: enqueued.append((job_type, payload)) or 99,
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {
+            "status": "RUNNING",
+            "ref": {"job_ids": [11], "deep_scan": True, "mode": "disputed", "device": "gpu"},
+            "total_count": 1,
+        },
+    )
+
+    assert result["outcome"] == "DONE"
+    assert enqueued == []
 
 
 def test_ocr_stage_finishes_after_deep_jobs(monkeypatch):

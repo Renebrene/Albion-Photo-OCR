@@ -310,6 +310,57 @@ def test_photo_trace_assembles_chain_and_final(monkeypatch):
     assert trace["arbitration"]["override"] is None
 
 
+def test_photo_trace_prefers_pipeline_plate_number_region(monkeypatch):
+    """Карточка берёт номер регионом photo_plate (DONE), а не последним OCR."""
+
+    from contextlib import contextmanager
+
+    from app.api import repository
+
+    seen = {}
+
+    class Cursor:
+        def execute(self, sql, params=None):
+            seen["sql"] = " ".join(str(sql).split())
+
+        def fetchone(self):
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    @contextmanager
+    def fake():
+        yield Connection()
+
+    monkeypatch.setattr(repository, "get_connection", fake)
+
+    assert repository.photo_trace("PH_1") is None
+
+    sql = seen["sql"]
+    # photo_plate присоединяется до LATERAL: по нему же сортируются регионы.
+    assert sql.index("LEFT JOIN public.photo_plate AS pp") < sql.index("AS pr ON TRUE")
+    assert (
+        "(pp.plate_number IS NOT NULL AND r.plate_status = 'DONE' "
+        "AND r.plate_number = pp.plate_number) DESC"
+    ) in sql
+    assert "(r.plate_status = 'DONE') DESC" in sql
+    assert "r.plate_finished_at DESC NULLS LAST, r.region_id DESC" in sql
+
+
 def test_hybrid_sort_resolves_its_dino_batch(monkeypatch):
     seen = {}
 

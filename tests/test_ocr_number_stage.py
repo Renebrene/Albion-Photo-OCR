@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from app.billboard import ocr, ocr_config
+from app.billboard import database as billboard_db, ocr, ocr_config
 
 try:
     from PIL import Image
@@ -469,6 +469,55 @@ def test_ocr_args_expose_dump_crops_for_the_cv_variant():
     assert args.dump_crops is False
 
 
+def test_select_photos_without_region_uses_window_and_no_region(monkeypatch):
+    recorded = []
+
+    class _Cursor:
+        def execute(self, sql, params=None):
+            recorded.append((" ".join(str(sql).split()), params))
+
+        def fetchall(self):
+            return [("PH_c",)]
+
+    class _CursorCM:
+        def __enter__(self):
+            return _Cursor()
+
+        def __exit__(self, *args):
+            return False
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _CursorCM()
+
+    import app.ingest.database as db
+
+    monkeypatch.setattr(db, "get_connection", lambda: _Conn())
+
+    run = {
+        "manifest": {
+            "photo_since": "2026-12-12 23:21:14+03:00",
+            "photo_cutoff": "2026-12-13 17:36:52",
+        }
+    }
+
+    assert ocr.select_photos_without_region(run) == ["PH_c"]
+
+    assert "READ ONLY" in recorded[0][0]
+    sql, params = recorded[1]
+    assert "NOT EXISTS" in sql
+    assert "kind = 'billboard'" in sql
+    assert "p.created_at > %s::timestamp" in sql
+    assert "p.created_at <= %s::timestamp" in sql
+    assert params == ["2026-12-12 23:21:14+03:00", "2026-12-13 17:36:52"]
+
+
 def test_select_new_photos_uses_text_ids_and_filters_read(monkeypatch):
     recorded = []
 
@@ -508,6 +557,10 @@ def test_select_new_photos_uses_text_ids_and_filters_read(monkeypatch):
     assert "ANY(%s::uuid[])" not in sql
     assert "plate_status = 'DONE'" in sql
     assert "plate_number IS NOT NULL" in sql
+    # Шумовой незарегистрированный DONE-номер не исключает фото из перечитывания.
+    assert "JOIN public.address_directory AS ad" in sql
+    assert "ad.active" in sql
+    assert "btrim(ad.number) = btrim(pr.plate_number)" in sql
     assert params == (["PH_1", "PH_2"],)
 
 
@@ -634,6 +687,104 @@ def test_needs_right_plaque_fallback_for_unregistered_done_number():
     assert ocr._needs_right_plaque_fallback(outcome, {"22"}) is True
     assert ocr._needs_right_plaque_fallback(outcome, {"127"}) is False
     assert ocr._needs_right_plaque_fallback({"status": "REVIEW", "number": None}, {"22"}) is True
+
+
+class _PlateRecordingCursor:
+    def __init__(self):
+        self.executed: list[tuple[str, tuple | None]] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((" ".join(str(sql).split()), params))
+
+
+class _PlateRecordingConnection:
+    def __init__(self):
+        self.cur = _PlateRecordingCursor()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def cursor(self):
+        return self.cur
+
+
+def test_save_plate_result_without_number_keeps_previous_number(monkeypatch):
+    """REVIEW/пустое чтение не стирает ранее прочитанный номер (B-01)."""
+
+    conn = _PlateRecordingConnection()
+    monkeypatch.setattr(billboard_db, "get_connection", lambda: conn)
+
+    billboard_db.save_plate_result(
+        7,
+        status="REVIEW",
+        number=None,
+        suffix=None,
+        text="Разр. № 2683 М",
+        confidence=0.0,
+        variants=["strip", "edges"],
+        crop_path=None,
+        model="qwen3-vl:2b-instruct",
+        time_sec=1.2,
+    )
+
+    sql, params = conn.cur.executed[-1]
+    # Номер и его поля сохраняются, если новая попытка номера не дала.
+    assert "plate_number = COALESCE(%s::text, plate_number)" in sql
+    assert "plate_suffix = CASE WHEN %s::text IS NOT NULL THEN %s ELSE plate_suffix END" in sql
+    assert "plate_text = CASE WHEN %s::text IS NOT NULL THEN %s ELSE plate_text END" in sql
+    assert "plate_confidence = CASE WHEN %s::text IS NOT NULL THEN %s::real ELSE plate_confidence END" in sql
+    assert "plate_crop_path = COALESCE(%s::text, plate_crop_path)" in sql
+    assert "plate_number = %s" not in sql
+    # Статус попытки обновляется: конфликт виден как REVIEW.
+    assert params[0] == "REVIEW"
+    assert params[2] == "REVIEW"
+    assert params[3] is None
+
+
+def test_save_plate_result_with_number_rewrites_number_fields(monkeypatch):
+    conn = _PlateRecordingConnection()
+    monkeypatch.setattr(billboard_db, "get_connection", lambda: conn)
+
+    billboard_db.save_plate_result(
+        7,
+        status="DONE",
+        number="22",
+        suffix="М",
+        text="Разр. № 22 М",
+        confidence=0.9,
+        variants=["strip"],
+        crop_path="plate_7.jpg",
+        model="qwen3-vl:2b-instruct",
+        time_sec=0.5,
+    )
+
+    sql, params = conn.cur.executed[-1]
+    assert "plate_number = COALESCE(%s::text, plate_number)" in sql
+    assert params[2] == "DONE"
+    assert params[3:10] == ("22", "22", "М", "22", "Разр. № 22 М", "22", 0.9)
+    assert params[11] == "plate_7.jpg"
+
+
+def test_save_plate_result_failed_only_records_attempt(monkeypatch):
+    conn = _PlateRecordingConnection()
+    monkeypatch.setattr(billboard_db, "get_connection", lambda: conn)
+
+    billboard_db.save_plate_result(7, status="FAILED", error="timed out")
+
+    sql, params = conn.cur.executed[-1]
+    assert "plate_attempt_status = %s" in sql
+    assert "plate_number" not in sql
+    assert "plate_status" not in sql
+    assert params == ("FAILED", "timed out", 7)
 
 
 def test_deep_scan_setting_is_resolved_and_reset(monkeypatch):
@@ -780,6 +931,36 @@ def test_deep_scan_plate_returns_review_on_unresolved_conflict(monkeypatch):
     assert result["numbers"] == ["11", "22"]
 
 
+def test_deep_scan_plate_rejects_lone_tiebreaker_number(monkeypatch):
+    from PIL import Image
+
+    image = Image.new("RGB", (1200, 800), (255, 255, 255))
+
+    def fake_read(image_tile, region, *, x_from, x_to, **kwargs):
+        mapping = {
+            ocr.DEEP_SCAN_TILES[0][1:]: "11",
+            ocr.DEEP_SCAN_TILES[1][1:]: "22",
+            ocr.DEEP_SCAN_TIEBREAKER[1:]: "33",
+        }
+        number = mapping.get((x_from, x_to))
+        if number is None:
+            return None
+        return {"number": number, "suffix": None, "raw_text": number, "confidence": 0.8}
+
+    monkeypatch.setattr(ocr, "_read_deep_tile", fake_read)
+
+    result = ocr.deep_scan_plate(
+        image,
+        {"photo_id": "PH", "region_id": 1, "bbox_x": 0, "bbox_y": 0, "bbox_w": 10, "bbox_h": 10},
+        backends=["backend"],
+    )
+
+    # Тайбрейкер с третьим номером не создаёт большинства: остаёмся на REVIEW.
+    assert result["status"] == "REVIEW"
+    assert result["number"] is None
+    assert result["numbers"] == ["11", "22", "33"]
+
+
 def test_process_photo_deep_skips_when_number_already_done(monkeypatch):
     monkeypatch.setattr(
         ocr,
@@ -874,7 +1055,106 @@ def test_process_photo_deep_no_crop_no_number(monkeypatch):
 
     result = ocr.process_photo_deep("PH_NO_CROP", backends=[])
 
-    assert result["status"] == "DONE"
+    assert result["status"] == "NONE"
+    assert result["deep_status"] == "NONE"
     assert result["regions"] == []
     assert called["insert"] == 0
+
+
+def test_process_photo_deep_propagates_review_status(monkeypatch):
+    from PIL import Image
+
+    image = Image.new("RGB", (1200, 800), (255, 255, 255))
+
+    monkeypatch.setattr(
+        ocr,
+        "get_registered_photo",
+        lambda photo_id: SimpleNamespace(source_path="/tmp/x.jpg", taken_at=None),
+    )
+    monkeypatch.setattr(ocr.billboard_db, "get_billboard_regions", lambda photo_id: [])
+    monkeypatch.setattr(ocr, "load_source_image", lambda path: image)
+    monkeypatch.setattr(
+        ocr,
+        "deep_scan_plate",
+        lambda *a, **k: {"status": "REVIEW", "number": None, "tile": None},
+    )
+
+    called = {"insert": 0}
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "insert_synthetic_plate_region",
+        lambda *a, **k: called.__setitem__("insert", called["insert"] + 1),
+    )
+
+    result = ocr.process_photo_deep("PH_NO_CROP", backends=[])
+
+    assert result["status"] == "REVIEW"
+    assert result["regions"] == []
+    assert called["insert"] == 0
+
+
+def test_process_photo_deep_targets_review_region_with_preserved_number(monkeypatch, tmp_path):
+    from PIL import Image
+
+    from app.billboard import config as billboard_config
+
+    monkeypatch.setattr(billboard_config, "CROPS_ROOT", tmp_path)
+    image = Image.new("RGB", (1200, 800), (255, 255, 255))
+
+    monkeypatch.setattr(
+        ocr,
+        "get_registered_photo",
+        lambda photo_id: SimpleNamespace(source_path="/tmp/x.jpg", taken_at=None),
+    )
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "get_billboard_regions",
+        lambda photo_id: [
+            {
+                "region_id": 5,
+                "plate_status": "REVIEW",
+                "plate_number": "22",
+                "bbox_x": 0,
+                "bbox_y": 0,
+                "bbox_w": 10,
+                "bbox_h": 10,
+            }
+        ],
+    )
+    monkeypatch.setattr(ocr, "load_source_image", lambda path: image)
+
+    def fake_deep_scan(img, region, **kwargs):
+        assert region["region_id"] == 5
+        return {
+            "status": "DONE",
+            "number": "4154",
+            "suffix": None,
+            "text": "Разр. № 4154",
+            "confidence": 0.9,
+            "tile": (0.0, 0.5),
+        }
+
+    monkeypatch.setattr(ocr, "deep_scan_plate", fake_deep_scan)
+
+    called = {"insert": 0}
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "insert_synthetic_plate_region",
+        lambda *a, **k: called.__setitem__("insert", called["insert"] + 1) or 777,
+    )
+    saved = {}
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "save_plate_result",
+        lambda region_id, **kwargs: saved.update({"region_id": region_id, **kwargs}),
+    )
+
+    result = ocr.process_photo_deep("PH_REVIEW", backends=[])
+
+    assert called["insert"] == 0
+    assert saved["region_id"] == 5
+    assert saved["status"] == "DONE"
+    assert saved["number"] == "4154"
+    assert result["status"] == "DONE"
+    assert result["regions"] == [{"region_id": 5, "status": "DONE", "number": "4154"}]
 

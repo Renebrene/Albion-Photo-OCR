@@ -1519,7 +1519,10 @@ def _photo_where(
         )
     )
 
-    if recognized_only and not bucket_requested:
+    # Админ-фильтры «без номера»/«без кропа» ищут проблемы по всей выборке,
+    # поэтому снимают «только распознанные»: иначе нераспознанные фото
+    # (без адреса) в них вообще не попадали бы.
+    if recognized_only and not bucket_requested and not (no_number or no_crop):
         # The grid shows a photo only after recognition has produced an
         # address: the LATEST HYBRID verdict has a final id, or a manual
         # override exists. A newer failed re-run hides the photo; an older
@@ -1528,10 +1531,13 @@ def _photo_where(
         clauses.append(_recognized_sql("t", address_expr=address_expr))
 
     if no_crop:
+        # Synthetic-регион deep-scan создаётся по номеру без найденного щита:
+        # настоящего billboard-кропа у такого фото нет.
         clauses.append(
             "NOT EXISTS ("
             "  SELECT 1 FROM public.photo_regions AS pr"
             "  WHERE pr.photo_id = t.photo_id AND pr.kind = 'billboard'"
+            "    AND pr.detector IS DISTINCT FROM 'deep_scan_fullframe'"
             ")"
         )
 
@@ -2941,16 +2947,26 @@ def photo_trace(photo_id: str) -> dict | None:
                     o.address_id, o.legal_address, o.simple_address,
                     o.source, o.plate_number, o.updated_at
                 FROM public.photos AS p
+                LEFT JOIN public.photo_plate AS pp
+                       ON pp.photo_id = p.photo_id
                 LEFT JOIN LATERAL (
                     SELECT r.plate_number, r.plate_suffix, r.plate_status
                     FROM public.photo_regions AS r
                     WHERE r.photo_id = p.photo_id AND r.kind = 'billboard'
                       AND r.plate_number IS NOT NULL
-                    ORDER BY r.plate_finished_at DESC NULLS LAST, r.region_id DESC
+                    ORDER BY
+                        -- Сначала номер пайплайна (photo_plate, DONE), затем
+                        -- любой DONE-регион, затем последний сохранённый
+                        -- (REVIEW-фолбэк): карточка и пайплайн показывают один
+                        -- номер, когда DONE есть.
+                        (pp.plate_number IS NOT NULL
+                         AND r.plate_status = 'DONE'
+                         AND r.plate_number = pp.plate_number) DESC,
+                        (r.plate_status = 'DONE') DESC,
+                        r.plate_finished_at DESC NULLS LAST,
+                        r.region_id DESC
                     LIMIT 1
                 ) AS pr ON TRUE
-                LEFT JOIN public.photo_plate AS pp
-                       ON pp.photo_id = p.photo_id
                 LEFT JOIN LATERAL (
                     SELECT r.*
                     FROM public.dino_runs AS r
