@@ -653,6 +653,14 @@ def arbitrate_run(
 
     with get_connection() as conn:
         with conn.cursor() as cur:
+            # Массовый арбитраж между Python-циклами (серия, гибрид, глубокий
+            # скан, перебор вариантов) может занимать дольше дефолтного
+            # ``idle_in_transaction_session_timeout`` (1 минута) без
+            # промахов SQL между ними. Увеличиваем лимит для этого
+            # транзакции только.
+            cur.execute(
+                "SET LOCAL idle_in_transaction_session_timeout = '30min'"
+            )
             cur.execute(
                 """
                 SELECT photo_id, hybrid_final_id
