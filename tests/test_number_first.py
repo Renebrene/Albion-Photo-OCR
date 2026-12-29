@@ -36,6 +36,7 @@ def _patch(
             for photo_id in ids
         ],
     )
+    monkeypatch.setattr(number_first, "_neighbor_items", lambda photos: [])
     monkeypatch.setattr(
         number_first, "_latest_finals", lambda ids: dict(finals or {})
     )
@@ -261,3 +262,91 @@ def test_number_without_fingerprints_screen_owner_assigns(monkeypatch):
     assert plan.modes["zero_fp"] == 1
     assert plan.dino_ids == []
     assert plan.assignments == {"PH_1": 234}
+
+
+def test_length_no_plate_gets_number_from_database_neighbors(monkeypatch):
+    """Кадр с потерянным номером получает номер серии из соседей в БД.
+
+    В выборке прогона может быть только проблемный кадр: пронумерованные
+    соседи уже пропущены number-first. ``_neighbor_items`` подтягивает их по
+    папке/дате, ``plate_series_corrections`` переносит номер, а build_plan
+    выбирает владельца номера.
+    """
+
+    monkeypatch.setattr(
+        number_first,
+        "_address_maps",
+        lambda: ({"9601": {207}}, {207: ["19_v33"]}),
+    )
+    monkeypatch.setattr(
+        number_first,
+        "_photos",
+        lambda ids: [
+            {
+                "photo_id": "PH_problem",
+                "source_path": "/photos/selmash/img_2.jpg",
+                "filename": "Сельмаш 20 (2).JPG",
+                "taken_at": datetime(2026, 12, 24, 11, 50, 30),
+                "plate_number": None,
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        number_first,
+        "_neighbor_items",
+        lambda photos: [
+            {
+                "photo_id": f"PH_n{i}",
+                "source_path": f"/photos/selmash/img_{i}.jpg",
+                "filename": f"Сельмаш 20 ({i}).JPG",
+                "taken_at": datetime(2026, 12, 24, 11, 50, 0),
+                "plate_number": "9601",
+            }
+            for i in range(1, 5)
+        ],
+    )
+    monkeypatch.setattr(number_first, "_latest_finals", lambda ids: {})
+    monkeypatch.setattr(number_first, "_screen_fingerprints", lambda: set())
+    monkeypatch.setattr(number_first, "_screen_address_ids", lambda: set())
+    monkeypatch.setattr(number_first, "_existing_overrides", lambda ids: {})
+
+    plan = number_first.build_plan(["PH_problem"])
+
+    assert plan.modes["skip"] == 1
+    assert plan.numbers == {"PH_problem": "9601"}
+    assert plan.assignments == {"PH_problem": 207}
+    assert plan.dino_ids == []
+
+
+def test_latest_finals_prefers_raw_hybrid_verdict(monkeypatch):
+    """Ранние источники читают COALESCE(hybrid_verdict_id, hybrid_final_id)."""
+
+    executed = []
+
+    class _Cursor:
+        def execute(self, sql, params=None):
+            executed.append(" ".join(str(sql).split()))
+
+        def fetchall(self):
+            return [("PH_1", "03_v34")]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _Conn:
+        def cursor(self):
+            return _Cursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(number_first, "get_connection", lambda: _Conn())
+
+    assert number_first._latest_finals(["PH_1"]) == {"PH_1": "03_v34"}
+    assert "COALESCE(hybrid_verdict_id, hybrid_final_id)" in executed[0]

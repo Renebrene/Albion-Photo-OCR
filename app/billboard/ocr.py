@@ -1643,10 +1643,41 @@ def run(
             # Нумерация без Дино/Гибрида: номер → номер адреса из выбранного
             # пула → ручной override. Существующую правку не трогаем.
             if numbering_only and numbering_ids:
-                for number in dict.fromkeys(
-                    str(region.get("number"))
-                    for region in outcome["regions"]
-                    if region.get("number")
+                # Сначала номера, уверенно прочитанные (confidence > 0 и/или
+                # правый кроп), затем остальные: шумный read с confidence 0
+                # не должен опережать уверенный номер только по порядку
+                # региона. Номер вне указанного пула нумерации пропускается.
+                def _region_rank(region: dict) -> tuple:
+                    confidence = region.get("confidence")
+                    try:
+                        confidence = float(confidence or 0.0)
+                    except (TypeError, ValueError):
+                        confidence = 0.0
+                    bbox = region.get("bbox") or ()
+                    right_edge = 0.0
+                    if len(bbox) >= 4:
+                        try:
+                            right_edge = float(bbox[0]) + float(bbox[2])
+                        except (TypeError, ValueError):
+                            right_edge = 0.0
+                    return (
+                        1 if confidence > 0 else 0,
+                        confidence,
+                        right_edge,
+                    )
+
+                region_numbers = {}
+                for region in outcome["regions"]:
+                    number = region.get("number")
+                    if not number:
+                        continue
+                    key = str(number)
+                    rank = _region_rank(region)
+                    if key not in region_numbers or rank > region_numbers[key]:
+                        region_numbers[key] = rank
+
+                for number in sorted(
+                    region_numbers, key=lambda item: region_numbers[item], reverse=True
                 ):
                     address_id = billboard_db.map_number_to_address(
                         number, numbering_ids

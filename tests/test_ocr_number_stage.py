@@ -1216,3 +1216,73 @@ def test_process_photo_deep_targets_review_region_with_preserved_number(monkeypa
     assert result["status"] == "DONE"
     assert result["regions"] == [{"region_id": 5, "status": "DONE", "number": "4154"}]
 
+
+
+def test_numbering_only_prefers_confident_region_number(monkeypatch):
+    """В режиме «только нумерация» шумный read с confidence 0 не должен
+    опережать уверенный номер только по порядку региона: ранжируем по
+    confidence и правому краю, номер вне пула пропускаем."""
+
+    monkeypatch.setattr(
+        ocr_config,
+        "resolve_settings",
+        lambda: _settings(
+            enabled=True,
+            mode="all",
+            numbering_only_enabled=True,
+            numbering_only_address_ids=[100, 101],
+        ),
+    )
+    monkeypatch.setattr(ocr, "_backend_list", lambda *a, **k: ["b"])
+    monkeypatch.setattr(
+        ocr,
+        "_process_photo_single",
+        lambda photo_id, **kwargs: {
+            "photo_id": photo_id,
+            "status": "DONE",
+            "regions": [
+                # Шум confidence 0 первым регионом, уверенный — вторым.
+                {
+                    "number": "9601",
+                    "confidence": 0.0,
+                    "bbox_x": 0,
+                    "bbox_y": 0,
+                    "bbox_w": 10,
+                    "bbox_h": 10,
+                },
+                {
+                    "number": "8297",
+                    "confidence": 1.0,
+                    "bbox_x": 100,
+                    "bbox_y": 0,
+                    "bbox_w": 10,
+                    "bbox_h": 10,
+                },
+            ],
+        },
+    )
+    calls = []
+
+    def fake_map(number, ids):
+        calls.append(number)
+        return {"8297": 100, "9601": 101}.get(number)
+
+    monkeypatch.setattr(ocr.billboard_db, "map_number_to_address", fake_map)
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "set_numbering_override",
+        lambda photo_id, address_id, plate_number=None: True,
+    )
+
+    result = ocr.run(
+        {
+            "photo_ids": ["PH_A"],
+            "mode": "all",
+            "backend": "qwen",
+            "variants": ["strip"],
+            "workers": 1,
+        }
+    )
+
+    assert result["numbering_mapped"] == 1
+    assert calls == ["8297"]

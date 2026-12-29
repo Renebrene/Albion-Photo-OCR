@@ -102,6 +102,69 @@ def _photos(photo_ids: list[str]) -> list[dict[str, Any]]:
             ]
 
 
+def _neighbor_items(photos: list[dict[str, Any]]) -> list[Any]:
+    """
+    Соседи по папке/дате из всей базы (вне выбранной выборки).
+
+    В прогоне photo_ids могут быть только несколько кадров серии: соседи с
+    корректно прочитанным номером уже пропущены number-first и в выборку не
+    попали. Без них ``plate_series_corrections`` не видит серию и не переносит
+    номер на кадр с потерянным/шумным номером.
+    """
+
+    dirs = sorted(
+        {
+            os.path.dirname(str(photo["source_path"]))
+            for photo in photos
+            if photo.get("source_path") and photo.get("taken_at") is not None
+        }
+    )
+    dates = sorted(
+        {
+            photo["taken_at"].date()
+            for photo in photos
+            if photo.get("source_path") and photo.get("taken_at") is not None
+        }
+    )
+    if not dirs or not dates:
+        return []
+
+    known_ids = {str(photo["photo_id"]) for photo in photos}
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.photo_id, p.taken_at, p.source_path, p.filename,
+                       pp.plate_number
+                FROM public.photos AS p
+                JOIN public.photo_plate AS pp ON pp.photo_id = p.photo_id
+                WHERE pp.plate_number IS NOT NULL
+                  AND p.taken_at IS NOT NULL
+                  AND p.taken_at::date = ANY(%s::date[])
+                  AND regexp_replace(p.source_path, '/[^/]+$', '')
+                      = ANY(%s::text[])
+                """,
+                (dates, dirs),
+            )
+            rows = cur.fetchall()
+
+    neighbors: list[Any] = []
+    for row in rows:
+        photo_id, taken_at, source_path, filename, plate_number = row
+        if str(photo_id) in known_ids:
+            continue
+        neighbors.append(
+            {
+                "photo_id": str(photo_id),
+                "source_path": str(source_path or ""),
+                "filename": str(filename) if filename is not None else None,
+                "taken_at": taken_at,
+                "plate_number": str(plate_number) if plate_number is not None else None,
+            }
+        )
+    return neighbors
+
+
 def _latest_finals(photo_ids: list[str]) -> dict[str, str | None]:
     if not photo_ids:
         return {}
@@ -110,7 +173,8 @@ def _latest_finals(photo_ids: list[str]) -> dict[str, str | None]:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT DISTINCT ON (photo_id) photo_id, hybrid_final_id
+                SELECT DISTINCT ON (photo_id) photo_id,
+                       COALESCE(hybrid_verdict_id, hybrid_final_id)
                 FROM public.hybrid_results
                 WHERE status = 'DONE' AND photo_id = ANY(%s)
                 ORDER BY photo_id, finished_at DESC NULLS LAST,
@@ -196,32 +260,45 @@ def build_plan(
 
     corrections: dict[str, str] = {}
     if apply_series:
-        items = []
-        for photo in photos:
+        def _series_item(photo: dict[str, Any]) -> Any:
             number = photo["plate_number"]
             owners = (
                 tuple(sorted(number_to_addresses.get(str(number), set())))
                 if number
                 else ()
             )
-            items.append(
-                SimpleNamespace(
-                    photo_id=photo["photo_id"],
-                    taken_at=photo["taken_at"],
-                    source_dir=(
-                        os.path.dirname(photo["source_path"])
-                        if photo["source_path"]
-                        else None
-                    ),
-                    filename=photo.get("filename"),
-                    plate_number=number,
-                    plate_address_ids=owners,
-                )
+            return SimpleNamespace(
+                photo_id=photo["photo_id"],
+                taken_at=photo["taken_at"],
+                source_dir=(
+                    os.path.dirname(photo["source_path"])
+                    if photo["source_path"]
+                    else None
+                ),
+                filename=photo.get("filename"),
+                plate_number=number,
+                plate_address_ids=owners,
             )
+
+        items = [_series_item(photo) for photo in photos]
+        # Соседи из БД: в выборке прогона могут быть только проблемные кадры
+        # серии, а пронумерованные соседи уже пропущены number-first.
+        try:
+            neighbor_photos = _neighbor_items(photos)
+        except Exception:  # noqa: BLE001 — без соседей серия работает как раньше
+            neighbor_photos = []
+        series_items = items + [_series_item(photo) for photo in neighbor_photos]
         corrections = plate_series_corrections(
-            items,
+            series_items,
             known_plates=set(number_to_addresses),
         )
+        # Переносим только на выбранные фото: соседи уже разрешены.
+        selected_ids = set(ids)
+        corrections = {
+            photo_id: number
+            for photo_id, number in corrections.items()
+            if photo_id in selected_ids
+        }
 
     latest = _latest_finals(ids)
     screen_fps = _screen_fingerprints()

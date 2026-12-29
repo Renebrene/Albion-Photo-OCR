@@ -778,7 +778,11 @@ def _number_first_filter(
 
     from app.hybrid import number_first
 
-    plan = number_first.build_plan(photo_ids, apply_series=full_recheck)
+    # Серия нужна и в обычном прогоне, чтобы шумный/потерянный номер
+    # ловился до DINO/арбитража. Пилотная выборка (sample) серию не строит:
+    # её кадры могут быть неполной частью съёмки.
+    apply_series = _sample_ids(run) is None
+    plan = number_first.build_plan(photo_ids, apply_series=apply_series)
     written = number_first.apply_overrides(plan)
     summary = {
         "mode": "number_first",

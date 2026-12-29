@@ -110,6 +110,8 @@ Deep-scan нужен, когда основной проход не дал DONE-
 Стадия OCR:
 - после основных OCR job-ов, если `deep_scan` включён (`ocr_number_deep_scan`, default true), ставит отдельные deep-job-ы `OCR_NUMBER` (`deep_only=True`) для фото без DONE-номера.
 - ручной `ocr.run` также поддерживает deep-dobor.
+- в режиме «только нумерация» (`numbering_only`) номер выбирается по рангу региона: сначала с `confidence > 0`, затем по confidence и правому краю (`bbox_x + bbox_w`); шумный read с confidence 0 не опережает уверенный только по порядку региона. Берётся первый номер, для которого есть адрес в пуле `numbering_ids`.
+- `photo_plate` VIEW (`schema/074_photo_plate_prefer_known.sql`): зарегистрированный в `address_directory` номер (active, `btrim(number)`) приоритетнее незарегистрированного шума; далее прежние `right_edge`, `plate_confidence`, `region_count`, `first_region_id`.
 
 ## 4. Number-first (до DINO)
 
@@ -123,6 +125,7 @@ Deep-scan нужен, когда основной проход не дал DONE-
 - `apply_overrides` вставляет/перепривязывает только `source='numbering'` (ON CONFLICT DO UPDATE WHERE source='numbering'), ручные `manual`/`legacy` не трогает;
 - неоднозначные (2+ владельца) — DINO в ограниченном круге владельцев (filtered);
 - нет номера/владельца — полный DINO.
+- при `apply_series` (обычный прогон без пилотной выборки `manifest.sample_photo_ids`, и `full_recheck`) `build_plan` подтягивает соседей по папке/дате из БД (`_neighbor_items`: `photos JOIN photo_plate`, только `plate_number IS NOT NULL`) и применяет `plate_series_corrections` вместе с ними: потерянный/шумный номер кадра серии (например 123/8207/None) получает устойчивый номер соседей до DINO/арбитража. Коррекции применяются только к выбранным фото.
 
 В прогоне number-first (режим B) серия/номер используется осторожно для пилотных подмножеств (без полного соседнего контекста серия не навязывается).
 
@@ -138,6 +141,10 @@ Deep-scan нужен, когда основной проход не дал DONE-
 - если `taken_at`/`source_dir` отсутствуют — возвращает True (сохраняется старое позиционное поведение).
 
 Это предотвращает склейку одинаковых имён файлов из разных папок/дней.
+
+`_series_key`: `plate:{plate}` — только для номера с ровно одним владельцем
+(`len(plate_address_ids) == 1`); шумный/неизвестный номер (0 владельцев) идёт
+в серию по папке (`_folder_key`), общий номер двух сторон — тоже.
 
 ### 5.2 Консенсус серий
 

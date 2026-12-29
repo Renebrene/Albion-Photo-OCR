@@ -852,3 +852,28 @@ KB).
 - Пересчитаны прогоны 50 и 51 (`hybrid_one → save_success → finish_run →
   arbitrate_run`); для массового переарбитража — `scripts/rearbitrate_all.py`.
 - Обновлён `docs/sorting_numbering_hybrid.md`.
+
+
+## 30.12 — Ранние стадии: соседи серии в number-first, выбор номера OCR, фото-просмотр 074
+
+- `app/hybrid/number_first.py`: `_neighbor_items` — соседи по папке/дате из
+  БД (кадры с DONE-номером, уже пропущенные number-first) участвуют в
+  `plate_series_corrections`, поэтому потерянный/шумный номер кадра серии
+  (None/123/8207) исправляется до DINO и арбитража. `_latest_finals` читает
+  `COALESCE(hybrid_verdict_id, hybrid_final_id)`.
+- `app/supervisor/runs.py`: `_number_first_filter` включает серии в обычном
+  прогоне (кроме пилотной выборки `sample_photo_ids`) — раньше только в
+  `full_recheck`.
+- `app/hybrid/series.py`: `plate:`-серия только при единственном владельце
+  номера; шум/неизвестный номер — серия по папке, не рвёт и не склеивает
+  разные съёмки.
+- `app/billboard/ocr.py`: в `numbering_only` номера регионов ранжируются по
+  confidence/правому краю, уверенный read не проигрывает шуму с confidence 0.
+- `schema/074_photo_plate_prefer_known.sql` (применена): `photo_plate`
+  предпочитает зарегистрированный номер шумному.
+- `scripts/rebind_stale_numbering_overrides.py` (dry-run / `--apply`):
+  перепривязка устаревших `source='numbering'` override к единственному
+  владельцу сохранённого номера; применено к 105 строкам (23 группы), ручные
+  не тронуты.
+- Тесты: `tests/test_number_first.py`, `tests/test_pipeline_number_first.py`,
+  `tests/test_ocr_number_stage.py`, `tests/test_hybrid_series.py`.

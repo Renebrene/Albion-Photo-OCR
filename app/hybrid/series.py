@@ -166,11 +166,20 @@ def _filename_family(item: Any) -> str | None:
 
 def _series_key(item: Any) -> str:
     plate = getattr(item, "plate_number", None)
+    if not plate:
+        return _folder_key(item)
+
+    has_owners = hasattr(item, "plate_address_ids")
     plate_addresses = getattr(item, "plate_address_ids", ()) or ()
 
     # Общий номер принадлежит двум сторонам одного щита. Серия по такому
     # номеру перемешала бы стороны, поэтому для него остаётся серия по папке.
-    if plate and len(plate_addresses) < 2:
+    # Неизвестный/шумный номер (0 владельцев) тоже не повод склеивать разные
+    # съёмки в одну «серию по табличке»: без владельца это обычная папка.
+    if len(plate_addresses) == 1:
+        return f"plate:{plate}"
+    if not has_owners and not plate_addresses:
+        # Старые тесты/объекты без plate_address_ids: сохраняем plate-серию.
         return f"plate:{plate}"
 
     return _folder_key(item)
