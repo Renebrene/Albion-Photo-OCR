@@ -166,6 +166,64 @@ def test_optional_cloud_credentials_stored_for_ocr(monkeypatch):
     assert store["ocr_number_api_key"] == ""
 
 
+def test_read_plate_skips_edges_when_strip_found_number(monkeypatch):
+    """edges/cv — только догонка: при номере из strip второй вариант не зовём."""
+
+    from PIL import Image
+
+    calls = []
+
+    def fake_strip(zone_image, base, **kwargs):
+        calls.append("strip")
+        return [{"variant": "strip", "number": "22", "confidence": 0.9}]
+
+    def fake_edges(zone_image, base, **kwargs):
+        calls.append("edges")
+        return [{"variant": "edges", "number": "22", "confidence": 0.8}]
+
+    monkeypatch.setattr(ocr, "_variant_strip", fake_strip)
+    monkeypatch.setattr(ocr, "_variant_edges", fake_edges)
+
+    image = Image.new("RGB", (400, 120), (255, 255, 255))
+    results = ocr.read_plate(
+        image,
+        {"photo_id": "PH", "region_id": 1, "bbox_x": 0, "bbox_y": 0, "bbox_w": 10, "bbox_h": 10},
+        variants=["strip", "edges"],
+        backends=[],
+    )
+
+    assert [row["variant"] for row in results] == ["strip"]
+    assert calls == ["strip"]
+
+
+def test_read_plate_falls_back_to_edges_when_strip_found_nothing(monkeypatch):
+    from PIL import Image
+
+    calls = []
+
+    def fake_strip(zone_image, base, **kwargs):
+        calls.append("strip")
+        return [{"variant": "strip", "number": None, "confidence": 0.0}]
+
+    def fake_edges(zone_image, base, **kwargs):
+        calls.append("edges")
+        return [{"variant": "edges", "number": "22", "confidence": 0.8}]
+
+    monkeypatch.setattr(ocr, "_variant_strip", fake_strip)
+    monkeypatch.setattr(ocr, "_variant_edges", fake_edges)
+
+    image = Image.new("RGB", (400, 120), (255, 255, 255))
+    results = ocr.read_plate(
+        image,
+        {"photo_id": "PH", "region_id": 1, "bbox_x": 0, "bbox_y": 0, "bbox_w": 10, "bbox_h": 10},
+        variants=["strip", "edges"],
+        backends=[],
+    )
+
+    assert calls == ["strip", "edges"]
+    assert [row["variant"] for row in results] == ["strip", "edges"]
+
+
 def test_read_region_result_marks_disagreement_for_manual_review():
     rows = [
         {

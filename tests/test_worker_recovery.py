@@ -365,7 +365,7 @@ def test_stale_requeuer_runs_at_start_and_then_on_interval(monkeypatch):
     monkeypatch.setattr(
         worker,
         "_requeue_stale_jobs",
-        lambda minutes, *, video_only, preview_only=False: calls.append(minutes),
+        lambda minutes, **kwargs: calls.append(minutes),
     )
 
     tick = worker._stale_requeuer(10, video_only=False, preview_only=False)

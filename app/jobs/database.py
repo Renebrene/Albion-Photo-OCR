@@ -859,6 +859,7 @@ def requeue_stale(
     *,
     older_than_minutes: int = 30,
     types: list[str] | None = None,
+    exclude_types: list[str] | None = None,
 ) -> int:
     """
     Return jobs stuck in RUNNING (older than the threshold) to PENDING.
@@ -866,6 +867,11 @@ def requeue_stale(
     A crashed or killed worker can leave a claimed job RUNNING forever; this
     recovers it so another worker pass can pick it up. Returns how many jobs
     were requeued.
+
+    ``types``/``exclude_types`` сужают уборку до типов, которыми занимается
+    воркер: чужое долгое задание (например, OCR_NUMBER дольше 10 минут у
+    QWEN-воркера) не должно возвращаться в PENDING под работающим воркером —
+    иначе оно перезапускается по кругу.
 
     Задание, которое «висело» уже `STALE_MAX_ATTEMPTS` раз, закрывается как
     FAILED с понятной причиной (`attempts` растёт при каждом взятии задания,
@@ -878,9 +884,13 @@ def requeue_stale(
         raise ValueError("older_than_minutes must be >= 0")
 
     type_clause = " AND job_type = ANY(%s)" if types else ""
+    if exclude_types:
+        type_clause += " AND NOT (job_type = ANY(%s))"
     params: list[object] = [str(int(older_than_minutes))]
     if types:
         params.append(list(types))
+    if exclude_types:
+        params.append(list(exclude_types))
 
     with get_connection() as conn:
         with conn.cursor() as cur:

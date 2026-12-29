@@ -147,7 +147,17 @@ def test_preview_stale_recovery_is_filtered_and_runs_in_one_pass(monkeypatch):
     monkeypatch.setattr(worker, "run_once", lambda *_args, **_kwargs: None)
     worker.main()
 
-    assert calls == [(30, {"video_only": False, "preview_only": True})]
+    assert calls == [
+        (
+            30,
+            {
+                "video_only": False,
+                "preview_only": True,
+                "types": ["PHOTO_PREVIEW"],
+                "exclude_types": None,
+            },
+        )
+    ]
 
 
 def test_worker_has_photo_preview_dispatch(monkeypatch):

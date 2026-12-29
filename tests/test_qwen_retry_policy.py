@@ -121,6 +121,79 @@ def test_a_limit_restores_the_auto_skip(monkeypatch):
     assert requeue_params[1] == "3"
 
 
+def test_stale_requeue_of_only_worker_is_limited_to_its_types(monkeypatch):
+    """QWEN-воркер с --only не возвращает чужие долгие задания (OCR и т.п.)."""
+
+    from app.dino import database as dino_db
+    from app.hybrid import database as hybrid_db
+    from app.jobs import worker
+
+    captured = {}
+    monkeypatch.setattr(
+        worker.jobs,
+        "requeue_stale",
+        lambda **kwargs: captured.update(kwargs) or 1,
+    )
+    dino_calls = []
+    hybrid_calls = []
+    monkeypatch.setattr(
+        dino_db, "requeue_stale_runs", lambda **kwargs: dino_calls.append(kwargs) or 0
+    )
+    monkeypatch.setattr(
+        hybrid_db,
+        "requeue_stale_runs",
+        lambda **kwargs: hybrid_calls.append(kwargs) or 0,
+    )
+
+    result = worker._requeue_stale_jobs(10, video_only=False, types=["QWEN_PHOTO"])
+
+    assert captured == {"older_than_minutes": 10, "types": ["QWEN_PHOTO"]}
+    assert result["jobs"] == 1
+    assert result["dino_runs"] == 0
+    assert result["hybrid_runs"] == 0
+    assert dino_calls == []
+    assert hybrid_calls == []
+
+
+def test_general_worker_stale_requeue_skips_dedicated_workers_jobs(monkeypatch):
+    from app.dino import database as dino_db
+    from app.hybrid import database as hybrid_db
+    from app.jobs import worker
+
+    captured = {}
+    monkeypatch.setattr(
+        worker.jobs,
+        "requeue_stale",
+        lambda **kwargs: captured.update(kwargs) or 0,
+    )
+    monkeypatch.setattr(dino_db, "requeue_stale_runs", lambda **kwargs: 0)
+    monkeypatch.setattr(hybrid_db, "requeue_stale_runs", lambda **kwargs: 0)
+
+    worker._requeue_stale_jobs(
+        30,
+        video_only=False,
+        exclude_types=["PHOTO_PREVIEW", "QWEN_PHOTO", "BILLBOARD_DETECT"],
+    )
+
+    assert captured == {
+        "older_than_minutes": 30,
+        "exclude_types": ["PHOTO_PREVIEW", "QWEN_PHOTO", "BILLBOARD_DETECT"],
+    }
+
+
+def test_requeue_stale_sql_can_exclude_types(monkeypatch):
+    from app.jobs import database as jobs_db
+
+    monkeypatch.setattr(jobs_db, "STALE_MAX_ATTEMPTS", 0)
+    cursor = _patch(monkeypatch, jobs_db, _Cursor())
+
+    jobs_db.requeue_stale(older_than_minutes=30, exclude_types=["QWEN_PHOTO"])
+
+    sql, params = cursor.queries[0]
+    assert "NOT (job_type = ANY(%s))" in sql
+    assert params == ["30", ["QWEN_PHOTO"]]
+
+
 # ---- таймаут модели ----
 
 

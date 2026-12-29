@@ -207,7 +207,11 @@ def read_plate(
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     output_dir: Path | None = None,
 ) -> list[dict]:
-    """Запускает выбранные варианты OCR по зоне и возвращает сырые результаты."""
+    """Запускает выбранные варианты OCR по зоне и возвращает сырые результаты.
+
+    Альтернативные варианты (``edges``/``cv``) — только догонка: если
+    основной вариант (``strip``) уже нашёл номер, второй проход не нужен.
+    """
 
     zone_rgb = np.asarray(zone_image.convert("RGB"))
     base = {
@@ -243,6 +247,13 @@ def read_plate(
                 output_dir=output_dir or Path("/tmp"),
             )
         )
+
+    # Если основной вариант уже нашёл номер, альтернативные (edges/cv) не
+    # запускаем: они нужны только как догонка. Вышестоящие фоллбэки
+    # (полный billboard-кроп, правая плашка) срабатывают по итогу
+    # read_region_result.
+    if any(row.get("number") for row in results):
+        return results
 
     if "edges" in variants:
         results.extend(_variant_edges(zone_image, base, backends=backends, args=args))

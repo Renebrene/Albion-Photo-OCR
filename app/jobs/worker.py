@@ -625,6 +625,8 @@ def _stale_requeuer(
     *,
     video_only: bool,
     preview_only: bool = False,
+    types: list[str] | None = None,
+    exclude_types: list[str] | None = None,
 ):
     """
     Уборка зависших заданий для цикла `--watch`: сразу и далее раз в пять минут.
@@ -653,6 +655,8 @@ def _stale_requeuer(
                 minutes,
                 video_only=video_only,
                 preview_only=preview_only,
+                types=types,
+                exclude_types=exclude_types,
             )
         except Exception:  # noqa: BLE001 - фоновая уборка
             pass
@@ -685,7 +689,7 @@ def _builder_worker(
         pass
 
     print(f"[worker {label}] watching {types}", flush=True)
-    stale_tick = _stale_requeuer(stale_minutes, video_only=False)
+    stale_tick = _stale_requeuer(stale_minutes, video_only=False, types=types)
 
     while True:
         if stale_tick is not None:
@@ -743,7 +747,14 @@ def _preview_worker(
             time.sleep(interval)
 
 
-def _requeue_stale_jobs(minutes: int, *, video_only: bool, preview_only: bool = False) -> dict:
+def _requeue_stale_jobs(
+    minutes: int,
+    *,
+    video_only: bool,
+    preview_only: bool = False,
+    types: list[str] | None = None,
+    exclude_types: list[str] | None = None,
+) -> dict:
     if preview_only:
         return {"jobs": jobs.requeue_stale(older_than_minutes=minutes, types=["PHOTO_PREVIEW"])}
     if video_only:
@@ -765,7 +776,29 @@ def _requeue_stale_jobs(minutes: int, *, video_only: bool, preview_only: bool = 
                 )
         return result
 
-    result = {"jobs": jobs.requeue_stale(older_than_minutes=minutes)}
+    if types:
+        # Воркер с `--only` убирает только свои типы заданий: чужое
+        # RUNNING-задание (например, OCR_NUMBER дольше 10 минут) не его
+        # забота — иначе оно вернулось бы в PENDING под работающим воркером
+        # и перезапускалось бы по кругу.
+        result = {"jobs": jobs.requeue_stale(older_than_minutes=minutes, types=list(types))}
+        result["dino_runs"] = 0
+        result["hybrid_runs"] = 0
+        if "DINO_BATCH" in types:
+            from app.dino import database as dino_db
+
+            result["dino_runs"] = dino_db.requeue_stale_runs(older_than_minutes=minutes)
+        if "HYBRID_RUN" in types:
+            from app.hybrid import database as hybrid_db
+
+            result["hybrid_runs"] = hybrid_db.requeue_stale_runs(older_than_minutes=minutes)
+        return result
+
+    result = {
+        "jobs": jobs.requeue_stale(
+            older_than_minutes=minutes, exclude_types=exclude_types
+        )
+    }
     from app.dino import database as dino_db
     from app.hybrid import database as hybrid_db
 
@@ -939,6 +972,8 @@ def main() -> None:
         args.requeue_stale,
         video_only=video_only,
         preview_only=preview_only,
+        types=types,
+        exclude_types=excluded_types,
     )
 
     if args.watch and stale_tick is not None:
@@ -1046,6 +1081,8 @@ def main() -> None:
             args.requeue_stale,
             video_only=video_only,
             preview_only=preview_only,
+            types=types,
+            exclude_types=excluded_types,
         )
         if video_only or preview_only:
             print(f"[worker] requeued stale jobs={recovered['jobs']}", flush=True)
