@@ -1261,7 +1261,11 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
             "enhance": ocr_config_module.resolve_enhance(settings.get("enhance")),
             "numbering_only_enabled": numbering_enabled,
             "numbering_only_address_ids": numbering_ids,
+            # Второй проход (deep_scan) стадия ставит отдельными job-ами после
+            # завершения основных — здесь его внутри job-а не запускаем.
+            "deep_scan": False,
         }
+        deep_scan_enabled = bool(settings.get("deep_scan"))
 
         for index, start in enumerate(range(0, len(photo_ids), chunk_size)):
             chunk = photo_ids[start : start + chunk_size]
@@ -1300,46 +1304,167 @@ def _stage_ocr(run: dict, stage: dict) -> dict:
                 "mode": mode,
                 "device": device,
                 "total_count": len(photo_ids),
+                "main_total_count": len(photo_ids),
+                "deep_scan": deep_scan_enabled,
             },
             total_count=len(photo_ids),
             message="Нумерация: чтение табличек началось",
         )
         return {"outcome": "WAIT", "total_count": len(photo_ids)}
 
-    job_ids = [int(item) for item in (stage.get("ref") or {}).get("job_ids") or []]
+    ref = dict(stage.get("ref") or {})
+    job_ids = [int(item) for item in ref.get("job_ids") or []]
 
     if not job_ids:
         return {"outcome": "SKIPPED", "message": "нет OCR job"}
 
-    jobs = [jobs_db.get_job(job_id) for job_id in job_ids]
-    statuses: list[str] = []
-    done_photos = 0
-    failed_photos = 0
-    for job in jobs:
-        if job is None:
-            continue
-        status = str(job.get("status") or "FAILED")
-        statuses.append(status)
-        photo_n = len(((job.get("payload") or {}).get("photo_ids")) or [])
-        if status == "DONE":
-            done_photos += photo_n
-        elif status == "FAILED":
-            failed_photos += photo_n
-        elif status in ("RUNNING", "PAUSED"):
-            # Текущий чанк: живой прогресс задания. Без него счётчик стадии
-            # заморожен на нуле до конца первого чанка (100 фото), и шапка
-            # показывает ложные «0 / всего» при фактически идущей работе.
-            prog_done = (job.get("progress") or {}).get("done")
-            if isinstance(prog_done, int) and not isinstance(prog_done, bool):
-                done_photos += min(prog_done, photo_n)
+    def _scan_jobs(ids: list[int]) -> tuple[list, int, int, bool]:
+        jobs = []
+        done_photos = 0
+        failed_photos = 0
+        active = False
 
-    if any(status in ("PENDING", "RUNNING", "PAUSED") for status in statuses):
+        for job_id in ids:
+            job = jobs_db.get_job(job_id)
+            jobs.append(job)
+
+            if job is None:
+                continue
+
+            status = str(job.get("status") or "FAILED")
+            photo_n = len(((job.get("payload") or {}).get("photo_ids")) or [])
+
+            if status == "DONE":
+                done_photos += photo_n
+            elif status == "FAILED":
+                failed_photos += photo_n
+            elif status in ("RUNNING", "PAUSED"):
+                active = True
+                # Текущий чанк: живой прогресс задания. Без него счётчик стадии
+                # заморожен на нуле до конца первого чанка (100 фото), и шапка
+                # показывает ложные «0 / всего» при фактически идущей работе.
+                prog_done = (job.get("progress") or {}).get("done")
+                if isinstance(prog_done, int) and not isinstance(prog_done, bool):
+                    done_photos += min(prog_done, photo_n)
+            elif status == "PENDING":
+                active = True
+
+        return jobs, done_photos, failed_photos, active
+
+    main_jobs, done_photos, failed_photos, main_active = _scan_jobs(job_ids)
+    if main_active:
         return {
             "outcome": "WAIT",
             "total_count": int(stage.get("total_count") or 0),
             "done_count": done_photos,
             "failed_count": failed_photos,
         }
+
+    deep_job_ids = [int(item) for item in ref.get("deep_job_ids") or []]
+    deep_done_photos = 0
+    deep_failed_photos = 0
+
+    if deep_job_ids:
+        _deep_jobs, deep_done_photos, deep_failed_photos, deep_active = _scan_jobs(
+            deep_job_ids
+        )
+        if deep_active:
+            return {
+                "outcome": "WAIT",
+                "total_count": int(stage.get("total_count") or 0),
+                "done_count": done_photos + deep_done_photos,
+                "failed_count": failed_photos + deep_failed_photos,
+            }
+        done_photos += deep_done_photos
+        failed_photos += deep_failed_photos
+    elif bool(ref.get("deep_scan")) and failed_photos == 0:
+        # Второй проход: после завершения основных job-ов читаем верхнюю часть
+        # кадра для фото, у которых номер так и не определился.
+        main_photo_ids: list[str] = []
+        for job in main_jobs:
+            if job is None:
+                continue
+            for photo_id in (job.get("payload") or {}).get("photo_ids") or []:
+                if str(photo_id) not in main_photo_ids:
+                    main_photo_ids.append(str(photo_id))
+
+        try:
+            retry_ids = ocr_module.filter_photos_without_number(main_photo_ids)
+        except Exception:  # noqa: BLE001 - без БД добор пропускаем
+            retry_ids = []
+
+        if retry_ids:
+            base_job = next((job for job in main_jobs if job is not None), None)
+            base_payload = dict((base_job or {}).get("payload") or {})
+            base_payload.pop("photo_ids", None)
+            base_payload["deep_scan"] = True
+            base_payload["deep_only"] = True
+
+            chunk_size = int(ocr_module.OCR_JOB_CHUNK)
+            deep_chunk_count = max(
+                1, (len(retry_ids) + chunk_size - 1) // chunk_size
+            )
+            device = str(ref.get("device") or base_payload.get("device") or "cpu")
+            gpu_ratio = ocr_config_module.resolve_gpu_ratio(
+                settings.get("gpu_ratio", base_payload.get("gpu_ratio"))
+            )
+            deep_job_ids = []
+
+            for index, start in enumerate(range(0, len(retry_ids), chunk_size)):
+                chunk = retry_ids[start : start + chunk_size]
+
+                if device == "both":
+                    device_payload = {
+                        "device": "both",
+                        "gpu": True,
+                        "gpu_ratio": gpu_ratio,
+                    }
+                else:
+                    device_payload = ocr_module.chunk_device(
+                        device,
+                        index,
+                        gpu_ratio=gpu_ratio,
+                        total=deep_chunk_count,
+                    )
+
+                deep_job_id = jobs_db.enqueue(
+                    "OCR_NUMBER",
+                    {
+                        **base_payload,
+                        "photo_ids": chunk,
+                        **device_payload,
+                    },
+                )
+                deep_job_ids.append(int(deep_job_id))
+
+            main_total = int(
+                ref.get("main_total_count")
+                or int(stage.get("total_count") or 0)
+            )
+            total_count = main_total + len(retry_ids)
+            ref.update(
+                {
+                    "deep_job_ids": deep_job_ids,
+                    "deep_total": len(retry_ids),
+                    "main_total_count": main_total,
+                }
+            )
+            _set_stage(
+                run["run_id"],
+                "OCR",
+                ref=ref,
+                total_count=total_count,
+                message=(
+                    f"Нумерация: повторное чтение {len(retry_ids)} фото "
+                    "без определённого номера"
+                ),
+            )
+            return {
+                "outcome": "WAIT",
+                "total_count": total_count,
+                "done_count": done_photos,
+                "failed_count": failed_photos,
+            }
 
     failed = failed_photos
     done = done_photos

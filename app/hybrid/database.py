@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass, replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 # Same database/credentials as INGEST, including the bounded connection pool.
@@ -398,10 +399,12 @@ def get_run_items(
                 ) AS previous ON TRUE
                 WHERE r.batch_id = %s
                   AND r.status = 'DONE'
-                -- Neighbours follow the capture sequence, not a filename
-                -- that repeats across months.  photo_id is a deterministic
-                -- tie-breaker for identical timestamps.
-                ORDER BY p.filename ASC,
+                -- Neighbours follow the capture sequence (burst order), not
+                -- a filename that repeats across folders/months (IMG_9695
+                -- exists in both 17.12 and 28,12).  photo_id is a
+                -- deterministic tie-breaker for identical timestamps.
+                ORDER BY p.taken_at ASC NULLS LAST,
+                         p.filename ASC,
                          p.photo_id ASC
                 """,
                 (dino_batch_id,),
@@ -608,8 +611,76 @@ def get_run_items(
 
             from app.hybrid.series import series_consensus, plate_series_corrections
 
+            # Соседи по папке/дате, которых нет среди DINO-кадров этого прогона
+            # (их фото с номером таблички уже разрешено number-first и они
+            # пропущены DINO), но чей номер — часть серии. Без них серия не
+            # видит пронумерованных кадров и не переносит номер на фото без него.
+            neighbor_items: list[Any] = []
+            series_dirs = sorted(
+                {
+                    str(item.source_dir)
+                    for item in items
+                    if item.source_dir and item.taken_at is not None
+                }
+            )
+            series_dates = sorted(
+                {
+                    item.taken_at.date()
+                    for item in items
+                    if item.source_dir and item.taken_at is not None
+                }
+            )
+            if series_dirs and series_dates:
+                cur.execute(
+                    """
+                    SELECT p.photo_id, p.taken_at, p.source_path, p.filename,
+                           pp.plate_number
+                    FROM public.photos AS p
+                    JOIN public.photo_plate AS pp ON pp.photo_id = p.photo_id
+                    WHERE pp.plate_number IS NOT NULL
+                      AND p.taken_at IS NOT NULL
+                      AND p.taken_at::date = ANY(%s::date[])
+                      AND regexp_replace(p.source_path, '/[^/]+$', '')
+                          = ANY(%s::text[])
+                    """,
+                    (series_dates, series_dirs),
+                )
+                known_ids = {str(item.photo_id) for item in items}
+                for (
+                    neighbor_id,
+                    neighbor_taken_at,
+                    neighbor_path,
+                    neighbor_filename,
+                    neighbor_number,
+                ) in cur.fetchall():
+                    neighbor_photo_id = str(neighbor_id)
+                    if neighbor_photo_id in known_ids:
+                        continue
+                    number = str(neighbor_number)
+                    neighbor_items.append(
+                        SimpleNamespace(
+                            photo_id=neighbor_photo_id,
+                            taken_at=neighbor_taken_at,
+                            source_dir=(
+                                os.path.dirname(str(neighbor_path))
+                                if neighbor_path
+                                else None
+                            ),
+                            filename=(
+                                str(neighbor_filename)
+                                if neighbor_filename is not None
+                                else None
+                            ),
+                            previous_final_id=None,
+                            plate_number=number,
+                            plate_address_ids=tuple(
+                                sorted(plate_addresses.get(number, set()))
+                            ),
+                        )
+                    )
+
             corrections = plate_series_corrections(
-                items,
+                [*items, *neighbor_items],
                 known_plates=set(plate_addresses.keys()),
             )
             if corrections:

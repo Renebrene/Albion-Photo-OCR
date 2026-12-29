@@ -18,6 +18,7 @@ from app.hybrid.database import (
     start_run,
     finish_run,
 )
+from app.hybrid.series import same_burst
 
 
 GLOBAL_WEIGHT = 10.0
@@ -78,15 +79,25 @@ def hybrid_one(
     left_fp = None
     right_fp = None
 
-    if index > 0:
-        left_fp = items[index - 1].dino_best_id
-        if left_fp is not None:
-            neighbors["left"] = left_fp
+    # Соседи и голоса окна — только из того же временного burst-а
+    # (та же папка/дата, разрыв ≤ 10 с).  Без времени съёмки/папки
+    # same_burst() сохраняет прежнее позиционное поведение.
+    for offset in range(index - 1, max(-1, index - 1 - NEIGHBOR_WINDOW), -1):
+        if same_burst(item, items[offset]):
+            left_fp = items[offset].dino_best_id
+            break
+    if left_fp is not None:
+        neighbors["left"] = left_fp
 
-    if index < len(items) - 1:
-        right_fp = items[index + 1].dino_best_id
-        if right_fp is not None:
-            neighbors["right"] = right_fp
+    for offset in range(
+        index + 1,
+        min(len(items), index + 1 + NEIGHBOR_WINDOW),
+    ):
+        if same_burst(item, items[offset]):
+            right_fp = items[offset].dino_best_id
+            break
+    if right_fp is not None:
+        neighbors["right"] = right_fp
 
     votes: Counter[str] = Counter()
 
@@ -97,7 +108,11 @@ def hybrid_one(
         if offset == index:
             continue
 
-        neighbor_fp = items[offset].dino_best_id
+        neighbor = items[offset]
+        if not same_burst(item, neighbor):
+            continue
+
+        neighbor_fp = neighbor.dino_best_id
 
         if neighbor_fp is not None:
             votes[neighbor_fp] += 1
@@ -220,8 +235,16 @@ def hybrid_one(
 
             if candidate2 != candidate1:
                 k = SIDE_NEIGHBOR_CHECK
-                left_neighbors = items[max(0, index - k) : index]
-                right_neighbors = items[index + 1 : index + 1 + k]
+                left_neighbors = [
+                    neighbor
+                    for neighbor in items[max(0, index - k) : index]
+                    if same_burst(item, neighbor)
+                ]
+                right_neighbors = [
+                    neighbor
+                    for neighbor in items[index + 1 : index + 1 + k]
+                    if same_burst(item, neighbor)
+                ]
 
                 def _matches_candidate2(neighbor: HybridWorkItem) -> bool:
                     neighbor_id = getattr(neighbor, "dino_best_id", None)
@@ -313,6 +336,18 @@ def hybrid_one(
         elif consensus_fp is not None and consensus_fp in candidate_ids:
             best = consensus_fp
             used_custom_rule = True
+        elif (
+            not item.plate_number
+            and votes
+            and len(votes) == 1
+        ):
+            # Один согласный сосед из того же burst-а (серия из 2 кадров,
+            # 9455/9456): его вердикт важнее best_image_score.
+            agreed_fp = next(iter(votes))
+            if agreed_fp in candidate_ids:
+                best = agreed_fp
+                used_custom_rule = True
+                neighbors["votes"] = dict(votes)
         else:
             with_best_image = [
                 candidate

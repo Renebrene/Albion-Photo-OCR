@@ -615,6 +615,7 @@ class OcrNumberSettingsUpdate(BaseModel):
     )
     run_after_sort: bool | None = None
     scan_only_new: bool | None = None
+    deep_scan: bool | None = None
 
 
 class OcrNumberRunRequest(BaseModel):
@@ -641,6 +642,7 @@ class OcrNumberRunRequest(BaseModel):
         default=None, min_length=0, max_length=2000
     )
     scan_only_new: bool | None = None
+    deep_scan: bool | None = None
 
 
 class RefineSettingsUpdate(BaseModel):

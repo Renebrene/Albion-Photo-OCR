@@ -43,6 +43,7 @@ const settings = ref({
   numbering_only_address_ids: [],
   run_after_sort: true,
   scan_only_new: false,
+  deep_scan: true,
   modes: ['off', 'all', 'disputed', 'addresses'],
   backends: ['qwen', 'paddle', 'both'],
   devices: ['cpu', 'gpu', 'both'],
@@ -219,6 +220,7 @@ async function save() {
       numbering_only_address_ids: settings.value.numbering_only_address_ids,
       run_after_sort: settings.value.run_after_sort,
       scan_only_new: settings.value.scan_only_new,
+      deep_scan: settings.value.deep_scan,
     }
     if (apiKey.value) payload.api_key = apiKey.value
     const updated = await saveOcrNumberSettings(payload)
@@ -308,6 +310,7 @@ async function runNow() {
       numbering_only_enabled: settings.value.numbering_only_enabled,
       numbering_only_address_ids: settings.value.numbering_only_address_ids,
       scan_only_new: settings.value.scan_only_new,
+      deep_scan: settings.value.deep_scan,
     })
     Notify.create({ type: 'positive', message: 'Нумерация поставлена в очередь' })
   } catch (err) {
@@ -590,12 +593,20 @@ onMounted(() => {
           label="Только новые фото"
           color="primary"
         />
+        <q-toggle
+          v-model="settings.deep_scan"
+          label="Повторное чтение без номера (весь кадр)"
+          color="primary"
+        />
       </div>
       <div class="text-caption text-grey-8 q-mb-md">
         Одна кнопка по фактическому состоянию заданий: старт → пауза →
         продолжить. «Только новые фото»: повторный запуск обрабатывает лишь
         фото без успешного результата OCR; уже прочитанные номера не
-        перезаписываются. Настройки выше сохраняются кнопкой «Сохранить».
+        перезаписываются. «Повторное чтение без номера»: после основного
+        прохода фото без прочитанного номера проверяются по верхней части
+        всего кадра полосами (щит мог не попасть в детектор). Настройки выше
+        сохраняются кнопкой «Сохранить».
         <span v-if="pipelineLocked" class="text-orange-9 text-weight-medium">
           Идёт обновление базы: ручной запуск нумерации недоступен до его
           завершения, паузы или прерывания.

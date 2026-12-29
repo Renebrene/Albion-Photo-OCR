@@ -70,7 +70,7 @@
 | INSPECT | `enqueue_ingest(folder, only_files=manifest.files)` | задача `INGEST_DIR` → DONE/FAILED |
 | PREVIEW | `enqueue_missing_previews()` (батчами, только фото прогона) | нет активных `PHOTO_PREVIEW` |
 | DINO | `create_batch("NORMAL", photo_ids=фото прогона без DINO)` + `enqueue DINO_BATCH` | batch `DONE`/`FAILED` |
-| OCR | номер таблички: `enqueue OCR_NUMBER` для фото прогона по режиму (`off\|all\|disputed\|addresses`) | OCR job → `DONE`/`FAILED`/`SKIPPED` |
+| OCR | номер таблички: `enqueue OCR_NUMBER` для фото прогона по режиму (`off\|all\|disputed\|addresses`); после основных job-ов при `deep_scan` ставятся deep-job-ы для фото без DONE-номера (полосы по верхней части кадра) | OCR job → `DONE`/`FAILED`/`SKIPPED` |
 | HYBRID | `create_run(batch_id)` + `enqueue HYBRID_RUN` | run `DONE`/`FAILED` |
 | ARBITRATION | `arbitrate_run(hybrid_run_id)` — финальный вердикт по номеру+OCR+HYBRID, проставляется в `hybrid_final_id` | run `DONE`/`FAILED` |
 | QWEN | `enqueue_qwen` для фото прогона без QWEN | нет активных `QWEN_PHOTO` |

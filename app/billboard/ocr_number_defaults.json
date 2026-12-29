@@ -1458,6 +1458,7 @@
   ],
   "run_after_sort": true,
   "scan_only_new": true,
+  "deep_scan": true,
   "provider": "ollama",
   "model": "qwen3-vl:2b-instruct",
   "base_url": "",

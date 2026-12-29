@@ -4377,6 +4377,8 @@ def update_ocr_number_settings(request: OcrNumberSettingsUpdate):
             ocr_config.set_run_after_sort(request.run_after_sort)
         if request.scan_only_new is not None:
             ocr_config.set_scan_only_new(request.scan_only_new)
+        if request.deep_scan is not None:
+            ocr_config.set_deep_scan(request.deep_scan)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -4483,6 +4485,11 @@ def run_ocr_number(request: OcrNumberRunRequest):
         if request.scan_only_new is not None
         else ocr_config.resolve_scan_only_new()
     )
+    deep_scan_enabled = bool(
+        request.deep_scan
+        if request.deep_scan is not None
+        else settings.get("deep_scan")
+    )
 
     if scan_only_new:
         photo_ids = ocr_module.select_new_photos(photo_ids)
@@ -4530,6 +4537,7 @@ def run_ocr_number(request: OcrNumberRunRequest):
         ),
         "numbering_only_enabled": numbering_enabled,
         "numbering_only_address_ids": numbering_ids,
+        "deep_scan": deep_scan_enabled,
     }
 
     for index, start in enumerate(range(0, len(photo_ids), chunk_size)):

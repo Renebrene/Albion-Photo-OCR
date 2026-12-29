@@ -81,7 +81,8 @@ def _photos(photo_ids: list[str]) -> list[dict[str, Any]]:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT p.photo_id, p.source_path, p.taken_at, pp.plate_number
+                SELECT p.photo_id, p.source_path, p.filename, p.taken_at,
+                       pp.plate_number
                 FROM public.photos AS p
                 LEFT JOIN public.photo_plate AS pp ON pp.photo_id = p.photo_id
                 WHERE p.photo_id = ANY(%s)
@@ -92,8 +93,9 @@ def _photos(photo_ids: list[str]) -> list[dict[str, Any]]:
                 {
                     "photo_id": str(row[0]),
                     "source_path": str(row[1] or ""),
-                    "taken_at": row[2],
-                    "plate_number": str(row[3]) if row[3] is not None else None,
+                    "filename": str(row[2]) if row[2] is not None else None,
+                    "taken_at": row[3],
+                    "plate_number": str(row[4]) if row[4] is not None else None,
                 }
                 for row in cur.fetchall()
             ]
@@ -203,6 +205,7 @@ def build_plan(
                         if photo["source_path"]
                         else None
                     ),
+                    filename=photo.get("filename"),
                     plate_number=number,
                     plate_address_ids=owners,
                 )

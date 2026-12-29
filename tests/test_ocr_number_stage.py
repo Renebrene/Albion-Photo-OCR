@@ -579,3 +579,219 @@ def test_qwen_backend_omits_num_gpu_when_none(monkeypatch):
     backend.read(Image.new("RGB", (16, 16)))
 
     assert "num_gpu" not in captured["body"]["options"]
+
+def test_read_region_result_prefers_registered_number_on_conflict():
+    rows = [
+        {"text": "Разр. № 127", "score": 1.0, "bbox": None, "number": "127",
+         "suffix": None, "raw_text": "Разр. № 127", "confidence": 1.0,
+         "variant": "edges", "backend": "qwen"},
+        {"text": "Разр. № 22", "score": 0.9, "bbox": None, "number": "22",
+         "suffix": None, "raw_text": "Разр. № 22", "confidence": 0.9,
+         "variant": "strip", "backend": "qwen"},
+    ]
+
+    outcome = ocr.read_region_result(rows, known_plates={"22", "4154"})
+
+    assert outcome["status"] == "DONE"
+    assert outcome["number"] == "22"
+    assert outcome["numbers"] == ["127", "22"]
+
+
+def test_read_region_result_keeps_review_when_conflict_not_in_directory():
+    rows = [
+        {"text": "Разр. № 127", "score": 1.0, "bbox": None, "number": "127",
+         "suffix": None, "raw_text": "Разр. № 127", "confidence": 1.0,
+         "variant": "edges", "backend": "qwen"},
+        {"text": "Разр. № 27", "score": 0.9, "bbox": None, "number": "27",
+         "suffix": None, "raw_text": "Разр. № 27", "confidence": 0.9,
+         "variant": "strip", "backend": "qwen"},
+    ]
+
+    outcome = ocr.read_region_result(rows, known_plates={"22"})
+
+    assert outcome["status"] == "REVIEW"
+    assert outcome["number"] is None
+
+
+def test_read_region_result_keeps_review_when_both_conflicts_registered():
+    rows = [
+        {"text": "1", "score": 1.0, "bbox": None, "number": "22",
+         "suffix": None, "raw_text": "1", "confidence": 1.0,
+         "variant": "edges", "backend": "qwen"},
+        {"text": "2", "score": 1.0, "bbox": None, "number": "4154",
+         "suffix": None, "raw_text": "2", "confidence": 1.0,
+         "variant": "strip", "backend": "qwen"},
+    ]
+
+    outcome = ocr.read_region_result(rows, known_plates={"22", "4154"})
+
+    assert outcome["status"] == "REVIEW"
+    assert outcome["number"] is None
+
+
+def test_needs_right_plaque_fallback_for_unregistered_done_number():
+    outcome = {"status": "DONE", "number": "127"}
+    assert ocr._needs_right_plaque_fallback(outcome, {"22"}) is True
+    assert ocr._needs_right_plaque_fallback(outcome, {"127"}) is False
+    assert ocr._needs_right_plaque_fallback({"status": "REVIEW", "number": None}, {"22"}) is True
+
+
+def test_deep_scan_setting_is_resolved_and_reset(monkeypatch):
+    store = {}
+    monkeypatch.setattr(
+        ocr_config.settings_store, "get", lambda key, default=None: store.get(key, default)
+    )
+    monkeypatch.setattr(
+        ocr_config.settings_store, "set_value", lambda key, value: store.__setitem__(key, value)
+    )
+
+    assert ocr_config.resolve_deep_scan() == ocr_config.DEFAULT_DEEP_SCAN
+    ocr_config.set_deep_scan(False)
+    assert ocr_config.resolve_deep_scan() is False
+    restored = ocr_config.reset_settings()
+    assert restored["deep_scan"] == ocr_config.DEFAULT_DEEP_SCAN
+    assert restored["default_deep_scan"] == ocr_config.DEFAULT_DEEP_SCAN
+
+
+def test_filter_photos_without_number_uses_done_plate_filter(monkeypatch):
+    recorded = []
+
+    class _Cursor:
+        def execute(self, sql, params=None):
+            recorded.append((" ".join(str(sql).split()), params))
+
+        def fetchall(self):
+            return [("PH_2",)]
+
+    class _CursorCM:
+        def __enter__(self):
+            return _Cursor()
+
+        def __exit__(self, *args):
+            return False
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _CursorCM()
+
+    import app.ingest.database as db
+
+    monkeypatch.setattr(db, "get_connection", lambda: _Conn())
+
+    out = ocr.filter_photos_without_number(["PH_1", "PH_2", "PH_3"])
+
+    assert out == ["PH_2"]
+    sql, params = recorded[0]
+    assert "NOT EXISTS" in sql
+    assert "plate_status = 'DONE'" in sql
+    assert "plate_number IS NOT NULL" in sql
+    assert "pr.kind = 'billboard'" in sql
+    assert params == (["PH_1", "PH_2", "PH_3"],)
+
+
+def test_deep_scan_plate_accepts_unanimous_tiles(monkeypatch):
+    from PIL import Image
+
+    image = Image.new("RGB", (1200, 800), (255, 255, 255))
+    calls = []
+
+    def fake_read(image_tile, region, *, x_from, x_to, **kwargs):
+        calls.append((x_from, x_to))
+        return {
+            "number": "22",
+            "suffix": None,
+            "raw_text": "Разр. № 22",
+            "confidence": 0.99,
+        }
+
+    monkeypatch.setattr(ocr, "_read_deep_tile", fake_read)
+
+    result = ocr.deep_scan_plate(
+        image,
+        {"photo_id": "PH", "region_id": 1, "bbox_x": 0, "bbox_y": 0, "bbox_w": 10, "bbox_h": 10},
+        backends=["backend"],
+    )
+
+    assert result["status"] == "DONE"
+    assert result["number"] == "22"
+    assert result["numbers"] == ["22"]
+    assert len(calls) == 2
+
+
+def test_deep_scan_plate_uses_middle_tiebreaker_on_conflict(monkeypatch):
+    from PIL import Image
+
+    image = Image.new("RGB", (1200, 800), (255, 255, 255))
+
+    def fake_read(image_tile, region, *, x_from, x_to, **kwargs):
+        if (x_from, x_to) == ocr.DEEP_SCAN_TILES[0][1:]:
+            return {"number": "127", "suffix": None, "raw_text": "127", "confidence": 0.8}
+        if (x_from, x_to) == ocr.DEEP_SCAN_TILES[1][1:]:
+            return {"number": "22", "suffix": None, "raw_text": "22", "confidence": 0.8}
+        if (x_from, x_to) == ocr.DEEP_SCAN_TIEBREAKER[1:]:
+            return {"number": "22", "suffix": None, "raw_text": "22", "confidence": 0.95}
+        return None
+
+    monkeypatch.setattr(ocr, "_read_deep_tile", fake_read)
+
+    result = ocr.deep_scan_plate(
+        image,
+        {"photo_id": "PH", "region_id": 1, "bbox_x": 0, "bbox_y": 0, "bbox_w": 10, "bbox_h": 10},
+        backends=["backend"],
+    )
+
+    assert result["status"] == "DONE"
+    assert result["number"] == "22"
+    assert result["numbers"] == ["127", "22"]
+
+
+def test_deep_scan_plate_returns_review_on_unresolved_conflict(monkeypatch):
+    from PIL import Image
+
+    image = Image.new("RGB", (1200, 800), (255, 255, 255))
+
+    def fake_read(image_tile, region, *, x_from, x_to, **kwargs):
+        mapping = {
+            ocr.DEEP_SCAN_TILES[0][1:]: "11",
+            ocr.DEEP_SCAN_TILES[1][1:]: "22",
+            ocr.DEEP_SCAN_TIEBREAKER[1:]: None,
+        }
+        number = mapping.get((x_from, x_to))
+        if number is None:
+            return None
+        return {"number": number, "suffix": None, "raw_text": number, "confidence": 0.8}
+
+    monkeypatch.setattr(ocr, "_read_deep_tile", fake_read)
+
+    result = ocr.deep_scan_plate(
+        image,
+        {"photo_id": "PH", "region_id": 1, "bbox_x": 0, "bbox_y": 0, "bbox_w": 10, "bbox_h": 10},
+        backends=["backend"],
+    )
+
+    assert result["status"] == "REVIEW"
+    assert result["number"] is None
+    assert result["numbers"] == ["11", "22"]
+
+
+def test_process_photo_deep_skips_when_number_already_done(monkeypatch):
+    monkeypatch.setattr(
+        ocr,
+        "get_registered_photo",
+        lambda photo_id: SimpleNamespace(source_path="/tmp/x.jpg"),
+    )
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "get_billboard_regions",
+        lambda photo_id: [{"region_id": 1, "plate_status": "DONE", "plate_number": "22"}],
+    )
+
+    result = ocr.process_photo_deep("PH_1", backends=[])
+
+    assert result["status"] == "SKIPPED"

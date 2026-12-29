@@ -751,3 +751,74 @@ def test_series_plate_decision_skips_when_no_owner_candidate():
     diag = {"plate_series_checked": True, "plate_series_number": "8071"}
 
     assert _series_plate_decision(item, verdict, diag, {"8071": ["30_v33"]}) is None
+
+
+def test_series_diagnostic_reports_dino_series_majority():
+    items = [
+        _series_item("PH_1", 0),
+        _series_item("PH_2", 1),
+        _series_item("PH_3", 2),
+    ]
+    # give DINO verdicts
+    items = [
+        replace(items[0], dino_best_id="83_v33"),
+        replace(items[1], dino_best_id="83_v33"),
+        replace(items[2], dino_best_id="65_v33"),
+    ]
+    finals = {"PH_1": "83_v33", "PH_2": "83_v33", "PH_3": "65_v33"}
+
+    diagnostic = series_diagnostic(items, finals)
+
+    assert diagnostic["PH_3"]["dino_series_fp"] == "83_v33"
+    assert diagnostic["PH_3"]["dino_series_checked"] is True
+    assert diagnostic["PH_3"]["dino_series_match"] is False
+    assert diagnostic["PH_1"]["dino_series_match"] is True
+
+
+def test_series_dino_decision_overrides_hybrid_outlier_without_plate():
+    from app.hybrid.arbitration import _series_dino_decision
+
+    item = _item(
+        best="65_v33",
+        plate_number=None,
+        candidates=[_candidate("83_v33", 0.90), _candidate("65_v33", 0.88)],
+    )
+    verdict = {"source": "hybrid", "final_fingerprint_id": "65_v33"}
+    diag = {"dino_series_fp": "83_v33", "dino_series_checked": True}
+
+    decision = _series_dino_decision(item, verdict, diag)
+
+    assert decision is not None
+    assert decision["final_fingerprint_id"] == "83_v33"
+    assert decision["source"] == "series"
+    assert decision["changed"] is True
+
+
+def test_series_dino_decision_does_not_override_when_plate_exists():
+    from app.hybrid.arbitration import _series_dino_decision
+
+    item = _item(
+        best="65_v33",
+        plate_number="4154",
+        plate_addresses=(199,),
+        plate_fingerprints=("83_v33",),
+        candidates=[_candidate("83_v33", 0.90), _candidate("65_v33", 0.88)],
+    )
+    verdict = {"source": "plate", "final_fingerprint_id": "83_v33"}
+    diag = {"dino_series_fp": "83_v33", "dino_series_checked": True}
+
+    assert _series_dino_decision(item, verdict, diag) is None
+
+
+def test_series_dino_decision_skips_when_winner_not_in_candidates():
+    from app.hybrid.arbitration import _series_dino_decision
+
+    item = _item(
+        best="65_v33",
+        plate_number=None,
+        candidates=[_candidate("65_v33", 0.90), _candidate("01_v33", 0.88)],
+    )
+    verdict = {"source": "hybrid", "final_fingerprint_id": "65_v33"}
+    diag = {"dino_series_fp": "83_v33", "dino_series_checked": True}
+
+    assert _series_dino_decision(item, verdict, diag) is None

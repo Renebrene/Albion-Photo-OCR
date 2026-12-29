@@ -304,6 +304,27 @@ def mark_plate_running(region_id: int) -> None:
 # ---------------------------------------------------------------------------
 
 
+def get_known_plate_numbers() -> set[str]:
+    """Активные номера конструкций из справочника (для разрешения конфликтов OCR)."""
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT DISTINCT btrim(number)
+                FROM public.address_directory
+                WHERE active
+                  AND number IS NOT NULL
+                  AND btrim(number) <> ''
+                """
+            )
+            return {
+                str(row[0])
+                for row in cur.fetchall()
+                if row[0] is not None and str(row[0]).strip()
+            }
+
+
 def map_number_to_address(number: str, address_ids: list[int]) -> int | None:
     """
     Адрес из выбранного пула, у которого сохранён этот номер конструкции.

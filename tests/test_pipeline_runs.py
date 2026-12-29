@@ -1097,3 +1097,82 @@ def test_the_snapshot_takes_only_unregistered_files(tmp_path, monkeypatch):
     )
 
     assert supervisor._snapshot_files(str(tmp_path)) == ["new.jpg"]
+
+
+def test_ocr_stage_enqueues_deep_jobs_after_main_jobs(monkeypatch):
+    from app.billboard import ocr as ocr_module
+    from app.billboard import ocr_config as ocr_config_module
+
+    monkeypatch.setattr(ocr_config_module, "resolve_settings", lambda: {})
+    monkeypatch.setattr(ocr_config_module, "resolve_gpu_ratio", lambda value=None: 0.5)
+
+    jobs = {
+        11: {
+            "status": "DONE",
+            "payload": {"photo_ids": ["PH_a", "PH_b"], "device": "gpu", "mode": "all"},
+            "progress": {"done": 2},
+        },
+        12: {
+            "status": "DONE",
+            "payload": {"photo_ids": ["PH_c"], "device": "gpu", "mode": "all"},
+            "progress": {"done": 1},
+        },
+    }
+    monkeypatch.setattr(pipeline_runs.jobs_db, "get_job", lambda job_id: jobs.get(job_id))
+    monkeypatch.setattr(ocr_module, "filter_photos_without_number", lambda ids: ["PH_b"])
+    monkeypatch.setattr(ocr_module, "chunk_device", lambda *a, **k: {"device": "gpu", "gpu": True})
+
+    enqueued = []
+    monkeypatch.setattr(
+        pipeline_runs.jobs_db,
+        "enqueue",
+        lambda job_type, payload, **kw: enqueued.append((job_type, payload)) or 99,
+    )
+    stages = []
+    monkeypatch.setattr(
+        pipeline_runs, "_set_stage", lambda run_id, stage, **kw: stages.append(kw)
+    )
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {
+            "status": "RUNNING",
+            "ref": {"job_ids": [11, 12], "deep_scan": True, "mode": "all", "device": "gpu"},
+            "total_count": 3,
+        },
+    )
+
+    assert result["outcome"] == "WAIT"
+    assert result["total_count"] == 4  # 3 main + 1 deep
+    assert enqueued and enqueued[0][0] == "OCR_NUMBER"
+    payload = enqueued[0][1]
+    assert payload["photo_ids"] == ["PH_b"]
+    assert payload["deep_scan"] is True
+    assert payload["deep_only"] is True
+    assert stages and stages[-1]["ref"]["deep_job_ids"] == [99]
+    assert stages[-1]["ref"]["deep_total"] == 1
+
+
+def test_ocr_stage_finishes_after_deep_jobs(monkeypatch):
+    from app.billboard import ocr_config as ocr_config_module
+
+    monkeypatch.setattr(ocr_config_module, "resolve_settings", lambda: {})
+
+    jobs = {
+        11: {"status": "DONE", "payload": {"photo_ids": ["PH_a", "PH_b"]}, "progress": {"done": 2}},
+        99: {"status": "DONE", "payload": {"photo_ids": ["PH_b"]}, "progress": {"done": 1}},
+    }
+    monkeypatch.setattr(pipeline_runs.jobs_db, "get_job", lambda job_id: jobs.get(job_id))
+
+    result = pipeline_runs._stage_ocr(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {
+            "status": "RUNNING",
+            "ref": {"job_ids": [11], "deep_job_ids": [99], "deep_scan": True},
+            "total_count": 3,
+        },
+    )
+
+    assert result["outcome"] == "DONE"
+    assert result["done_count"] == 3
+    assert result["failed_count"] == 0

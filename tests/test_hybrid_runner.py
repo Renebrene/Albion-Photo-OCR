@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 
 from app.hybrid.database import HybridWorkItem
 from app.hybrid.runner import BEST_IMAGE_MARGIN, hybrid_one
@@ -445,3 +446,104 @@ def test_very_small_margin_in_thousandths_no_plate_matching_candidate2():
     result = hybrid_one(items, index)
     assert result["hybrid_final_id"] == "c2"
     assert "margin_small_candidate2" in (result.get("hybrid_neighbors") or "")
+
+
+def _timed_item(
+    *,
+    photo_id: str,
+    seconds: int,
+    best: str | None,
+    margin: float = LOW_MARGIN,
+    candidates: list[dict] | None = None,
+    folder: str = "/photos/17.12",
+    plate: str | None = None,
+):
+    base = _item(
+        best=best,
+        margin=margin,
+        candidates=candidates,
+        photo_id=photo_id,
+        plate=plate,
+    )
+    return HybridWorkItem(
+        **{
+            **base.__dict__,
+            "taken_at": datetime(2026, 12, 16, 10, 42, 0) + timedelta(seconds=seconds),
+            "source_dir": folder,
+        }
+    )
+
+
+def test_burst_filter_ignores_neighbor_from_other_time_burst():
+    """Сосед из другого burst-а (разрыв > 10 с) не голосует и не даёт left/right."""
+    target = _timed_item(
+        photo_id="PH_target",
+        seconds=18,
+        best="a",
+        margin=LOW_MARGIN,
+        candidates=[_candidate("a", 0.90, 0.99), _candidate("n", 0.80, 0.70)],
+    )
+    # Тот же момент съёмки, но это «другой» сосед только если в пределах burst;
+    # здесь правый сосед далеко по времени (50 сек) — его игнорируем.
+    far_right = _timed_item(photo_id="PH_far", seconds=68, best="n", margin=0.02)
+    left = _timed_item(photo_id="PH_left", seconds=18, best="n", margin=0.02)
+
+    result = hybrid_one([left, target, far_right], 1)
+
+    neighbors = json.loads(result["hybrid_neighbors"])
+    assert neighbors.get("right") is None
+    assert neighbors.get("left") == "n"
+    # Далёкий сосед не должен участвовать в выборе.
+    assert result["hybrid_final_id"] == "n"
+
+
+def test_burst_filter_ignores_neighbor_from_other_folder():
+    target = _timed_item(
+        photo_id="PH_target",
+        seconds=0,
+        best="a",
+        margin=0.03,
+        candidates=[_candidate("a", 0.90, 0.80), _candidate("b", 0.89, 0.95)],
+        folder="/photos/28,12",
+    )
+    same_time_other_folder = _timed_item(
+        photo_id="PH_other",
+        seconds=0,
+        best="b",
+        margin=0.02,
+        folder="/photos/17.12",
+    )
+
+    result = hybrid_one([same_time_other_folder, target], 1)
+
+    neighbors = json.loads(result["hybrid_neighbors"])
+    assert "left" not in neighbors
+    assert neighbors.get("votes") is None
+    assert result["hybrid_final_id"] == "a"
+
+
+def test_single_agreed_burst_neighbor_beats_best_image_when_no_plate():
+    """Кейс 9456: один сосед в том же burst-е согласен, номера нет — берём соседа."""
+    target = _timed_item(
+        photo_id="PH_9456",
+        seconds=18,
+        best="18_v33",
+        margin=0.003,  # ниже BEST_IMAGE_MARGIN
+        candidates=[
+            _candidate("18_v33", 0.910, 0.80),
+            _candidate("01_v33", 0.907, 0.99),
+        ],
+    )
+    same_burst_neighbor = _timed_item(
+        photo_id="PH_9455",
+        seconds=18,
+        best="18_v33",
+        margin=0.006,
+    )
+
+    result = hybrid_one([same_burst_neighbor, target], 1)
+
+    assert result["hybrid_final_id"] == "18_v33"
+    assert result["hybrid_changed"] is False
+    neighbors = json.loads(result["hybrid_neighbors"])
+    assert neighbors["votes"] == {"18_v33": 1}

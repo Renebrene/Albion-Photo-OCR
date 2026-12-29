@@ -41,6 +41,7 @@ OCR_NUMBER_RUN_AFTER_SORT_KEY = "ocr_number_run_after_sort"
 OCR_NUMBER_NUMBERING_ONLY_ENABLED_KEY = "ocr_number_numbering_only_enabled"
 OCR_NUMBER_NUMBERING_ONLY_ADDRESS_IDS_KEY = "ocr_number_numbering_only_address_ids"
 OCR_NUMBER_SCAN_ONLY_NEW_KEY = "ocr_number_scan_only_new"
+OCR_NUMBER_DEEP_SCAN_KEY = "ocr_number_deep_scan"
 OCR_NUMBER_PROVIDER_KEY = "ocr_number_provider"
 OCR_NUMBER_MODEL_KEY = "ocr_number_model"
 OCR_NUMBER_BASE_URL_KEY = "ocr_number_base_url"
@@ -92,6 +93,7 @@ DEFAULT_NUMBERING_ONLY_ADDRESS_IDS: list[int] = [
     if str(item).strip().isdigit()
 ]
 DEFAULT_SCAN_ONLY_NEW = bool(_default("scan_only_new", False))
+DEFAULT_DEEP_SCAN = bool(_default("deep_scan", True))
 DEFAULT_PROVIDER = str(_default("provider", "ollama"))
 DEFAULT_MODEL = str(_default("model", "qwen3-vl:2b-instruct"))
 DEFAULT_BASE_URL = str(_default("base_url", ""))
@@ -321,6 +323,10 @@ def resolve_settings() -> dict:
             _setting(OCR_NUMBER_SCAN_ONLY_NEW_KEY, DEFAULT_SCAN_ONLY_NEW),
             DEFAULT_SCAN_ONLY_NEW,
         ),
+        "deep_scan": _to_bool(
+            _setting(OCR_NUMBER_DEEP_SCAN_KEY, DEFAULT_DEEP_SCAN),
+            DEFAULT_DEEP_SCAN,
+        ),
         "provider": resolve_ocr_provider(),
         "model": resolve_ocr_model(),
         "base_url": resolve_ocr_base_url(),
@@ -342,6 +348,7 @@ def resolve_settings() -> dict:
         "default_numbering_only_enabled": DEFAULT_NUMBERING_ONLY_ENABLED,
         "default_numbering_only_address_ids": list(DEFAULT_NUMBERING_ONLY_ADDRESS_IDS),
         "default_scan_only_new": DEFAULT_SCAN_ONLY_NEW,
+        "default_deep_scan": DEFAULT_DEEP_SCAN,
         "modes": list(VALID_MODES),
         # Бэкенд больше не выбирается в UI: всегда основной (qwen).
         "backends": [DEFAULT_BACKEND],
@@ -370,6 +377,7 @@ def reset_settings() -> dict:
     )
     settings_store.set_value(OCR_NUMBER_RUN_AFTER_SORT_KEY, DEFAULT_RUN_AFTER_SORT)
     settings_store.set_value(OCR_NUMBER_SCAN_ONLY_NEW_KEY, DEFAULT_SCAN_ONLY_NEW)
+    settings_store.set_value(OCR_NUMBER_DEEP_SCAN_KEY, DEFAULT_DEEP_SCAN)
     settings_store.set_value(OCR_NUMBER_PROVIDER_KEY, DEFAULT_PROVIDER)
     settings_store.set_value(OCR_NUMBER_MODEL_KEY, DEFAULT_MODEL)
     settings_store.set_value(OCR_NUMBER_BASE_URL_KEY, DEFAULT_BASE_URL)
@@ -564,6 +572,20 @@ def resolve_scan_only_new() -> bool:
         _setting(OCR_NUMBER_SCAN_ONLY_NEW_KEY, DEFAULT_SCAN_ONLY_NEW),
         DEFAULT_SCAN_ONLY_NEW,
     )
+
+
+def set_deep_scan(enabled: object) -> bool:
+    value = _to_bool(enabled, DEFAULT_DEEP_SCAN)
+    settings_store.set_value(OCR_NUMBER_DEEP_SCAN_KEY, value)
+    return value
+
+
+def resolve_deep_scan(value: object = None) -> bool:
+    """Второй проход OCR по всему кадру для фото без номера."""
+
+    if value is None:
+        value = _raw_setting(OCR_NUMBER_DEEP_SCAN_KEY)
+    return _to_bool(value, DEFAULT_DEEP_SCAN)
 
 
 def resolve_backend_config(

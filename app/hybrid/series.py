@@ -28,6 +28,7 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any, Iterable
 
@@ -43,6 +44,94 @@ _CYRILLIC = re.compile(r"[а-яё]")
 
 def _as_datetime(value: Any) -> datetime | None:
     return value if isinstance(value, datetime) else None
+
+
+def same_burst(
+    left: Any,
+    right: Any,
+    *,
+    gap_seconds: float = DEFAULT_GAP_SECONDS,
+) -> bool:
+    """
+    Кадры одного временного burst-а: та же папка, та же дата и |Δt| ≤ gap.
+
+    Если у любого кадра нет времени съёмки или папки, границы неизвестны —
+    возвращаем True, чтобы сохранить прежнее позиционное поведение
+    (соседи по списку без метаданных). Соседи из разных папок/дней или с
+    паузой больше ``gap_seconds`` — не один burst.
+    """
+
+    left_taken = _as_datetime(getattr(left, "taken_at", None))
+    right_taken = _as_datetime(getattr(right, "taken_at", None))
+    left_dir = getattr(left, "source_dir", None)
+    right_dir = getattr(right, "source_dir", None)
+
+    if (
+        left_taken is None
+        or right_taken is None
+        or not left_dir
+        or not right_dir
+    ):
+        return True
+
+    if str(left_dir) != str(right_dir):
+        return False
+    if left_taken.date() != right_taken.date():
+        return False
+
+    return abs((left_taken - right_taken).total_seconds()) <= gap_seconds
+
+
+def _is_clear_majority(winner_votes: int, total_votes: int, share: float) -> bool:
+    """Устойчивое большинство: доля >= share или малая серия 2:1 (3 голоса)."""
+
+    if total_votes <= 0 or winner_votes <= 0:
+        return False
+    if winner_votes / total_votes >= share:
+        return True
+    # Малая серия из трёх голосов: 2 против 1 — тоже консенсус (иначе
+    # серии из 3 кадров не работают при пороге 0.75).
+    return total_votes == 3 and winner_votes == 2
+
+
+def _burst_group(
+    items: list[Any],
+    *,
+    gap_seconds: float = DEFAULT_GAP_SECONDS,
+) -> list[list[Any]]:
+    """Разбить кадры на временные серии съёмки (папка + дата + пауза)."""
+
+    ordered = sorted(
+        items,
+        key=lambda item: (
+            str(getattr(item, "source_dir", "") or ""),
+            item.taken_at,
+            str(item.photo_id),
+        ),
+    )
+
+    groups: list[list[Any]] = []
+    current: list[Any] = []
+    previous = None
+
+    for item in ordered:
+        if previous is not None:
+            same_place = str(
+                getattr(item, "source_dir", "") or ""
+            ) == str(getattr(previous, "source_dir", "") or "")
+            same_day = item.taken_at.date() == previous.taken_at.date()
+            gap = (item.taken_at - previous.taken_at).total_seconds()
+            if not same_place or not same_day or gap > gap_seconds:
+                if current:
+                    groups.append(current)
+                current = []
+        current.append(item)
+        previous = item
+
+    if current:
+        groups.append(current)
+
+    return groups
 
 
 def _filename_family(item: Any) -> str | None:
@@ -175,7 +264,7 @@ def _winner(
     counts = Counter(voters)
     winner, votes = counts.most_common(1)[0]
 
-    if votes / len(voters) < share:
+    if not _is_clear_majority(votes, len(voters), share):
         return None
 
     return winner
@@ -320,7 +409,7 @@ def plate_series_corrections(
 
         counts = Counter(numbers)
         winner, votes = counts.most_common(1)[0]
-        if votes / len(numbers) < share:
+        if not _is_clear_majority(votes, len(numbers), share):
             continue
 
         for item in group:
@@ -358,6 +447,66 @@ def plate_series_corrections(
                 current_votes = counts.get(str(current), 0)
                 if current_votes >= 2 and current_votes * 3 >= votes:
                     continue
+            corrections[str(item.photo_id)] = winner
+
+    # Перенос номера на кадры без номера внутри одного временного burst-а
+    # (та же папка/дата, разрыв ≤ 10 с): если все пронумерованные кадры
+    # burst-а согласны об одном номере с единственным владельцем, кадр без
+    # номера получает его. Учитываем уже исправленные номера (9710:
+    # 123456 → 4154), иначе шумный read сломал бы согласие серии.
+    def _effective_number(item: Any) -> str | None:
+        corrected = corrections.get(str(item.photo_id))
+        if corrected is not None:
+            return str(corrected)
+        number = getattr(item, "plate_number", None)
+        return str(number) if number else None
+
+    for group in _burst_group(usable, gap_seconds=gap_seconds):
+        numbered = [
+            number
+            for item in group
+            if (number := _effective_number(item))
+        ]
+        if not numbered:
+            continue
+
+        counts = Counter(numbered)
+        winner, votes = counts.most_common(1)[0]
+        # Burst-перенос: либо все согласны, либо явное большинство и остальные
+        # — пустые/шум (нет владельца, не зарегистрированы).
+        if len(counts) != 1:
+            if not _is_clear_majority(votes, len(numbered), share):
+                continue
+
+        winner_owner_sets = {
+            tuple(getattr(item, "plate_address_ids", ()) or ())
+            for item in group
+            if _effective_number(item) == winner
+            and getattr(item, "plate_address_ids", ())
+        }
+        if len(winner_owner_sets) != 1:
+            continue
+        winner_owner_ids = next(iter(winner_owner_sets))
+        if len(winner_owner_ids) != 1:
+            continue
+
+        for item in group:
+            current = _effective_number(item)
+            if current == winner:
+                continue
+            if current:
+                owner_ids = getattr(item, "plate_address_ids", ()) or ()
+                if len(owner_ids) == 1:
+                    continue
+                if len(owner_ids) > 1:
+                    continue
+                if known and str(current) in known:
+                    continue
+                # При неединогласном burst-е шумной номер должен быть редким.
+                if len(counts) != 1:
+                    current_votes = counts.get(str(current), 0)
+                    if current_votes >= 2 and current_votes * 3 >= votes:
+                        continue
             corrections[str(item.photo_id)] = winner
 
     return corrections

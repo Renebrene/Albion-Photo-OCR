@@ -94,6 +94,11 @@ def series_diagnostic(
         "plate_series_conflict": None,
         "plate_series_number": None,
         "plate_series_final": None,
+        # Серия DINO-вердиктов по времени съёмки/папке: страховка от
+        # выбросов HYBRID (одиночный сосед / малая серия 2:1).
+        "dino_series_fp": None,
+        "dino_series_checked": None,
+        "dino_series_match": None,
     }
 
     diagnostic: dict[str, dict[str, Any]] = {
@@ -140,17 +145,34 @@ def series_diagnostic(
             group, min_group=min_group, share=share, attr="previous_final_id"
         )
 
+        dino_voters = [
+            vote
+            for item in group
+            if (vote := series_mod._vote(item, "dino_best_id")) is not None
+        ]
+        dino_winner = series_mod._winner(
+            group, min_group=min_group, share=share, attr="dino_best_id"
+        )
+
         series_clean = bool(winner) and len(counts) == 1
 
         for item in group:
             photo_id = str(item.photo_id)
             current = series_mod._vote(item, "previous_final_id")
+            current_dino = series_mod._vote(item, "dino_best_id")
 
             diagnostic[photo_id].update(
                 {
                     "series_fp": winner,
                     "hybrid_series_match": (current == winner) if winner else None,
                     "series_clean": series_clean,
+                    "dino_series_fp": dino_winner,
+                    "dino_series_checked": bool(dino_winner and dino_voters),
+                    "dino_series_match": (
+                        (current_dino == dino_winner)
+                        if dino_winner
+                        else None
+                    ),
                 }
             )
 
@@ -171,7 +193,9 @@ def series_diagnostic(
 
         if checked:
             winner_number, votes = Counter(numbers).most_common(1)[0]
-            stable = votes / len(numbers) >= share
+            stable = series_mod._is_clear_majority(
+                votes, len(numbers), share
+            )
 
         plate_series_checked = bool(checked and stable and winner_number)
 
@@ -191,7 +215,9 @@ def series_diagnostic(
                 final_winner, final_votes = Counter(
                     finals_of_number
                 ).most_common(1)[0]
-                if final_votes / len(finals_of_number) >= share:
+                if series_mod._is_clear_majority(
+                    final_votes, len(finals_of_number), share
+                ):
                     plate_series_final = final_winner
 
         for item in group:
@@ -293,6 +319,52 @@ def arbitrate_final(
         "source": source,
         "changed": bool(changed and final_fingerprint_id),
         "reason": reason,
+    }
+
+
+def _series_dino_decision(
+    item: HybridWorkItem,
+    verdict: dict[str, Any],
+    diag: dict[str, Any],
+) -> dict[str, Any] | None:
+    """
+    Серия DINO-вердиктов по времени съёмки/папке как последняя страховка.
+
+    Если у кадра нет своей таблички, не сработала серия номеров, а соседи
+    того же временного ряда устойчиво дают один DINO-слепок (включая малую
+    серию 2:1) и этот слепок есть среди кандидатов кадра — берём его.
+    Это исправляет выбросы HYBRID, когда правило соседей/порог margin
+    увело кадр в чужой адрес, а номер таблички не прочитан.
+    """
+
+    if item.plate_number:
+        return None
+    if verdict.get("source") not in (
+        FINAL_SOURCE_HYBRID,
+        FINAL_SOURCE_SERIES,
+        FINAL_SOURCE_NONE,
+    ):
+        return None
+
+    winner = diag.get("dino_series_fp")
+    if not winner:
+        return None
+
+    current = verdict.get("final_fingerprint_id")
+    if current == winner:
+        return None
+
+    scores = _candidate_scores(item)
+    if winner not in scores:
+        return None
+
+    return {
+        "photo_id": str(item.photo_id),
+        "final_fingerprint_id": str(winner),
+        "final_plate_number": None,
+        "source": FINAL_SOURCE_SERIES,
+        "changed": True,
+        "reason": f"DINO series: соседи по времени дали {winner}",
     }
 
 
@@ -836,6 +908,22 @@ def arbitrate_run(
                     verdict["series_plate_number"] = (
                         series_diag.get(photo_id) or {}
                     ).get("plate_series_number")
+                elif not item.plate_number:
+                    series_dino = _series_dino_decision(
+                        item,
+                        verdict,
+                        series_diag.get(photo_id) or {},
+                    )
+                    if series_dino is not None:
+                        verdict["final_fingerprint_id"] = series_dino[
+                            "final_fingerprint_id"
+                        ]
+                        verdict["source"] = series_dino["source"]
+                        verdict["reason"] = series_dino["reason"]
+                        verdict["changed"] = series_dino["changed"]
+                        verdict["series_dino_fp"] = series_dino[
+                            "final_fingerprint_id"
+                        ]
 
                 verdicts.append(verdict)
 

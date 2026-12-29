@@ -370,3 +370,90 @@ def test_plate_series_does_not_correct_registered_plate_without_owner():
     ]
 
     assert plate_series_corrections(items, known_plates={"8875", "3245"}) == {}
+
+
+def test_same_burst_requires_same_folder_date_and_close_time():
+    a = _frame("a", 0, "x", "/p/17.12")
+    b = _frame("b", 9, "y", "/p/17.12")
+    far = _frame("c", 20, "y", "/p/17.12")
+    other_folder = _frame("d", 1, "y", "/p/28,12")
+    other_day = SimpleNamespace(
+        **{**a.__dict__, "photo_id": "e", "taken_at": a.taken_at + timedelta(days=1)}
+    )
+    no_time = SimpleNamespace(photo_id="f", taken_at=None, source_dir="/p/17.12")
+
+    from app.hybrid.series import same_burst
+
+    assert same_burst(a, b) is True
+    assert same_burst(a, far) is False
+    assert same_burst(a, other_folder) is False
+    assert same_burst(a, other_day) is False
+    # Unknown boundaries keep positional behavior.
+    assert same_burst(a, no_time) is True
+
+
+def test_series_consensus_allows_two_to_one_small_series():
+    items = [
+        _frame("a", 0, "zorge"),
+        _frame("b", 4, "zorge"),
+        _frame("c", 8, "other"),
+    ]
+
+    assert series_consensus(items) == {"c": "zorge"}
+
+
+def test_plate_series_corrections_does_not_overwrite_single_owner_minority():
+    """2:1 majority is recognized, but a single-owner minority is not overwritten."""
+    items = [
+        _plate_correction_frame("a", 0, "48", (1,)),
+        _plate_correction_frame("b", 1, "48", (1,)),
+        _plate_correction_frame("c", 2, "99", (2,)),
+    ]
+
+    assert plate_series_corrections(items) == {}
+
+
+def test_plate_series_corrections_transfers_number_inside_burst():
+    """Кадр без номера в одном burst-е получает номер согласованного соседа."""
+
+    def item(photo_id, seconds, plate, owners):
+        return SimpleNamespace(
+            photo_id=photo_id,
+            taken_at=datetime(2026, 9, 1, 12, 0, 0) + timedelta(seconds=seconds),
+            source_dir="/photos/burst",
+            previous_final_id=None,
+            plate_number=plate,
+            plate_address_ids=owners,
+        )
+
+    items = [
+        item("9708", 0, "4154", (199,)),
+        item("9709", 0, None, ()),
+        item("9710", 21, "123456", ()),
+        item("9711", 21, "4154", (199,)),
+        item("9712", 22, "4154", (199,)),
+        item("9713", 22, "4154", (199,)),
+    ]
+
+    # 9709 получает 4154 от 9708 (тот же burst, 0 с).
+    # 9710 (ошибочный 123456, без владельца) исправляется по большинству burst-а.
+    assert plate_series_corrections(items) == {"9709": "4154", "9710": "4154"}
+
+
+def test_plate_series_corrections_does_not_transfer_across_bursts():
+    def item(photo_id, seconds, plate, owners):
+        return SimpleNamespace(
+            photo_id=photo_id,
+            taken_at=datetime(2026, 9, 1, 12, 0, 0) + timedelta(seconds=seconds),
+            source_dir="/photos/burst",
+            previous_final_id=None,
+            plate_number=plate,
+            plate_address_ids=owners,
+        )
+
+    items = [
+        item("a", 0, "22", (203,)),
+        item("b", 30, None, ()),  # другой burst
+    ]
+
+    assert plate_series_corrections(items) == {}
