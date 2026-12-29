@@ -299,8 +299,10 @@ def arbitrate_final(
             changed = True
             reason = "plate overrode hybrid verdict"
 
-    elif not item.plate_number and series_fingerprint_id:
-        # Без номера вердикт формирует серия (консенсус соседей/времени).
+    elif series_fingerprint_id and not (plate_addresses or plate_fingerprints):
+        # Без подтверждённого владельцем номера вердикт формирует серия
+        # (консенсус соседей/времени). Шумовой/неразрешённый номер не
+        # является 100% обоснованием для выброса из устойчивой серии.
         final_fingerprint_id = series_fingerprint_id
         source = FINAL_SOURCE_SERIES
         changed = final_fingerprint_id != hybrid_final_id
@@ -330,15 +332,18 @@ def _series_dino_decision(
     """
     Серия DINO-вердиктов по времени съёмки/папке как последняя страховка.
 
-    Если у кадра нет своей таблички, не сработала серия номеров, а соседи
-    того же временного ряда устойчиво дают один DINO-слепок (включая малую
-    серию 2:1) и этот слепок есть среди кандидатов кадра — берём его.
-    Это исправляет выбросы HYBRID, когда правило соседей/порог margin
-    увело кадр в чужой адрес, а номер таблички не прочитан.
+    Если у кадра нет подтверждённой владельцем таблички, не сработала серия
+    номеров, а соседи того же временного ряда устойчиво дают один DINO-слепок
+    (включая малую серию 2:1) и этот слепок есть среди кандидатов кадра —
+    берём его. Это исправляет выбросы HYBRID, когда правило соседей/порог
+    margin увело кадр в чужой адрес, а номер таблички не прочитан или шумной.
     """
 
-    if item.plate_number:
+    # Владелец, подтверждённый номером, — 100% обоснование; не перетираем.
+    if item.plate_address_ids and item.plate_address_fingerprints:
         return None
+    # Номер есть, но владелец не подтверждён (шум/не зарегистрирован): даём
+    # серии DINO шанс исправить выброс, если серия устойчива.
     if verdict.get("source") not in (
         FINAL_SOURCE_HYBRID,
         FINAL_SOURCE_SERIES,
@@ -890,7 +895,7 @@ def arbitrate_run(
                     else None
                 )
 
-                # Свой таблички нет — номер серии соседей решает
+                # Свой таблички нет / номер шумовой — номер серии соседей решает
                 # (см. _series_plate_decision).
                 series_plate = _series_plate_decision(
                     item,
@@ -908,7 +913,7 @@ def arbitrate_run(
                     verdict["series_plate_number"] = (
                         series_diag.get(photo_id) or {}
                     ).get("plate_series_number")
-                elif not item.plate_number:
+                else:
                     series_dino = _series_dino_decision(
                         item,
                         verdict,

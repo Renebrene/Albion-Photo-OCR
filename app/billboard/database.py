@@ -384,6 +384,55 @@ def set_numbering_override(
             return cur.rowcount > 0
 
 
+def insert_synthetic_plate_region(
+    photo_id: str,
+    *,
+    bbox_x: int,
+    bbox_y: int,
+    bbox_w: int,
+    bbox_h: int,
+    detector: str = "deep_scan_fullframe",
+    crop_path: str = "",
+    crop_width: int = 0,
+    crop_height: int = 0,
+    photo_taken_at: Any = None,
+) -> int:
+    """Create a minimal billboard region for a number found by deep scan.
+
+    Used when billboard detector found no crop but deep scan read a number from
+    the full frame. The result is stored as a normal photo_regions row so the
+    photo_plate view and downstream logic can see the number.
+    """
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.photo_regions (
+                    photo_id, kind, crop_index, bbox_x, bbox_y, bbox_w, bbox_h,
+                    score, detector, crop_path, crop_width, crop_height,
+                    photo_taken_at
+                )
+                VALUES (%s, 'billboard', 0, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING region_id
+                """,
+                (
+                    str(photo_id),
+                    int(bbox_x),
+                    int(bbox_y),
+                    int(bbox_w),
+                    int(bbox_h),
+                    0.0,
+                    str(detector),
+                    str(crop_path),
+                    int(crop_width),
+                    int(crop_height),
+                    photo_taken_at,
+                ),
+            )
+            return int(cur.fetchone()[0])
+
+
 def save_plate_result(
     region_id: int,
     *,

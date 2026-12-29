@@ -56,6 +56,23 @@ def test_plate_confirmed_by_owner_keeps_hybrid_final():
     assert verdict["final_plate_number"] == "8310"
 
 
+def test_arbitrate_final_prefers_series_over_unresolved_plate():
+    item = _item(
+        best="65_v33",
+        plate_number="123456",
+        plate_addresses=(),
+        plate_fingerprints=(),
+        series_fp="83_v33",
+        candidates=[_candidate("83_v33", 0.90), _candidate("65_v33", 0.88)],
+    )
+
+    verdict = arbitrate_final(item, "65_v33")
+
+    assert verdict["source"] == "series"
+    assert verdict["final_fingerprint_id"] == "83_v33"
+    assert verdict["changed"] is True
+
+
 def test_force_plate_choice_picks_best_owner_for_disputed():
     # Режим C: спорный вердикт уточняется по номеру — лучший слепок ВЛАДЕЛЬЦЕВ
     # номера, даже если гибрид уже выбрал сторону внутри них.
@@ -781,6 +798,27 @@ def test_series_dino_decision_overrides_hybrid_outlier_without_plate():
     item = _item(
         best="65_v33",
         plate_number=None,
+        candidates=[_candidate("83_v33", 0.90), _candidate("65_v33", 0.88)],
+    )
+    verdict = {"source": "hybrid", "final_fingerprint_id": "65_v33"}
+    diag = {"dino_series_fp": "83_v33", "dino_series_checked": True}
+
+    decision = _series_dino_decision(item, verdict, diag)
+
+    assert decision is not None
+    assert decision["final_fingerprint_id"] == "83_v33"
+    assert decision["source"] == "series"
+    assert decision["changed"] is True
+
+
+def test_series_dino_decision_overrides_noisy_unresolved_plate():
+    from app.hybrid.arbitration import _series_dino_decision
+
+    item = _item(
+        best="65_v33",
+        plate_number="123456",
+        plate_addresses=(),
+        plate_fingerprints=(),
         candidates=[_candidate("83_v33", 0.90), _candidate("65_v33", 0.88)],
     )
     verdict = {"source": "hybrid", "final_fingerprint_id": "65_v33"}

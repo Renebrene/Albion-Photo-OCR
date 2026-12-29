@@ -795,3 +795,86 @@ def test_process_photo_deep_skips_when_number_already_done(monkeypatch):
     result = ocr.process_photo_deep("PH_1", backends=[])
 
     assert result["status"] == "SKIPPED"
+
+def test_process_photo_deep_creates_synthetic_region_when_no_crop(monkeypatch):
+    from PIL import Image
+
+    image = Image.new("RGB", (1200, 800), (255, 255, 255))
+
+    monkeypatch.setattr(
+        ocr,
+        "get_registered_photo",
+        lambda photo_id: SimpleNamespace(source_path="/tmp/x.jpg", taken_at=None),
+    )
+    monkeypatch.setattr(ocr.billboard_db, "get_billboard_regions", lambda photo_id: [])
+    monkeypatch.setattr(ocr, "load_source_image", lambda path: image)
+
+    def fake_deep_scan(img, region, **kwargs):
+        assert region["region_id"] is None
+        assert region["photo_id"] == "PH_NO_CROP"
+        return {
+            "status": "DONE",
+            "number": "4154",
+            "suffix": None,
+            "text": "Разр. № 4154",
+            "confidence": 0.9,
+            "tile": (0.0, 0.5),
+        }
+
+    monkeypatch.setattr(ocr, "deep_scan_plate", fake_deep_scan)
+
+    created = {}
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "insert_synthetic_plate_region",
+        lambda photo_id, **kwargs: created.update({"photo_id": photo_id, **kwargs}) or 777,
+    )
+    saved = {}
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "save_plate_result",
+        lambda region_id, **kwargs: saved.update({"region_id": region_id, **kwargs}),
+    )
+
+    result = ocr.process_photo_deep("PH_NO_CROP", backends=[])
+
+    assert result["status"] == "DONE"
+    assert result["regions"] == [{"region_id": 777, "status": "DONE", "number": "4154"}]
+    assert created["photo_id"] == "PH_NO_CROP"
+    assert created["detector"] == "deep_scan_fullframe"
+    assert saved["region_id"] == 777
+    assert saved["status"] == "DONE"
+    assert saved["number"] == "4154"
+
+
+def test_process_photo_deep_no_crop_no_number(monkeypatch):
+    from PIL import Image
+
+    image = Image.new("RGB", (1200, 800), (255, 255, 255))
+
+    monkeypatch.setattr(
+        ocr,
+        "get_registered_photo",
+        lambda photo_id: SimpleNamespace(source_path="/tmp/x.jpg", taken_at=None),
+    )
+    monkeypatch.setattr(ocr.billboard_db, "get_billboard_regions", lambda photo_id: [])
+    monkeypatch.setattr(ocr, "load_source_image", lambda path: image)
+    monkeypatch.setattr(
+        ocr,
+        "deep_scan_plate",
+        lambda *a, **k: {"status": "NONE", "number": None, "tile": None},
+    )
+
+    called = {"insert": 0}
+    monkeypatch.setattr(
+        ocr.billboard_db,
+        "insert_synthetic_plate_region",
+        lambda *a, **k: called.__setitem__("insert", called["insert"] + 1),
+    )
+
+    result = ocr.process_photo_deep("PH_NO_CROP", backends=[])
+
+    assert result["status"] == "DONE"
+    assert result["regions"] == []
+    assert called["insert"] == 0
+

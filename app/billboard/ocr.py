@@ -625,8 +625,9 @@ def process_photo_deep(
     """Второй проход OCR для фото без прочитанного номера.
 
     Читает верхнюю часть исходника полосами, находит «Разр. № …» и сохраняет
-    номер в существующий billboard-регион (если уверенного чтения нет —
-    существующий результат не трогаем).
+    номер в существующий billboard-регион. Если кропа/региона щита нет
+    (детектор не нашёл), сканирует полный кадр и при найденном номере создаёт
+    синтетический billboard-регион, чтобы номер попал в photo_plate/view.
     """
 
     record = get_registered_photo(photo_id)
@@ -647,7 +648,7 @@ def process_photo_deep(
             "error": redact_absolute_paths(str(exc)),
         }
 
-    if not regions or any(
+    if any(
         region.get("plate_status") == "DONE" and region.get("plate_number")
         for region in regions
     ):
@@ -655,15 +656,25 @@ def process_photo_deep(
 
     target = next(
         (region for region in regions if not region.get("plate_number")),
-        regions[0],
+        None,
     )
     started = time.perf_counter()
     source_image = load_source_image(record.source_path)
 
     try:
+        scan_region = target or {
+            "photo_id": photo_id,
+            "region_id": None,
+            "bbox_x": 0,
+            "bbox_y": 0,
+            "bbox_w": source_image.width,
+            "bbox_h": source_image.height,
+            "taken_at": getattr(record, "taken_at", None),
+            "source_path": getattr(record, "source_path", None),
+        }
         result = deep_scan_plate(
             source_image,
-            target,
+            scan_region,
             backends=backends,
             strip_max_width=strip_max_width,
             edge_fraction=edge_fraction,
@@ -680,22 +691,23 @@ def process_photo_deep(
             }
 
         plate_crop_path = None
+        tile_box = _deep_tile_box(source_image, *(result.get("tile") or (0.0, 1.0)))
 
         try:
             from app.billboard.config import CROPS_ROOT
 
-            x_from, x_to = result.get("tile") or (0.0, 1.0)
-            tile = source_image.crop(_deep_tile_box(source_image, x_from, x_to))
+            tile = source_image.crop(tile_box)
             try:
                 if enhance != "off":
                     prepared = enhance_zone(tile, enhance)
                     if prepared is not tile:
                         tile.close()
                         tile = prepared
+                suffix = int(target["region_id"]) if target and target.get("region_id") else "full"
                 path = (
                     Path(CROPS_ROOT)
                     / str(photo_id)
-                    / f"plate_{int(target['region_id'])}_deep.jpg"
+                    / f"plate_{suffix}_deep.jpg"
                 )
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tile.save(path, format="JPEG", quality=95)
@@ -705,9 +717,24 @@ def process_photo_deep(
         except Exception:
             plate_crop_path = None
 
+        region_id = int(target["region_id"]) if target and target.get("region_id") else None
+        if region_id is None:
+            region_id = billboard_db.insert_synthetic_plate_region(
+                photo_id,
+                bbox_x=tile_box[0],
+                bbox_y=tile_box[1],
+                bbox_w=max(1, tile_box[2] - tile_box[0]),
+                bbox_h=max(1, tile_box[3] - tile_box[1]),
+                detector="deep_scan_fullframe",
+                crop_path=plate_crop_path or "",
+                crop_width=max(1, tile_box[2] - tile_box[0]),
+                crop_height=max(1, tile_box[3] - tile_box[1]),
+                photo_taken_at=getattr(record, "taken_at", None),
+            )
+
         elapsed = time.perf_counter() - started
         billboard_db.save_plate_result(
-            int(target["region_id"]),
+            int(region_id),
             status="DONE",
             number=result["number"],
             suffix=result.get("suffix"),
@@ -723,7 +750,7 @@ def process_photo_deep(
             "status": "DONE",
             "regions": [
                 {
-                    "region_id": int(target["region_id"]),
+                    "region_id": int(region_id),
                     "status": "DONE",
                     "number": result["number"],
                 }
