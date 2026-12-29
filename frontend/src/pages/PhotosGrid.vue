@@ -493,6 +493,23 @@ const unresolvedToggle = computed({
   },
 })
 
+// Админ-фильтры: только фото без номера OCR / без billboard-кропа.
+const noNumberToggle = computed({
+  get: () => Boolean(store.noNumber),
+  set: (value) => {
+    store.noNumber = Boolean(value)
+    store.refresh()
+  },
+})
+
+const noCropToggle = computed({
+  get: () => Boolean(store.noCrop),
+  set: (value) => {
+    store.noCrop = Boolean(value)
+    store.refresh()
+  },
+})
+
 const previousSimilaritySort = ref('date')
 const previousSimilarityDirection = ref('desc')
 
@@ -4358,6 +4375,32 @@ function tagList(meta) {
                   Фото с низкой уверенностью, где номер таблички не помог:
                   номера нет, номера нет в пуле, номер не сходится с
                   вердиктом или номер есть, а адрес не назначен.
+                </q-tooltip>
+              </q-toggle>
+            </div>
+            <div v-if="isAdmin" class="q-mt-sm">
+              <q-toggle
+                v-model="noNumberToggle"
+                dense
+                color="primary"
+                label="Без номера (OCR)"
+              >
+                <q-tooltip>
+                  Показать в гриде только фото, у которых при нумерации
+                  не получен номер таблички (нет DONE-номера).
+                </q-tooltip>
+              </q-toggle>
+            </div>
+            <div v-if="isAdmin" class="q-mt-sm">
+              <q-toggle
+                v-model="noCropToggle"
+                dense
+                color="primary"
+                label="Без кропа"
+              >
+                <q-tooltip>
+                  Показать в гриде только фото, у которых не найден billboard-кроп
+                  (нет региона щита).
                 </q-tooltip>
               </q-toggle>
             </div>

@@ -474,6 +474,8 @@ export function fetchPhotos({
   nl_job_id = null,
   sort = null,
   order = null,
+  no_number = false,
+  no_crop = false,
 } = {}) {
   const params = new URLSearchParams()
   params.set('limit', String(limit))
@@ -498,6 +500,9 @@ export function fetchPhotos({
   // Порядок строк задаёт сервер (см. repository.list_photos).
   if (sort) params.set('sort', sort)
   if (order) params.set('order', order)
+  // Админ-фильтры: только без номера OCR / только без billboard-кропа.
+  if (no_number) params.set('no_number', 'true')
+  if (no_crop) params.set('no_crop', 'true')
   if (collection_id) params.set('collection_id', String(collection_id))
   if (nl_job_id) params.set('nl_job_id', String(nl_job_id))
   if (ids) [].concat(ids).forEach((v) => params.append('ids', v))

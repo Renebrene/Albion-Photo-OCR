@@ -245,11 +245,29 @@ def list_photos(
     # Считать ли размер всей выборки. Счётчик нужен подписи «За период N фото»
     # и стоит секунды: его можно взять отдельным запросом, не задерживая грид.
     count: bool = Query(True),
+    # Админ-фильтры: фото без номера OCR и фото без billboard-кропа.
+    no_number: bool = Query(False),
+    no_crop: bool = Query(False),
+    request: Request = None,
     principal=Depends(require_scope("read")),
     sort: str = Query("photo_id"),
     order: str = Query("asc", pattern=r"^(asc|desc)$"),
 ):
     date_from, date_to = _date_params(date_from, date_to)
+
+    # Админ-фильтры доступны только роли с settings:write (Администратор).
+    if no_number or no_crop:
+        from app.api import auth as auth_mod
+        from app.api.config import SESSION_COOKIE
+
+        req_principal = auth_mod.resolve_principal(
+            request.headers.get("authorization") if request else None,
+            request.cookies.get(SESSION_COOKIE) if request else None,
+        )
+        scopes = set((req_principal or {}).get("scopes") or set())
+        allowed = not auth_mod.auth_enabled() or "*" in scopes or "settings:write" in scopes
+        no_number = bool(no_number and allowed)
+        no_crop = bool(no_crop and allowed)
 
     # Sort-ключ валидируем до обращения к репозиторию: repository.list_photos
     # отбрасывает неизвестный ключ как ValueError, а здесь ответ должен быть
@@ -343,6 +361,8 @@ def list_photos(
         sort=sort,
         order=order,
         group_addresses=group_addresses,
+        no_number=no_number,
+        no_crop=no_crop,
     )
 
     # The grid label («За период N фото») needs the size of the whole filtered
@@ -377,6 +397,8 @@ def list_photos(
                 tuple(ids or []) if nl_job_id is None else (),
                 nl_job_id,
                 group,
+                no_number,
+                no_crop,
             ),
             lambda: repository.count_photos(
                 query=q,
@@ -393,6 +415,8 @@ def list_photos(
                 recognized_only=True,
                 combine=combine,
                 group_addresses=group_addresses,
+                no_number=no_number,
+                no_crop=no_crop,
             ),
         )
 

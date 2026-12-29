@@ -78,6 +78,8 @@ function filterParams(state, { limit, cursor = null, count = true }) {
     // Полный результат ИИ-поиска остаётся на сервере; в URL едет только id
     // задания, иначе десятки тысяч photo_id не помещаются в запрос.
     nl_job_id: state.nlJobId || null,
+    no_number: Boolean(state.noNumber),
+    no_crop: Boolean(state.noCrop),
   }
 }
 
@@ -180,6 +182,9 @@ export const usePhotosStore = defineStore('photos', {
     // Тестовый режим администратора: в панели адресов строка
     // «Нераспознанные» (низкая уверенность + номер таблички не помог).
     includeUnresolved: false,
+    // Админ-фильтры: только фото без номера OCR / только без billboard-кропа.
+    noNumber: false,
+    noCrop: false,
 
     // active filters (addresses/clients are multi-select arrays)
     query: '',

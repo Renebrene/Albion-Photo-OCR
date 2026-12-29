@@ -1137,6 +1137,8 @@ def _photo_where(
     combine: str = "union",
     address_expr: str | None = None,
     group_addresses: list[str] | None = None,
+    no_number: bool = False,
+    no_crop: bool = False,
 ) -> tuple[str, list[object]]:
     """
     WHERE-часть запроса фото и её параметры.
@@ -1525,6 +1527,22 @@ def _photo_where(
         # Videos live in a separate list and are not affected.
         clauses.append(_recognized_sql("t", address_expr=address_expr))
 
+    if no_crop:
+        clauses.append(
+            "NOT EXISTS ("
+            "  SELECT 1 FROM public.photo_regions AS pr"
+            "  WHERE pr.photo_id = t.photo_id AND pr.kind = 'billboard'"
+            ")"
+        )
+
+    if no_number:
+        clauses.append(
+            "NOT EXISTS ("
+            "  SELECT 1 FROM public.photo_plate AS pp"
+            "  WHERE pp.photo_id = t.photo_id"
+            ")"
+        )
+
     if not clauses:
         return "", params
 
@@ -1547,6 +1565,8 @@ def count_photos(
     recognized_only: bool = False,
     combine: str = "union",
     group_addresses: list[str] | None = None,
+    no_number: bool = False,
+    no_crop: bool = False,
 ) -> int:
     """Сколько фото подходит под те же фильтры, что и грид."""
 
@@ -1565,6 +1585,8 @@ def count_photos(
         recognized_only=recognized_only,
         combine=combine,
         group_addresses=group_addresses,
+        no_number=no_number,
+        no_crop=no_crop,
     )
     sql = "SELECT count(*) FROM (" + _PHOTO_SELECT + where + ") AS filtered"
 
@@ -1589,6 +1611,8 @@ def list_photo_dates(
     recognized_only: bool = True,
     combine: str = "union",
     group_addresses: list[str] | None = None,
+    no_number: bool = False,
+    no_crop: bool = False,
 ) -> list[dict]:
     """
     Дни съёмки с числом фото — фасет для плиток мобильного «По датам».
@@ -1616,6 +1640,8 @@ def list_photo_dates(
         recognized_only=recognized_only,
         combine=combine,
         group_addresses=group_addresses,
+        no_number=no_number,
+        no_crop=no_crop,
     )
     sql = (
         "SELECT to_char(t.day, 'YYYY-MM-DD') AS day, count(*) AS photos, "
@@ -1658,6 +1684,8 @@ def list_photos(
     recognized_only: bool = False,
     combine: str = "union",
     group_addresses: list[str] | None = None,
+    no_number: bool = False,
+    no_crop: bool = False,
 ) -> tuple[list[PhotoSummary], str | None]:
     """
     Return one page of registered photos ordered by photo_id.
@@ -1702,6 +1730,8 @@ def list_photos(
         recognized_only=recognized_only,
         combine=combine,
         group_addresses=group_addresses,
+        no_number=no_number,
+        no_crop=no_crop,
     )
     sql = _PHOTO_SELECT + where
 
