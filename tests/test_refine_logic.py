@@ -13,7 +13,9 @@ from app.refine.logic import (
     build_groups,
     is_variant,
     propose,
+    propose_registry_single,
     skeleton,
+    strip_legal_form,
 )
 
 
@@ -46,6 +48,16 @@ def test_skeleton_normalizes_yo():
 
 def test_skeleton_folds_latin_and_cyrillic_lookalikes():
     assert skeleton("MTC") == skeleton("МТС")
+
+
+def test_strip_legal_form_returns_visible_name():
+    assert strip_legal_form("ООО «Лента»") == "Лента"
+    assert strip_legal_form("ПАО Сбербанк") == "Сбербанк"
+    assert strip_legal_form("GmbH Siemens") == "Siemens"
+    assert strip_legal_form("Яндекс") == "Яндекс"
+    assert strip_legal_form("«Пятёрочка»") == "Пятёрочка"
+    assert strip_legal_form("ЖК «Империя»") == "ЖК «Империя»"
+    assert strip_legal_form("ООО «ММЦ «УРО-ПРО»") == "ММЦ «УРО-ПРО»"
 
 
 def test_variant_is_strict_prefix():
@@ -142,6 +154,30 @@ def test_single_frame_group_changes_nothing():
     proposal = propose([_frame("a", brand="Ян")], "brand")
 
     assert proposal == {"fill": {}, "replace": {}, "disputed": []}
+
+
+def test_registry_canonicalizes_a_single_frame():
+    frame = _frame("a", brand="ООО «Лента»")
+    registry = {skeleton("Лента"): "Лента"}
+
+    assert propose_registry_single(frame, "brand", registry) == ("a", ("ООО «Лента»", "Лента"))
+    assert propose_registry_single(frame, "client", registry) is None
+
+
+def test_runner_normalizes_singleton_without_a_group(monkeypatch):
+    """Одиночные кадры тоже получают каноническое имя реестра/без юрформы."""
+
+    from app.refine import runner
+
+    frame = _frame("PH_a", brand="ООО «Лента»", client="GmbH Siemens")
+    registries = {"client": {}, "brand": {skeleton("Лента"): "Лента"}, "unknown": {}}
+
+    changes, filled, replaced, disputed, groups = runner._propose_for_frames(
+        [frame], ("client", "brand"), [], registries
+    )
+
+    assert changes == {"PH_a": {"brand": "Лента", "client": "Siemens"}}
+    assert (filled, replaced, disputed, groups) == (0, 2, 0, 1)
 
 
 def test_group_without_values_changes_nothing():

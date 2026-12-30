@@ -515,6 +515,15 @@ const noCropToggle = computed({
   },
 })
 
+// Общий фильтр: фото без QWEN-описания (пустое или отсутствующее).
+const noDescriptionToggle = computed({
+  get: () => Boolean(store.noDescription),
+  set: (value) => {
+    store.noDescription = Boolean(value)
+    store.refresh()
+  },
+})
+
 const previousSimilaritySort = ref('date')
 const previousSimilarityDirection = ref('desc')
 
@@ -966,7 +975,8 @@ const hasFilterSelection = computed(
     || store.selectedClients.length > 0
     || Boolean(store.brand || store.tag || store.category)
     || Boolean(store.collectionId)
-    || store.nlIds.length > 0,
+    || store.nlIds.length > 0
+    || Boolean(store.noDescription),
 )
 
 const periodLabel = computed(() => {
@@ -4428,6 +4438,19 @@ function tagList(meta) {
                   Тестовый режим: фото сортируются по максимальному DINO-score
                   выбранного слепка в последнем вердикте. Само число показано
                   на плитке.
+                </q-tooltip>
+              </q-toggle>
+            </div>
+            <div v-if="isAdmin" class="q-mt-sm">
+              <q-toggle
+                v-model="noDescriptionToggle"
+                dense
+                color="primary"
+                label="Без описания"
+              >
+                <q-tooltip>
+                  Показать все фото выборки (включая нераспознанные), у которых
+                  нет QWEN-описания: описание отсутствует или пустое.
                 </q-tooltip>
               </q-toggle>
             </div>

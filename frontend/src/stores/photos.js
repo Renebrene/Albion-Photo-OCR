@@ -80,6 +80,7 @@ function filterParams(state, { limit, cursor = null, count = true }) {
     nl_job_id: state.nlJobId || null,
     no_number: Boolean(state.noNumber),
     no_crop: Boolean(state.noCrop),
+    no_description: Boolean(state.noDescription),
   }
 }
 
@@ -185,6 +186,8 @@ export const usePhotosStore = defineStore('photos', {
     // Админ-фильтры: только фото без номера OCR / только без billboard-кропа.
     noNumber: false,
     noCrop: false,
+    // Фото без QWEN-описания (пустое или отсутствующее).
+    noDescription: false,
 
     // active filters (addresses/clients are multi-select arrays)
     query: '',

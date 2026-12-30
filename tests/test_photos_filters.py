@@ -142,6 +142,32 @@ def test_admin_no_crop_filter_bypasses_recognized_only():
     assert repository._recognized_sql("t") not in where
 
 
+def test_no_description_filter_bypasses_recognized_only():
+    where, _ = repository._photo_where(recognized_only=True, no_description=True)
+
+    assert "public.photo_qwen" in where
+    assert "qd.description IS NOT NULL" in where
+    assert "btrim(qd.description) <> ''" in where
+    assert repository._recognized_sql("t") not in where
+
+
+def test_no_description_reaches_the_repository(monkeypatch):
+    seen: dict = {}
+
+    def fake_list_photos(**kwargs):
+        seen.update(kwargs)
+        return [], None
+
+    monkeypatch.setattr(repository, "list_photos", fake_list_photos)
+    monkeypatch.setattr(repository, "count_photos", lambda **kwargs: 0)
+
+    response = client.get("/api/v1/photos", params={"no_description": "true"})
+
+    assert response.status_code == 200
+    assert seen["no_description"] is True
+    assert seen["recognized_only"] is True
+
+
 def test_admin_filters_off_keep_recognized_scope():
     where, _ = repository._photo_where(recognized_only=True)
 

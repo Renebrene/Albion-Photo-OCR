@@ -21,6 +21,15 @@ from fastapi import Request, Header, HTTPException
 
 logger = logging.getLogger(__name__)
 
+# Что показывать пользователю, когда его роль не имеет нужного scope.
+# Раньше английское «insufficient scope» уходило в интерфейс как есть;
+# для гостя это непонятно, поэтому понятное сообщение формируется здесь и
+# доезжает до client.js через {"detail": ...}.
+PERMISSION_DENIED_DETAIL = (
+    "Недостаточно прав: технический раздел вам недоступен. "
+    "Обратитесь к системному администратору."
+)
+
 # Cache for the validated SCENE_API_TOKENS parse.
 _tokens_cache_raw: str | None = None
 _tokens_cache_value: dict[str, set[str]] = {}
@@ -245,7 +254,7 @@ def require_scope(scope: str):
         scopes = principal["scopes"]
 
         if "*" not in scopes and scope not in scopes:
-            raise HTTPException(status_code=403, detail="insufficient scope")
+            raise HTTPException(status_code=403, detail=PERMISSION_DENIED_DETAIL)
 
         return principal
 

@@ -31,6 +31,9 @@ from app.refine.logic import (
     Frame,
     build_groups,
     propose,
+    propose_registry_single,
+    skeleton,
+    strip_legal_form,
 )
 
 # Сколько кадров разбирать за один прогон: очередь и так идёт пачками, а
@@ -239,6 +242,7 @@ def run_refine(
     filled = replaced = disputed_groups = 0
     photos_changed = 0
     disputed_samples: list[list[str]] = []
+    registries = load_name_registry()
 
     for batch in _screen_batches(screens, limit):
         page = load_frames(limit, screens=batch)
@@ -250,6 +254,7 @@ def run_refine(
             page,
             fields,
             disputed_samples,
+            registries,
         )
 
         filled += page_filled
@@ -282,10 +287,58 @@ def run_refine(
     }
 
 
+def load_name_registry() -> dict[str, dict[str, str]]:
+    """
+    Реестр канонических названий из `name_registry` (MEGA/OCR).
+
+    Возвращает mapping по kind: {"client": {norm: name}, "brand": {...}, "unknown": {...}}.
+    Отсутствие таблицы не ломает уточнение — просто нет внешнего ориентира.
+    """
+
+    registries: dict[str, dict[str, str]] = {"client": {}, "brand": {}, "unknown": {}}
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT kind, name, name_norm
+                    FROM public.name_registry
+                    WHERE name IS NOT NULL AND btrim(name) <> ''
+                    ORDER BY updated_at DESC NULLS LAST, id DESC
+                    """
+                )
+                rows = cur.fetchall()
+    except Exception:
+        return registries
+
+    for kind, name, name_norm in rows:
+        kind = str(kind or "unknown")
+        name = str(name or "").strip()
+        norm = str(name_norm or "").strip() or skeleton(name)
+        if not norm or not name:
+            continue
+        bucket = registries.setdefault(kind, {})
+        # первое (самое свежее) значение выигрывает
+        bucket.setdefault(norm, name)
+    return registries
+
+
+def _registry_for_field(registries: dict[str, dict[str, str]] | None, field: str) -> dict[str, str] | None:
+    if not registries:
+        return None
+    # field-specific entries have priority; unknown acts as fallback
+    merged: dict[str, str] = {}
+    for kind in ("unknown", field):
+        for norm, name in (registries.get(kind) or {}).items():
+            merged[norm] = name
+    return merged or None
+
+
 def _propose_for_frames(
     frames: list[Frame],
     fields: tuple[str, ...],
     disputed_samples: list[list[str]],
+    registries: dict[str, dict[str, str]] | None = None,
 ) -> tuple[dict[str, dict[str, str]], int, int, int, int]:
     """
     Предложения по одной странице кадров.
@@ -307,8 +360,27 @@ def _propose_for_frames(
     for group in groups:
         group_disputed = False
 
+        if len(group) == 1:
+            # Одиночному кадру не с чем сравнивать, но реестр и юридические
+            # формы — независимые ориентиры: приводим написание и здесь.
+            frame = group[0]
+            for field in fields:
+                registry = _registry_for_field(registries, field)
+                single = propose_registry_single(frame, field, registry)
+                if single is not None:
+                    photo_id, (_old, new) = single
+                else:
+                    value = frame.value(field)
+                    new = strip_legal_form(value)
+                    if not new or new == value:
+                        continue
+                    photo_id = frame.photo_id
+                changes[photo_id][field] = new
+                replaced += 1
+            continue
+
         for field in fields:
-            proposal = propose(group, field)
+            proposal = propose(group, field, registry=_registry_for_field(registries, field))
 
             if proposal["disputed"]:
                 group_disputed = True

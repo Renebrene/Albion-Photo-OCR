@@ -248,6 +248,8 @@ def list_photos(
     # Админ-фильтры: фото без номера OCR и фото без billboard-кропа.
     no_number: bool = Query(False),
     no_crop: bool = Query(False),
+    # Фото без QWEN-описания (пустое или NULL description).
+    no_description: bool = Query(False),
     request: Request = None,
     principal=Depends(require_scope("read")),
     sort: str = Query("photo_id"),
@@ -363,6 +365,7 @@ def list_photos(
         group_addresses=group_addresses,
         no_number=no_number,
         no_crop=no_crop,
+        no_description=no_description,
     )
 
     # The grid label («За период N фото») needs the size of the whole filtered
@@ -399,6 +402,7 @@ def list_photos(
                 group,
                 no_number,
                 no_crop,
+                no_description,
             ),
             lambda: repository.count_photos(
                 query=q,
@@ -417,6 +421,7 @@ def list_photos(
                 group_addresses=group_addresses,
                 no_number=no_number,
                 no_crop=no_crop,
+                no_description=no_description,
             ),
         )
 

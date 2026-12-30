@@ -1773,6 +1773,35 @@ def _stage_qwen(run: dict, stage: dict) -> dict:
             "failed_count": failed,
         }
 
+    # Второй прогон: фото, у которых после первой попытки так и не появилось
+    # описание (пустой DONE, FAILED или нет строки), получают ещё одну попытку.
+    # Флаг в ref ставится один раз — третьего автоматического прогона нет.
+    ref = stage.get("ref") or {}
+    if not ref.get("qwen_second_pass_enqueued"):
+        retry_ids = _photos_without_description(run)
+        for photo_id in retry_ids:
+            jobs_db.enqueue_qwen(photo_id, source="pipeline")
+        _set_stage(
+            run["run_id"], "QWEN",
+            ref={
+                **ref,
+                "qwen_enqueued": True,
+                "qwen_second_pass_enqueued": True,
+            },
+        )
+        if retry_ids:
+            logger.info(
+                "QWEN: второй прогон описаний для %s фото (прогон %s)",
+                len(retry_ids), run.get("run_id"),
+            )
+            return {
+                "outcome": "WAIT",
+                "total_count": total,
+                "done_count": done,
+                "failed_count": failed,
+                "message": f"второй прогон описаний: {len(retry_ids)}",
+            }
+
     # QWEN закончил: последним этапом прогона идёт «Уточнение» (если включено
     # и есть что сравнивать). Прогон не сообщает «база обновлена», пока оно
     # работает.
@@ -2430,6 +2459,40 @@ def _photos_without_qwen(run: dict) -> list[str]:
                     SELECT 1 FROM public.photo_qwen AS q
                     WHERE q.photo_id = p.photo_id
                       AND q.status IN ('DONE', 'RUNNING')
+                )
+                """ + clause + " ORDER BY p.photo_id",
+                params,
+            )
+            return [row[0] for row in cur.fetchall()]
+
+
+def _photos_without_description(run: dict) -> list[str]:
+    """
+    Фото без описания после первого прогона QWEN.
+
+    В отличие от `_photos_without_qwen`, сюда попадают и строки со статусом
+    DONE, но пустым `description`: пустой ответ модели не должен навсегда
+    исключать фото из второго прогона. Ручные правки (`manual-edit`) не
+    трогаем — в том числе если описание в них намеренно пустое.
+    """
+
+    clause, params = _cutoff_clause(run)
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.photo_id
+                FROM public.photos AS p
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM public.photo_qwen AS q
+                    WHERE q.photo_id = p.photo_id
+                      AND q.description IS NOT NULL
+                      AND btrim(q.description) <> ''
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM public.photo_qwen AS q
+                    WHERE q.photo_id = p.photo_id
+                      AND q.qwen_model = 'manual-edit'
                 )
                 """ + clause + " ORDER BY p.photo_id",
                 params,

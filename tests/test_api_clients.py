@@ -44,6 +44,11 @@ PROBE_CANON = "__alias_probe_canonical__"
 # Отдельное фото для проверок бренд-алиасов в строке поиска.
 PROBE_BRAND_ID = "PH_" + "8" * 24
 
+# Фасеты: короткие/односложные имена скрываем, юридические формы схлопываем.
+FACET_IDS = ["PH_" + "7" * 24, "PH_" + "6" * 24, "PH_" + "5" * 24, "PH_" + "4" * 24]
+FACET_LEGAL_RAW = "ООО «Рога»"
+FACET_LEGAL_CANON = "Рога"
+
 
 def _insert_photo(photo_id: str, *, brand: str | None = None) -> None:
     with get_connection() as conn:
@@ -78,7 +83,7 @@ def _insert_photo(photo_id: str, *, brand: str | None = None) -> None:
 
 
 def _cleanup() -> None:
-    ids = [PROBE_ID, PROBE_BRAND_ID]
+    ids = [PROBE_ID, PROBE_BRAND_ID, *FACET_IDS]
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -89,6 +94,14 @@ def _cleanup() -> None:
             cur.execute(
                 "DELETE FROM public.client_alias_audit WHERE alias LIKE %s",
                 ("__alias_probe%",),
+            )
+            cur.execute(
+                "DELETE FROM public.client_aliases WHERE alias = %s OR canonical = %s",
+                (FACET_LEGAL_RAW, FACET_LEGAL_CANON),
+            )
+            cur.execute(
+                "DELETE FROM public.client_alias_audit WHERE alias = %s",
+                (FACET_LEGAL_RAW,),
             )
             cur.execute(
                 "DELETE FROM public.photo_qwen WHERE photo_id = ANY(%s)", (ids,)
@@ -148,7 +161,7 @@ def test_alias_folds_clients_and_lifecycle():
         # Before aliasing, the raw client is its own facet. The probe has no
         # HYBRID verdict, so query the repository without recognized_only.
         raw_clients = [
-            c["client"]
+            c["name"]
             for c in repository.list_clients(
                 limit=1000, recognized_only=False,
             )
@@ -172,7 +185,7 @@ def test_alias_folds_clients_and_lifecycle():
         folded = repository.list_clients(
             limit=1000, recognized_only=False,
         )
-        names = [c["client"] for c in folded]
+        names = [c["name"] for c in folded]
         assert PROBE_CANON in names
         assert PROBE_RAW not in names
 
@@ -196,6 +209,37 @@ def test_alias_folds_clients_and_lifecycle():
             ).status_code
             == 404
         )
+    finally:
+        _cleanup()
+
+
+@requires_db
+def test_client_facets_skip_short_names_and_fold_legal_forms():
+    """Короткие/односложные имена не показываем, «ООО …» схлопываем алиасом."""
+
+    _cleanup()
+
+    try:
+        for photo_id, value in zip(
+            FACET_IDS, ["ABC", "Сбер", FACET_LEGAL_RAW, FACET_LEGAL_CANON]
+        ):
+            _insert_photo(photo_id, brand=value)
+
+        repository.upsert_client_alias(
+            FACET_LEGAL_RAW,
+            FACET_LEGAL_CANON,
+            kind="brand",
+            actor="legal_form_facet_merge",
+        )
+
+        names = {
+            item["name"]
+            for item in repository.list_clients(limit=1000, recognized_only=False)
+        }
+        assert "ABC" not in names          # три буквы
+        assert "Сбер" not in names         # односложное
+        assert FACET_LEGAL_RAW not in names
+        assert FACET_LEGAL_CANON in names
     finally:
         _cleanup()
 

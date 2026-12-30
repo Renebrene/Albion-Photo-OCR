@@ -413,3 +413,9 @@ API — `GET/PUT /v1/qwen/settings` → `crop_filter_enabled`; переключ�
 ## См. также
 
 - Мобильное PWA-приложение: `mobile/README.md`, `docs/mobile_pwa_complete_report.md`
+
+## Второй прогон описаний (2026-12-31)
+
+`app/supervisor/runs.py::_stage_qwen()` после основного прогона один раз ставит в очередь товары, у которых нет непустого `photo_qwen.description` (NULL или `btrim(description)=''`). Флаг `qwen_second_pass_enqueued` в `stage.ref` гарантирует, что повтор не зациклится. Фото с `qwen_model='manual-edit'` не трогаются; ограничения даты/адреса прогона сохраняются через `_cutoff_clause(run)`.
+
+Ручной запуск в настройках с режимом «Дополнять — только фото без описания» использует `POST /v1/jobs/qwen` с `only_missing=true` → `repository.photo_ids_without_description()`. Он берёт те же фото, но без фильтра ручных правок и без датовых ограничений. Если после прогона описание по-прежнему пустое, причина не в фильтре, а в ответе модели: пустой JSON/HTTP 400 на слабочитаемых кропах. Такие фото остаются в выборке и видны фильтром «Без описания».

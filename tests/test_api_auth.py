@@ -14,6 +14,7 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.auth import PERMISSION_DENIED_DETAIL
 from app.api.main import app
 
 client = TestClient(app, raise_server_exceptions=False)
@@ -79,6 +80,7 @@ def test_insufficient_scope_is_403(monkeypatch):
         headers={"Authorization": "Bearer tok"},
     )
     assert response.status_code == 403
+    assert response.json()["detail"] == PERMISSION_DENIED_DETAIL
 
 
 def test_originals_needs_originals_scope(monkeypatch):
@@ -88,6 +90,7 @@ def test_originals_needs_originals_scope(monkeypatch):
         headers={"Authorization": "Bearer tok"},
     )
     assert response.status_code == 403
+    assert response.json()["detail"] == PERMISSION_DENIED_DETAIL
 
 
 def test_wildcard_scope_allows_read(monkeypatch):

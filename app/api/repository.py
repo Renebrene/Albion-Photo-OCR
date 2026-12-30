@@ -1139,6 +1139,7 @@ def _photo_where(
     group_addresses: list[str] | None = None,
     no_number: bool = False,
     no_crop: bool = False,
+    no_description: bool = False,
 ) -> tuple[str, list[object]]:
     """
     WHERE-часть запроса фото и её параметры.
@@ -1522,7 +1523,7 @@ def _photo_where(
     # Админ-фильтры «без номера»/«без кропа» ищут проблемы по всей выборке,
     # поэтому снимают «только распознанные»: иначе нераспознанные фото
     # (без адреса) в них вообще не попадали бы.
-    if recognized_only and not bucket_requested and not (no_number or no_crop):
+    if recognized_only and not bucket_requested and not (no_number or no_crop or no_description):
         # The grid shows a photo only after recognition has produced an
         # address: the LATEST HYBRID verdict has a final id, or a manual
         # override exists. A newer failed re-run hides the photo; an older
@@ -1546,6 +1547,17 @@ def _photo_where(
             "NOT EXISTS ("
             "  SELECT 1 FROM public.photo_plate AS pp"
             "  WHERE pp.photo_id = t.photo_id"
+            ")"
+        )
+
+    if no_description:
+        # QWEN-описание отсутствует: записи нет вовсе или description пустой.
+        # Пробелы и переводы строк тоже считаются пустым описанием.
+        clauses.append(
+            "NOT EXISTS ("
+            "  SELECT 1 FROM public.photo_qwen AS qd"
+            "  WHERE qd.photo_id = t.photo_id"
+            "    AND qd.description IS NOT NULL AND btrim(qd.description) <> ''"
             ")"
         )
 
@@ -1573,6 +1585,7 @@ def count_photos(
     group_addresses: list[str] | None = None,
     no_number: bool = False,
     no_crop: bool = False,
+    no_description: bool = False,
 ) -> int:
     """Сколько фото подходит под те же фильтры, что и грид."""
 
@@ -1593,6 +1606,7 @@ def count_photos(
         group_addresses=group_addresses,
         no_number=no_number,
         no_crop=no_crop,
+        no_description=no_description,
     )
     sql = "SELECT count(*) FROM (" + _PHOTO_SELECT + where + ") AS filtered"
 
@@ -1619,6 +1633,7 @@ def list_photo_dates(
     group_addresses: list[str] | None = None,
     no_number: bool = False,
     no_crop: bool = False,
+    no_description: bool = False,
 ) -> list[dict]:
     """
     Дни съёмки с числом фото — фасет для плиток мобильного «По датам».
@@ -1648,6 +1663,7 @@ def list_photo_dates(
         group_addresses=group_addresses,
         no_number=no_number,
         no_crop=no_crop,
+        no_description=no_description,
     )
     sql = (
         "SELECT to_char(t.day, 'YYYY-MM-DD') AS day, count(*) AS photos, "
@@ -1692,6 +1708,7 @@ def list_photos(
     group_addresses: list[str] | None = None,
     no_number: bool = False,
     no_crop: bool = False,
+    no_description: bool = False,
 ) -> tuple[list[PhotoSummary], str | None]:
     """
     Return one page of registered photos ordered by photo_id.
@@ -1738,6 +1755,7 @@ def list_photos(
         group_addresses=group_addresses,
         no_number=no_number,
         no_crop=no_crop,
+        no_description=no_description,
     )
     sql = _PHOTO_SELECT + where
 
@@ -3439,11 +3457,16 @@ def list_clients(
     # Скрытые пункты не должны потреблять слоты страницы или попадать в курсор.
     # Фильтр действует только на список client/brand; raw значения QWEN и tags
     # остаются нетронутыми, а возвращаемое name сохраняет точное значение для выбора.
+    # Короткие написания (≤3 букв или односложные) неинформативны как фильтры,
+    # поэтому их тоже не показываем. Юридические формы схлопываются алиасами:
+    # `ООО «Рога»` → `Рога`, поэтому в панели остаётся одно каноническое имя.
     paging_sql = (
         "WHERE name !~ '[0-9]' "
         "AND btrim(regexp_replace(lower(name), "
         "'(^|[[:space:][:punct:]])(ооо|оао|зао|пао|ао|ип|ано|нко|мкп|гуп|муп|ao|llc|ltd|inc|[а-яёa-z]\\.?)"
         "([[:space:][:punct:]]|$)', ' ', 'g')) <> ''"
+        " AND length(regexp_replace(lower(name), '[^[:alpha:]]', '', 'g')) > 3"
+        " AND regexp_count(lower(name), '[аеёиоуыэюяaeiouy]+') > 1"
     )
     paging_params: list[object] = []
 

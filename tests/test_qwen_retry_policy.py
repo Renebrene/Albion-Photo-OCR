@@ -64,6 +64,20 @@ def test_pipeline_retries_photos_that_failed(monkeypatch):
     assert "q.status = 'FAILED'" not in sql
 
 
+def test_second_pass_selects_empty_descriptions_and_keeps_manual_edits(monkeypatch):
+    """Второй прогон берёт пустой DONE/FAILED, но не ручные правки."""
+
+    from app.supervisor import runs as supervisor
+
+    cursor = _patch(monkeypatch, supervisor, _Cursor(rows=[]))
+
+    supervisor._photos_without_description({"manifest": {}})
+
+    sql, _params = cursor.queries[0]
+    assert "btrim(q.description) <> ''" in sql
+    assert "q.qwen_model = 'manual-edit'" in sql
+
+
 def test_period_scan_retries_photos_that_failed(monkeypatch):
     from app.qwen import database as qwen_db
 

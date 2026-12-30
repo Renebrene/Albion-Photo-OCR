@@ -94,6 +94,21 @@ describe('кэш картинок', () => {
     expect(fetchCalls).toBe(2)
   })
 
+  it('403 при загрузке показывает понятное сообщение о правах', async () => {
+    global.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        detail: 'Недостаточно прав: технический раздел вам недоступен. Обратитесь к системному администратору.',
+      }),
+    }))
+
+    await expect(
+      acquireImageUrl('/api/v1/photos/a/original'),
+    ).rejects.toThrow('Недостаточно прав: технический раздел вам недоступен. Обратитесь к системному администратору.')
+    expect(created).toHaveLength(0)
+  })
+
   it('загрузка, начатая до смены сессии, не попадает в кэш', async () => {
     let resolveFetch
     global.fetch = vi.fn(

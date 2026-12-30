@@ -110,6 +110,7 @@ def test_full_recheck_qwen_forces_all_and_does_not_require_global_toggle(monkeyp
 
     monkeypatch.setattr(pipeline_runs, "_photos_all", lambda _run: photo_ids)
     monkeypatch.setattr(pipeline_runs, "_photos_without_qwen", lambda _run: [])
+    monkeypatch.setattr(pipeline_runs, "_photos_without_description", lambda _run: [])
     monkeypatch.setattr(pipeline_runs, "_photos_total", lambda _run: len(photo_ids))
     monkeypatch.setattr(pipeline_runs, "_qwen_count", lambda _run, _status: len(photo_ids))
     monkeypatch.setattr(pipeline_runs, "_active_type_count", lambda _type: 0)

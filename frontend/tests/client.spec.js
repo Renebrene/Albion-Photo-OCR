@@ -110,6 +110,18 @@ describe('api client', () => {
     expect(url).toContain('collection_id=3')
   })
 
+  it('passes the no-description filter only when set', async () => {
+    mockFetchOnce(okJson({ items: [] }))
+    await fetchPhotos({ limit: 5, no_description: true })
+    expect(global.fetch.mock.calls[0][0]).toContain('no_description=true')
+  })
+
+  it('omits the no-description filter by default', async () => {
+    mockFetchOnce(okJson({ items: [] }))
+    await fetchPhotos({ limit: 5 })
+    expect(global.fetch.mock.calls[0][0]).not.toContain('no_description')
+  })
+
   it('passes the date filter source only when set', async () => {
     mockFetchOnce(okJson({ items: [] }))
     await fetchPhotos({ limit: 5, date_mode: 'capture' })

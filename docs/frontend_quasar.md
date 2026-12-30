@@ -1225,3 +1225,9 @@ INGEST_DB_PASSWORD=lora scripts/dev_up.sh --prod        # собрать SPA и 
 - `111/chat_chunks/chunk_201.md` — NiceGUI/FastAPI mount, запуск.
 - `111/chat_chunks/chunk_205.md`, `chunk_087.md` — `search.py`, `photo_db.py`, поля.
 - Инвентарь модулей — grep по `app/web/...` в `111/`.
+
+## Фильтры и фасеты (2026-12-31)
+
+- В левой панели добавлен переключатель «Без описания» (только для администратора): `photo_qwen.description` NULL/пустой, `GET /v1/photos?no_description=true`. Фильтр bypassит `recognized_only`, поэтому включает и нераспознанные фото.
+- Правая панель client/brand (`repository.list_clients`) скрывает неинформативные значения: с цифрами, из ≤3 букв и односложные (`regexp_count` гласных ≤ 1).
+- Юридические формы схлопываются алиасами (`ООО «Лента»` → `Лента`), варианты имён — регулярным «умным поиском» по `name_registry` (`scripts/fold_name_variants.py`). После этого «Сбер/Сбербанк» и «щаурма от души/Шаурма от души» показываются одним пунктом.

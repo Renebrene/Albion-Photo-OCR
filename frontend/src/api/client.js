@@ -78,7 +78,9 @@ export async function acquireImageUrl(url) {
     const response = await fetch(url, { headers: authHeaders() })
 
     if (!response.ok) {
-      throw new Error(`image error ${response.status}`)
+      // Сервер уже вернул понятный detail (в т.ч. «Недостаточно прав...» для
+      // гостя). Раньше здесь было «image error 403» — пользователю непонятно.
+      throw await apiError(response)
     }
 
     const blob = await response.blob()
@@ -476,6 +478,7 @@ export function fetchPhotos({
   order = null,
   no_number = false,
   no_crop = false,
+  no_description = false,
 } = {}) {
   const params = new URLSearchParams()
   params.set('limit', String(limit))
@@ -503,6 +506,8 @@ export function fetchPhotos({
   // Админ-фильтры: только без номера OCR / только без billboard-кропа.
   if (no_number) params.set('no_number', 'true')
   if (no_crop) params.set('no_crop', 'true')
+  // Общий фильтр: фото без QWEN-описания.
+  if (no_description) params.set('no_description', 'true')
   if (collection_id) params.set('collection_id', String(collection_id))
   if (nl_job_id) params.set('nl_job_id', String(nl_job_id))
   if (ids) [].concat(ids).forEach((v) => params.append('ids', v))

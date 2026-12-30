@@ -94,6 +94,7 @@ def test_qwen_stage_is_skipped_when_disabled_in_settings(monkeypatch):
 def test_qwen_stage_runs_when_the_setting_is_on(monkeypatch):
     monkeypatch.setattr(runs, "_qwen_in_pipeline", lambda: True)
     monkeypatch.setattr(runs, "_photos_without_qwen", lambda cutoff: [])
+    monkeypatch.setattr(runs, "_photos_without_description", lambda cutoff: [])
     monkeypatch.setattr(runs, "_set_stage", lambda *a, **k: None)
     monkeypatch.setattr(runs, "_active_type_count", lambda job_type: 0)
     monkeypatch.setattr(runs, "_qwen_count", lambda cutoff, status: 2)
@@ -138,6 +139,65 @@ def test_qwen_stage_running_legacy_enqueues_missing_once(monkeypatch):
     )
 
     assert calls == ["PH_3"]
+
+
+def test_qwen_stage_gives_photos_without_description_a_second_pass(monkeypatch):
+    """Пустой/неудачный первый ответ QWEN получает ровно одну повторную попытку."""
+
+    calls: list[str] = []
+    stage_updates: list[dict] = []
+
+    monkeypatch.setattr(runs, "_qwen_in_pipeline", lambda: True)
+    monkeypatch.setattr(runs, "_photos_without_qwen", lambda run: [])
+    monkeypatch.setattr(
+        runs, "_photos_without_description", lambda run: ["PH_EMPTY", "PH_FAILED"]
+    )
+    monkeypatch.setattr(
+        runs.jobs_db, "enqueue_qwen", lambda photo_id, **k: calls.append(photo_id)
+    )
+    monkeypatch.setattr(
+        runs, "_set_stage",
+        lambda run_id, stage_name, **fields: stage_updates.append(fields),
+    )
+    monkeypatch.setattr(runs, "_active_type_count", lambda job_type: 0)
+    monkeypatch.setattr(runs, "_qwen_count", lambda run, status: 0)
+    monkeypatch.setattr(runs, "_photos_total", lambda run: 2)
+
+    result = runs._stage_qwen(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {"status": "RUNNING", "ref": {"qwen_enqueued": True}},
+    )
+
+    assert result["outcome"] == "WAIT"
+    assert calls == ["PH_EMPTY", "PH_FAILED"]
+    assert stage_updates[-1]["ref"]["qwen_second_pass_enqueued"] is True
+    assert stage_updates[-1]["ref"]["qwen_enqueued"] is True
+
+
+def test_qwen_second_pass_happens_only_once(monkeypatch):
+    """После выставленного флага третий прогон не ставится."""
+
+    def _unexpected(_run):
+        raise AssertionError("второй прогон не должен запускаться повторно")
+
+    monkeypatch.setattr(runs, "_qwen_in_pipeline", lambda: True)
+    monkeypatch.setattr(runs, "_photos_without_qwen", lambda run: [])
+    monkeypatch.setattr(runs, "_photos_without_description", _unexpected)
+    monkeypatch.setattr(runs, "_set_stage", lambda *a, **k: None)
+    monkeypatch.setattr(runs, "_active_type_count", lambda job_type: 0)
+    monkeypatch.setattr(runs, "_qwen_count", lambda run, status: 2)
+    monkeypatch.setattr(runs, "_photos_total", lambda run: 2)
+    monkeypatch.setattr(runs, "_refine_after_qwen", lambda run, stage: None)
+
+    result = runs._stage_qwen(  # noqa: SLF001
+        {"run_id": 1, "manifest": {}},
+        {
+            "status": "RUNNING",
+            "ref": {"qwen_enqueued": True, "qwen_second_pass_enqueued": True},
+        },
+    )
+
+    assert result["outcome"] == "DONE"
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +303,7 @@ def test_qwen_stage_waits_for_refine_before_finishing(monkeypatch):
     _refine_env(monkeypatch)
     monkeypatch.setattr(runs, "_qwen_in_pipeline", lambda: True)
     monkeypatch.setattr(runs, "_photos_without_qwen", lambda cutoff: [])
+    monkeypatch.setattr(runs, "_photos_without_description", lambda cutoff: [])
     monkeypatch.setattr(runs, "_set_stage", lambda *a, **k: None)
     monkeypatch.setattr(runs, "_active_type_count", lambda job_type: 0)
     monkeypatch.setattr(runs, "_qwen_count", lambda cutoff, status: 5)
