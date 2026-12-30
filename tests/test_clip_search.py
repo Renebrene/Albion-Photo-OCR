@@ -805,6 +805,55 @@ def test_qwen_priority_uses_dominant_client_brand_from_top_matches(monkeypatch):
     assert [m["region_id"] for m in by_score] == [1, 2, 3, 4]
 
 
+def test_qwen_priority_recomputes_dominant_for_selected_period(monkeypatch):
+    """Ранжирование строится отдельно для каждого выбранного периода:
+    доминирующий бренд считается только по совпадениям периода (score>=0.95
+    после датового фильтра), а не по всей выдаче."""
+
+    recent = (date.today() - timedelta(days=1)).isoformat() + "T10:00:00"
+    older = (date.today() - timedelta(days=30)).isoformat() + "T10:00:00"
+    matches_base = [
+        {"region_id": 1, "photo_id": "PH_" + "a" * 24, "crop_path": "", "score": 0.999},
+        {"region_id": 2, "photo_id": "PH_" + "b" * 24, "crop_path": "", "score": 0.998},
+        {"region_id": 3, "photo_id": "PH_" + "c" * 24, "crop_path": "", "score": 0.997},
+        {"region_id": 6, "photo_id": "PH_" + "f" * 24, "crop_path": "", "score": 0.99},
+        {"region_id": 4, "photo_id": "PH_" + "d" * 24, "crop_path": "", "score": 0.98},
+        {"region_id": 5, "photo_id": "PH_" + "e" * 24, "crop_path": "", "score": 0.97},
+    ]
+
+    def fake_search(vector, top_k, exclude_photo_id=None):
+        return [dict(m) for m in matches_base[:top_k]]
+
+    def annotate(matches):
+        for match in matches:
+            rid = match["region_id"]
+            if rid in (1, 2, 3):
+                match.update(brand="Бренд А", client=None, description="", taken_at=older)
+            elif rid == 4:
+                match.update(brand="Бренд В", client=None, description="", taken_at=recent)
+            elif rid == 5:
+                match.update(brand="Бренд В", client=None, description="", taken_at=recent)
+            else:
+                match.update(brand="Бренд С", client=None, description="", taken_at=recent)
+        return matches
+
+    service._state.rows = [{} for _ in range(len(matches_base))]
+    service._state.by_photo_positions = {}
+    monkeypatch.setattr(service, "_search", fake_search)
+    monkeypatch.setattr(service, "_enrich", annotate)
+
+    # Всё время: в топе score>=0.95 доминирует «Бренд А» (3 совпадения против
+    # двух «Бренд В» и одного «Бренд С»); остальные чужие бренды — по score.
+    all_time = service._collect_similar([1.0, 0.0], days=0, needed=6)
+    assert [m["region_id"] for m in all_time] == [1, 2, 3, 6, 4, 5]
+
+    # Неделя: старые совпадения «Бренд А» отфильтрованы, доминирует «Бренд В»
+    # (2 против 1) — его совпадения поднимаются выше более близкого «Бренд С»
+    # (r6). Если бы доминанта осталась от «всего времени», r6 был бы первым.
+    week = service._collect_similar([1.0, 0.0], days=7, needed=3)
+    assert [m["region_id"] for m in week] == [4, 5, 6]
+
+
 def test_qwen_priority_without_dominant_top_falls_back_to_score(monkeypatch):
     """Если среди совпадений score >= 0.95 нет клиента/бренда — порядок
     остаётся по убыванию CLIP."""

@@ -59,7 +59,12 @@ function installFetch(visual = null) {
 
     if (path.includes('/v1/search/visual') && visual) {
       const days = parsed.searchParams.get('days')
-      return Promise.resolve(json(visual(days)))
+      const result = visual(days)
+      // Обработчик может вернуть готовый JSON или Promise ответа: тест
+      // быстрой смены периода управляет порядком ответов сам.
+      return Promise.resolve(
+        result && typeof result.then === 'function' ? result : json(result),
+      )
     }
 
     return Promise.resolve(json({ items: [] }))
@@ -201,6 +206,58 @@ describe('«Похожие»: служебные данные кропа', () =>
     expect(grid.vm.similarTotal).toBe(12)
     expect(document.body.textContent).toContain('найдено 12')
 
+    wrapper.unmount()
+  })
+
+  it('при быстрой смене периода старый ответ не перетирает ранжирование выбранного', async () => {
+    // Первый запрос (всё время) отвечает позже запроса недели: результат
+    // должен остаться от выбранного периода «Неделя».
+    const pending = {}
+    installFetch(
+      (days) =>
+        new Promise((resolve) => {
+          pending[days] = resolve
+        }),
+    )
+    const wrapper = await mountGridWithRole('Администратор')
+    const grid = wrapper.findComponent(PhotosGrid)
+    const weekMatch = {
+      ...matches[0],
+      region_id: 60001,
+      photo_id: 'PH_' + 'b'.repeat(24),
+    }
+    const allTimeMatch = {
+      ...matches[0],
+      region_id: 60002,
+      photo_id: 'PH_' + 'c'.repeat(24),
+    }
+
+    const opening = grid.vm.openSimilar({
+      photo_id: matches[0].photo_id,
+      has_billboard_crop: true,
+    })
+    await flushPromises()
+    expect(pending['0']).toBeTruthy()
+
+    grid.vm.cycleSimilarRange()
+    await flushPromises()
+    expect(pending['7']).toBeTruthy()
+
+    pending['7'](
+      json({ matches: [weekMatch], count: 1, total: 12, offset: 0, has_more: false }),
+    )
+    await flushPromises()
+    pending['0'](
+      json({ matches: [allTimeMatch], count: 1, total: 100, offset: 0, has_more: false }),
+    )
+    await flushPromises()
+    await opening
+    await flushPromises()
+
+    expect(grid.vm.similarTotal).toBe(12)
+    expect(grid.vm.similarItems.map((item) => item.region_id)).toEqual([60001])
+    expect(document.body.textContent).toContain('найдено 12')
+    expect(document.body.textContent).not.toContain('найдено 100')
     wrapper.unmount()
   })
 

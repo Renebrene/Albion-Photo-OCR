@@ -243,6 +243,11 @@ const similarOpen = ref(false)
 const similarLoading = ref(false)
 const similarItems = ref([])
 const similarPhotoId = ref('')
+// Номер текущего запроса выдачи «Похожих». При смене периода/режима
+// ранжирования или фото старый ответ (или догрузка старой страницы) не
+// должен перетирать уже выбранный период: иначе ранжирование смешивается
+// между диапазонами.
+let similarRequestSeq = 0
 // Ленивая подгрузка: сначала страница, остальное — по скроллу в сетке.
 const SIMILAR_PAGE = 60
 const similarHasMore = ref(true)
@@ -3770,7 +3775,9 @@ async function openSimilar(photo) {
 }
 
 async function loadSimilar() {
+  const requestSeq = ++similarRequestSeq
   similarLoading.value = true
+  similarLoadingMore.value = false
   similarHasMore.value = true
   similarTotal.value = null
   similarItems.value = []
@@ -3786,15 +3793,17 @@ async function loadSimilar() {
       SIMILAR_PAGE,
       display.similarRankMode,
     )
+    if (requestSeq !== similarRequestSeq) return
     similarItems.value = result.matches || []
     similarTotal.value =
       typeof result.total === 'number' ? result.total : null
     similarHasMore.value = Boolean(result.has_more)
   } catch (err) {
+    if (requestSeq !== similarRequestSeq) return
     Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
     similarOpen.value = false
   } finally {
-    similarLoading.value = false
+    if (requestSeq === similarRequestSeq) similarLoading.value = false
   }
 }
 
@@ -3808,6 +3817,7 @@ async function loadMoreSimilar() {
     return
   }
 
+  const requestSeq = similarRequestSeq
   similarLoadingMore.value = true
 
   try {
@@ -3819,6 +3829,9 @@ async function loadMoreSimilar() {
       SIMILAR_PAGE,
       display.similarRankMode,
     )
+    // Пока догружалась страница, пользователь мог переключить период или
+    // режим ранжирования — старые результаты уже не относятся к выбору.
+    if (requestSeq !== similarRequestSeq) return
     const seen = new Set(similarItems.value.map((item) => item.region_id))
     for (const item of result.matches || []) {
       if (seen.has(item.region_id)) continue
@@ -3829,10 +3842,11 @@ async function loadMoreSimilar() {
     similarHasMore.value =
       Boolean(result.has_more) && Boolean((result.matches || []).length)
   } catch (err) {
+    if (requestSeq !== similarRequestSeq) return
     Notify.create({ type: 'negative', message: `Похожие: ${err.message}` })
     similarHasMore.value = false
   } finally {
-    similarLoadingMore.value = false
+    if (requestSeq === similarRequestSeq) similarLoadingMore.value = false
   }
 }
 

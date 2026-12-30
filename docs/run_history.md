@@ -893,3 +893,18 @@ KB).
   не тронуты.
 - Тесты: `tests/test_number_first.py`, `tests/test_pipeline_number_first.py`,
   `tests/test_ocr_number_stage.py`, `tests/test_hybrid_series.py`.
+
+
+## 30.12 — «Похожие»: ранжирование отдельно за каждый выбранный период
+
+- `app/clip/service.py::_collect_similar` считает доминирующий client/brand
+  только по совпадениям выбранного периода (`days`): период фильтруется до
+  выбора первых score >= 0.95 и ранжирования. Добавлен тест
+  `test_qwen_priority_recomputes_dominant_for_selected_period` (всё время —
+  один доминирующий бренд, неделя — другой, порядок меняется).
+- `frontend/src/pages/PhotosGrid.vue`: у выдачи «Похожих» появился номер
+  запроса (`similarRequestSeq`). При переключении периода/режима
+  ранжирования или фото старый ответ (первая страница или догрузка) больше
+  не перетирает уже выбранный период. Тест:
+  `similar-dialog-roles.spec.js` «при быстрой смене периода старый ответ не
+  перетирает ранжирование выбранного».
