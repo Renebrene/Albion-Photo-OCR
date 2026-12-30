@@ -289,7 +289,7 @@ def read_region_result(
     suffix = None
     text = None
     confidence = 0.0
-    status = "FAILED" if had_error else "DONE"
+    status = "FAILED" if had_error else "REVIEW"
 
     if number_rows:
         best = choose_best(number_rows)
@@ -302,6 +302,9 @@ def read_region_result(
             confidence = float(best.get("confidence") or 0.0)
             status = "DONE"
     else:
+        # Нет прочитанного номера: это пустой результат (не DONE-номер).
+        # Сохраняем как REVIEW, чтобы фото ушло на повторный прогон.
+        status = "FAILED" if had_error else "REVIEW"
         text = ""
         for row in rows:
             candidate = str(row.get("text") or "")
@@ -693,10 +696,29 @@ def process_photo_deep(
         )
 
         if not result.get("number"):
+            # Второй проход тоже дал пусто: фиксируем null-результат, чтобы
+            # грид сразу видел отсутствие номера, а не старое значение.
+            if target and target.get("region_id"):
+                billboard_db.save_plate_result(
+                    int(target["region_id"]),
+                    status="REVIEW",
+                    number=None,
+                    suffix=None,
+                    text=None,
+                    confidence=0.0,
+                    variants=["strip", "deep"],
+                    crop_path=None,
+                    model=backends[0].name if backends else None,
+                    time_sec=time.perf_counter() - started,
+                )
             return {
                 "photo_id": photo_id,
-                "status": str(result.get("status") or "NONE"),
-                "regions": [],
+                "status": "REVIEW",
+                "regions": (
+                    [{"region_id": int(target["region_id"]), "status": "REVIEW", "number": None}]
+                    if target and target.get("region_id")
+                    else []
+                ),
                 "deep_status": result.get("status"),
             }
 

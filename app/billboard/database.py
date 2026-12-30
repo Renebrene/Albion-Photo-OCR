@@ -453,15 +453,15 @@ def save_plate_result(
     error: str | None = None,
 ) -> None:
     """
-    Persist one plate-OCR attempt and, on success, its last known result.
+    Persist one plate-OCR attempt and its result.
 
     ``DONE``/``REVIEW`` — результат попытки: обновляет ``plate_status`` и
-    ``plate_number``. Если в новой попытке номера нет (``REVIEW``-конфликт
-    вариантов или ничего не прочитано), последний известный номер и его
-    поля (суффикс, текст, уверенность) сохраняются: ``COALESCE``/``CASE`` не
-    дают пустому повтору стереть ранее прочитанный номер. ``FAILED`` и
-    ``SKIPPED`` пишут только ``plate_attempt_*``: последний успешный номер
-    сохраняется, иначе неудачный повтор стирал бы хорошее чтение.
+    ``plate_number``. Результат пишется сразу: найденный номер сохраняется,
+    а пустое чтение (нет номера) записывает ``NULL`` в номер/суффикс/текст/
+    уверенность, чтобы грид видел фактическое состояние. Повторный прогон
+    (deep scan) при повторном пустом результате тоже оставляет ``NULL``.
+    ``FAILED`` и ``SKIPPED`` пишут только ``plate_attempt_*`` и не трогают
+    последний сохранённый результат.
 
     Номер не всегда есть — это нормальное состояние, а не ошибка.
     """
@@ -478,13 +478,10 @@ def save_plate_result(
                         plate_attempt_error = %s,
                         plate_attempt_at = CURRENT_TIMESTAMP,
                         plate_status = %s,
-                        plate_number = COALESCE(%s::text, plate_number),
-                        plate_suffix = CASE WHEN %s::text IS NOT NULL
-                                            THEN %s ELSE plate_suffix END,
-                        plate_text = CASE WHEN %s::text IS NOT NULL
-                                          THEN %s ELSE plate_text END,
-                        plate_confidence = CASE WHEN %s::text IS NOT NULL
-                                                THEN %s::real ELSE plate_confidence END,
+                        plate_number = %s::text,
+                        plate_suffix = %s,
+                        plate_text = %s,
+                        plate_confidence = %s::real,
                         plate_variants = %s,
                         plate_crop_path = COALESCE(%s::text, plate_crop_path),
                         plate_model = %s,
@@ -499,11 +496,8 @@ def save_plate_result(
                         error,
                         str(status),
                         number,
-                        number,
                         suffix,
-                        number,
                         text,
-                        number,
                         confidence,
                         Json(variants) if variants is not None else None,
                         crop_path,

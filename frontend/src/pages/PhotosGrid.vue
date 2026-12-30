@@ -1661,12 +1661,56 @@ onBeforeUnmount(() => {
 
   if (suggestTimer !== null) window.clearTimeout(suggestTimer)
   if (clientSuggestTimer !== null) window.clearTimeout(clientSuggestTimer)
+  stopOcrLiveSync()
 })
 
 // Каждый тик опроса в шапке — повод синхронизировать грид. Запросы к
 // /v1/runs/activity и /v1/sort/status делает только store, поэтому сеть не
 // нагружается дважды.
 watch(() => pipeline.tick, () => void syncDuringPipeline())
+
+// Нумерация (OCR) пишет результат в БД сразу. Пока она идёт, подхватываем
+// номера в гриде чаще, чем общий тик пайплайна, чтобы результат был виден
+// сразу после записи.
+const OCR_LIVE_SYNC_MS = 3000
+let ocrLiveTimer = null
+
+function stopOcrLiveSync() {
+  if (ocrLiveTimer !== null) {
+    window.clearInterval(ocrLiveTimer)
+    ocrLiveTimer = null
+  }
+}
+
+async function syncOcrLive() {
+  if (store.loading || viewerOpen.value) return
+  try {
+    await store.syncLoaded()
+  } catch {
+    // Фоновый live-sync не должен мешать гриду.
+  }
+}
+
+function startOcrLiveSync() {
+  if (ocrLiveTimer !== null) return
+  void syncOcrLive()
+  ocrLiveTimer = window.setInterval(() => {
+    void syncOcrLive()
+  }, OCR_LIVE_SYNC_MS)
+}
+
+watch(
+  () => pipeline.active && (pipeline.kind === 'ocr' || pipeline.stage === 'OCR'),
+  (active) => {
+    if (active) startOcrLiveSync()
+    else {
+      stopOcrLiveSync()
+      // Финальный проход: забираем последний записанный номер.
+      void syncOcrLive()
+    }
+  },
+  { immediate: true },
+)
 
 // Arrow keys page through the gallery in the order it is displayed.
 function onKeydown(event) {

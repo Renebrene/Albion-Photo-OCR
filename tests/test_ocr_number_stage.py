@@ -775,8 +775,8 @@ class _PlateRecordingConnection:
         return self.cur
 
 
-def test_save_plate_result_without_number_keeps_previous_number(monkeypatch):
-    """REVIEW/пустое чтение не стирает ранее прочитанный номер (B-01)."""
+def test_save_plate_result_without_number_writes_null(monkeypatch):
+    """Пустое чтение сразу записывает NULL, чтобы грид видел отсутствие номера."""
 
     conn = _PlateRecordingConnection()
     monkeypatch.setattr(billboard_db, "get_connection", lambda: conn)
@@ -786,7 +786,7 @@ def test_save_plate_result_without_number_keeps_previous_number(monkeypatch):
         status="REVIEW",
         number=None,
         suffix=None,
-        text="Разр. № 2683 М",
+        text=None,
         confidence=0.0,
         variants=["strip", "edges"],
         crop_path=None,
@@ -795,17 +795,18 @@ def test_save_plate_result_without_number_keeps_previous_number(monkeypatch):
     )
 
     sql, params = conn.cur.executed[-1]
-    # Номер и его поля сохраняются, если новая попытка номера не дала.
-    assert "plate_number = COALESCE(%s::text, plate_number)" in sql
-    assert "plate_suffix = CASE WHEN %s::text IS NOT NULL THEN %s ELSE plate_suffix END" in sql
-    assert "plate_text = CASE WHEN %s::text IS NOT NULL THEN %s ELSE plate_text END" in sql
-    assert "plate_confidence = CASE WHEN %s::text IS NOT NULL THEN %s::real ELSE plate_confidence END" in sql
-    assert "plate_crop_path = COALESCE(%s::text, plate_crop_path)" in sql
-    assert "plate_number = %s" not in sql
-    # Статус попытки обновляется: конфликт виден как REVIEW.
+    assert "plate_number = %s::text" in sql
+    assert "plate_suffix = %s" in sql
+    assert "plate_text = %s" in sql
+    assert "plate_confidence = %s::real" in sql
+    assert "COALESCE(%s::text, plate_number)" not in sql
+    # Статус попытки обновляется, номер очищается до NULL.
     assert params[0] == "REVIEW"
     assert params[2] == "REVIEW"
     assert params[3] is None
+    assert params[4] is None
+    assert params[5] is None
+    assert params[6] == 0.0
 
 
 def test_save_plate_result_with_number_rewrites_number_fields(monkeypatch):
@@ -826,10 +827,10 @@ def test_save_plate_result_with_number_rewrites_number_fields(monkeypatch):
     )
 
     sql, params = conn.cur.executed[-1]
-    assert "plate_number = COALESCE(%s::text, plate_number)" in sql
+    assert "plate_number = %s::text" in sql
     assert params[2] == "DONE"
-    assert params[3:10] == ("22", "22", "М", "22", "Разр. № 22 М", "22", 0.9)
-    assert params[11] == "plate_7.jpg"
+    assert params[3:7] == ("22", "М", "Разр. № 22 М", 0.9)
+    assert params[8] == "plate_7.jpg"
 
 
 def test_save_plate_result_failed_only_records_attempt(monkeypatch):
@@ -1113,7 +1114,7 @@ def test_process_photo_deep_no_crop_no_number(monkeypatch):
 
     result = ocr.process_photo_deep("PH_NO_CROP", backends=[])
 
-    assert result["status"] == "NONE"
+    assert result["status"] == "REVIEW"
     assert result["deep_status"] == "NONE"
     assert result["regions"] == []
     assert called["insert"] == 0
