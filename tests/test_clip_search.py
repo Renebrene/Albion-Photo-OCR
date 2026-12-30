@@ -395,7 +395,9 @@ def test_collect_similar_expands_pool_until_page_is_full(clip_index, monkeypatch
     monkeypatch.setattr(service, "_search", fake_search)
     monkeypatch.setattr(service, "_enrich", fake_enrich)
 
-    filtered = service._collect_similar([0.0], days=7, needed=5)
+    filtered = service._collect_similar(
+        [0.0], days=7, needed=5, rank="score"
+    )
 
     # Пул 5 дал 2 подходящих, пул 10 — ровно 5: дальше не расширяемся.
     assert pools == [5, 10]
@@ -1085,3 +1087,93 @@ def test_create_collection_reserves_favorites_name(monkeypatch):
 
     assert response.status_code == 409
     assert created == []
+
+def test_qwen_priority_demotes_known_different_brand_below_unknown(monkeypatch):
+    """Доминирующий бренд берётся по первым похожим фото; другой известный
+    бренд (Лента и т.п.) понижается ниже неизвестных, а не только ниже
+    доминирующего."""
+
+    matches_base = [
+        {"region_id": 1, "photo_id": "PH_" + "a" * 24, "crop_path": "", "score": 0.97},
+        {"region_id": 2, "photo_id": "PH_" + "b" * 24, "crop_path": "", "score": 0.92},
+        {"region_id": 3, "photo_id": "PH_" + "c" * 24, "crop_path": "", "score": 0.90},
+        {"region_id": 4, "photo_id": "PH_" + "d" * 24, "crop_path": "", "score": 0.88},
+    ]
+
+    def fake_search(vector, top_k, exclude_photo_id=None):
+        return [dict(m) for m in matches_base[:top_k]]
+
+    def annotate(matches):
+        for match in matches:
+            if match["region_id"] == 1:
+                match.update(client="Агроторг", brand="Global Village", description="")
+            elif match["region_id"] == 2:
+                match.update(client="Лента", brand="Zewa", description="")
+            elif match["region_id"] == 3:
+                match.update(client=None, brand=None, description="")
+            elif match["region_id"] == 4:
+                match.update(client="ООО «ЯНДЕКС.ЛАВКА»", brand="OREO", description="")
+        return matches
+
+    service._state.rows = [{} for _ in range(4)]
+    service._state.by_photo_positions = {}
+    monkeypatch.setattr(service, "_search", fake_search)
+    monkeypatch.setattr(service, "_enrich", annotate)
+
+    ranked = service._collect_similar([1.0, 0.0], days=0, needed=4)
+    # r1 — доминирующий (Global Village) по первым фото.
+    # r3 — неизвестный бренд, остаётся выше известных чужих брендов.
+    # r2/r4 — известные чужие бренды (Лента/Лавка), понижаются.
+    assert [m["region_id"] for m in ranked] == [1, 3, 2, 4]
+
+
+def test_client_brand_rank_is_stable_across_pages_and_boosts_tail(monkeypatch):
+    """Ранжирование client_brand считается по всему набору совпадений выше
+    порога независимо от offset/limit: страницы не сдвигаются при догрузке,
+    а дальнее совпадение с доминирующим клиентом поднимается уже на первой
+    странице (а не только когда пул дорастёт до него)."""
+
+    matches_base = [
+        {"region_id": 1, "photo_id": "PH_" + "a" * 24, "crop_path": "", "score": 0.97},
+        {"region_id": 2, "photo_id": "PH_" + "b" * 24, "crop_path": "", "score": 0.92},
+        {"region_id": 3, "photo_id": "PH_" + "c" * 24, "crop_path": "", "score": 0.90},
+        {"region_id": 4, "photo_id": "PH_" + "d" * 24, "crop_path": "", "score": 0.88},
+        {"region_id": 5, "photo_id": "PH_" + "e" * 24, "crop_path": "", "score": 0.86},
+        {"region_id": 6, "photo_id": "PH_" + "f" * 24, "crop_path": "", "score": 0.84},
+    ]
+
+    pools: list[int] = []
+
+    def fake_search(vector, top_k, exclude_photo_id=None):
+        pools.append(top_k)
+        return [dict(m) for m in matches_base[:top_k]]
+
+    def annotate(matches):
+        for match in matches:
+            rid = match["region_id"]
+            if rid == 1:
+                match.update(client="Агроторг", brand="Global Village", description="")
+            elif rid == 2:
+                match.update(client="Лента", brand="Zewa", description="")
+            elif rid == 3:
+                match.update(client="Агроторг", brand="Экомилк", description="")
+            elif rid == 4:
+                match.update(client=None, brand=None, description="")
+            elif rid == 5:
+                match.update(client="Лента", brand="Другое", description="")
+            elif rid == 6:
+                match.update(client="Агроторг", brand="Вязанка", description="")
+        return matches
+
+    service._state.rows = [{} for _ in range(len(matches_base))]
+    service._state.by_photo_positions = {}
+    monkeypatch.setattr(service, "_search", fake_search)
+    monkeypatch.setattr(service, "_enrich", annotate)
+
+    first_page = service._collect_similar([1.0, 0.0], days=0, needed=2)
+    second_page = service._collect_similar([1.0, 0.0], days=0, needed=4)
+
+    assert pools == [6, 6]
+    assert [m["region_id"] for m in first_page] == [1, 3]
+    assert [m["region_id"] for m in second_page] == [1, 3, 6, 4]
+    assert second_page[:2] == first_page

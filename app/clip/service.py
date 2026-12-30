@@ -597,22 +597,29 @@ def _jaccard(left: set[str], right: set[str]) -> float:
     return len(left & right) / len(left | right)
 
 
-def _dominant_qwen_fields(matches: list[dict], *, min_score: float = 0.95) -> dict:
+def _dominant_qwen_fields(
+    matches: list[dict], *, min_score: float = 0.95, top_n: int = 10
+) -> dict:
     """
-    Доминирующие клиент/бренд среди самых похожих совпадений.
+    Доминирующие клиент/бренд по первым (самым похожим) фото.
 
-    Ориентир — не исходное фото, а реальные топ-совпадения (score >= 0.95):
-    по ним считаем самый частый клиент и бренд. Описание/теги не участвуют
-    (клиент/бренд в приоритете). При отсутствии кандидатов — пустые поля.
+    Ориентир — первые top_n совпадений с score >= min_score: по ним считаем
+    самый частый клиент и бренд. Остальные бренды/клиенты при ранжировании
+    понижаются. Описание/теги не участвуют (клиент/бренд в приоритете).
+    При отсутствии кандидатов — пустые поля.
     """
 
     from collections import Counter
 
     clients: Counter[str] = Counter()
     brands: Counter[str] = Counter()
+    seen = 0
     for match in matches:
         if float(match.get("score") or 0.0) < min_score:
             continue
+        seen += 1
+        if seen > top_n:
+            break
         client = _compact_name(match.get("client"))
         brand = _compact_name(match.get("brand"))
         if client:
@@ -632,21 +639,32 @@ def _qwen_priority(match: dict, query: dict) -> tuple[int, int, float]:
     """
     Ключ приоритета совпадения по доминирующему QWEN-описанию.
 
-    Сильнее всего одинаковый клиент/бренд (оба — выше одного; бренд
-    конкретнее клиента), затем совпадение описания (Jaccard токенов
-   >= 0.5), внутри группы — прежний порядок CLIP по убыванию сходства.
+    Доминирующий бренд/клиент берётся по первым похожим фото; совпадения с ним
+    поднимаются, а совпадения с другим известным брендом/клиентом понижаются
+    ниже неизвестных. Внутри группы — прежний порядок CLIP по убыванию сходства.
     """
 
-    client_match = bool(
-        query.get("client")
-        and _compact_name(match.get("client")) == query["client"]
-    )
-    brand_match = bool(
-        query.get("brand")
-        and _compact_name(match.get("brand")) == query["brand"]
-    )
-    # бренд весомее клиента: оба = 3, бренд = 2, клиент = 1
+    match_client = _compact_name(match.get("client"))
+    match_brand = _compact_name(match.get("brand"))
+    query_client = str(query.get("client") or "")
+    query_brand = str(query.get("brand") or "")
+
+    client_match = bool(query_client and match_client == query_client)
+    brand_match = bool(query_brand and match_brand == query_brand)
+
+    # бренд весомее клиента: оба = 3, бренд = 2, клиент = 1, неизвестно = 0
     name_tier = (2 if brand_match else 0) + (1 if client_match else 0)
+
+    # Доминирующий известен, но у совпадения другой известный бренд/клиент —
+    # понижаем ниже неизвестных (но не ломаем описание-тайбрейк).
+    if name_tier == 0 and (query_brand or query_client):
+        has_other_known = bool(
+            (query_brand and match_brand and not brand_match)
+            or (query_client and match_client and not client_match)
+        )
+        if has_other_known:
+            name_tier = -1
+
     overlap = _jaccard(
         query.get("description") or set(),
         _desc_tokens(match.get("description")),
@@ -782,11 +800,13 @@ def _collect_similar(
     """
     Совпадения в порядке приоритета, обрезанные по дате съёмки.
 
-    ``rank="client_brand"``: доминирующие клиент/бренд считаются по
+    ``rank="client_brand"``: доминирующие клиент/бренд считаются по первым
     совпадениям score >= ``RERANK_TOP_SCORE`` (0.95), затем порядок задаёт
-    совпадение клиента/бренда, внутри группы — CLIP-сходство. Для этого
-    берутся все совпадения выше порога сходства: иначе кандидат с тем же
-    брендом, но чуть ниже по CLIP, не попал бы в пересортировку.
+    совпадение клиента/бренда, внутри группы — CLIP-сходство. Пересортировка
+    идёт по всему набору совпадений выше порога сходства независимо от
+    offset/limit: иначе кандидат с тем же брендом, но чуть ниже по CLIP, не
+    попал бы в пересортировку на первой странице, а при догрузке следующей
+    страницы пул расширялся бы и сдвигал уже показанные карточки.
 
     ``rank="score"``: чистый порядок CLIP. Нужно ``needed`` кандидатов
     *после* дата-фильтра; стартовый пул — ``needed * DAYS_POOL_MULTIPLIER``,
@@ -806,14 +826,20 @@ def _collect_similar(
     needed = max(1, int(needed))
     rerank = rank != "score"
 
-    # Дата-фильтр с расширением пула действует в обоих режимах: иначе первая
-    # страница с датами могла бы ложно сообщать «выдача исчерпана» (см.
-    # docstring). В режиме client_brand нужен ещё и полный набор совпадений
-    # score >= RERANK_TOP_SCORE: иначе кандидат с тем же брендом, но чуть
-    # меньшим CLIP, не попал бы в пересортировку.
-    pool = needed if days <= 0 else min(
-        available, max(needed, needed * DAYS_POOL_MULTIPLIER)
-    )
+    if rerank:
+        # Полный набор совпадений выше порога: приоритеты должны быть
+        # одинаковыми на всех страницах и в «Выбрать все». Иначе при росте
+        # offset пул расширяется, в него попадают дальние совпадения с
+        # доминирующим клиентом/брендом, встают выше уже показанных карточек
+        # и сдвигают страницы. Порог сходства отсекает хвост в `_search`, так
+        # что это не весь индекс, а только реальные совпадения.
+        pool = available
+    else:
+        # Дата-фильтр с расширением пула: иначе первая страница с датами
+        # могла бы ложно сообщать «выдача исчерпана» (см. docstring).
+        pool = needed if days <= 0 else min(
+            available, max(needed, needed * DAYS_POOL_MULTIPLIER)
+        )
 
     enriched_by_region: dict[int, dict] = {}
 
