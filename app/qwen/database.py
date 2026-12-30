@@ -362,7 +362,13 @@ def photo_ids_missing_in_period(
     address_ids: list[int] | None = None,
 ) -> list[str]:
     """
-    Photo ids in [from, to] that have no successful QWEN row yet.
+    Photo ids in [from, to] that still need a description.
+
+    A DONE row with an empty ``description`` is NOT a successful description:
+    QWEN can return an unreadable/empty answer and still finish successfully.
+    Such photos must be retried by the manual "дополнить" scan — checking only
+    ``status='DONE'`` excluded them and was the reason catch-up did nothing.
+    Photos with a manual edit are never selected for automatic re-description.
 
     Non-destructive: existing descriptions are never touched. Used after a
     pipeline run that skipped QWEN, and for a targeted catch-up scan.
@@ -394,6 +400,13 @@ def photo_ids_missing_in_period(
                       SELECT 1 FROM public.photo_qwen AS q
                       WHERE q.photo_id = p.photo_id
                         AND q.status = 'DONE'
+                        AND q.description IS NOT NULL
+                        AND btrim(q.description) <> ''
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.photo_qwen AS q
+                      WHERE q.photo_id = p.photo_id
+                        AND q.qwen_model = 'manual-edit'
                   )
                 """
                 + address_clause

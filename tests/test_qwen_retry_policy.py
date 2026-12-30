@@ -78,7 +78,7 @@ def test_second_pass_selects_empty_descriptions_and_keeps_manual_edits(monkeypat
     assert "q.qwen_model = 'manual-edit'" in sql
 
 
-def test_period_scan_retries_photos_that_failed(monkeypatch):
+def test_period_scan_retries_empty_descriptions_and_keeps_manual_edits(monkeypatch):
     from app.qwen import database as qwen_db
 
     cursor = _patch(monkeypatch, qwen_db, _Cursor(rows=[]))
@@ -89,6 +89,11 @@ def test_period_scan_retries_photos_that_failed(monkeypatch):
 
     sql, _params = cursor.queries[0]
     assert "q.status = 'DONE'" in sql
+    # DONE с пустым описанием — не успешное описание: такой кадр идёт в догон.
+    assert "btrim(q.description) <> ''" in sql
+    assert "q.description IS NOT NULL" in sql
+    # Ручные правки не перезаписываются автоматическим сканом.
+    assert "q.qwen_model = 'manual-edit'" in sql
 
 
 # ---- зависшие задания ----
