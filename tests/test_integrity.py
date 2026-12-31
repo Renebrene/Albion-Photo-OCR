@@ -5,6 +5,7 @@ Only .jpg/.jpeg with JPEG/MPO containers are accepted.
 The source file is read-only; these tests never modify inputs.
 """
 
+import os
 from pathlib import Path
 
 from PIL import Image
@@ -15,6 +16,7 @@ from app.ingest.integrity import (
     calculate_sha256,
     check_file,
     discover_files,
+    upload_taken_at,
 )
 
 
@@ -103,3 +105,18 @@ def test_supported_constants_are_jpeg_only():
     assert SUPPORTED_EXTENSIONS == {".jpg", ".jpeg"}
     assert SUPPORTED_FORMATS == {"JPEG", "MPO"}
     assert ".png" not in SUPPORTED_EXTENSIONS
+
+
+def test_upload_taken_at_uses_file_mtime(tmp_path):
+    import datetime as dt
+
+    path = tmp_path / "shot.JPG"
+    path.write_bytes(b"x")
+    os.utime(path, (0, 0))
+
+    expected = dt.datetime.fromtimestamp(0).strftime("%Y-%m-%d %H:%M:%S")
+    assert upload_taken_at(path) == expected
+
+
+def test_upload_taken_at_missing_path_returns_none(tmp_path):
+    assert upload_taken_at(tmp_path / "missing.JPG") is None

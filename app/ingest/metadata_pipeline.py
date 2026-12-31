@@ -15,12 +15,11 @@ scheme. Running it without the migration fails loudly in
 
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 
 from app.ingest.identity import create_identity
 from app.ingest.identity_v2 import create_metadata_identity
-from app.ingest.integrity import check_file
+from app.ingest.integrity import check_file, upload_taken_at
 from app.ingest.metadata_integrity import check_file_metadata
 from app.ingest.register import register_photo, register_photo_metadata
 from app.ingest.shadow import record_shadow
@@ -60,7 +59,7 @@ def process_file_metadata(path: str | Path):
             width=integrity["width"],
             height=integrity["height"],
             size_bytes=integrity["size_bytes"],
-            taken_at=integrity["taken_at"] or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            taken_at=integrity["taken_at"] or upload_taken_at(path),
         )
 
     # Incomplete metadata: the only trustworthy identity is the content SHA.
@@ -87,5 +86,5 @@ def process_file_metadata(path: str | Path):
         width=deep["width"],
         height=deep["height"],
         size_bytes=deep["size_bytes"],
-        taken_at=deep["taken_at"] or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        taken_at=deep["taken_at"] or upload_taken_at(path),
     )

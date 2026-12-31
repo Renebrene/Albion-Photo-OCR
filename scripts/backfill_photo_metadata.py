@@ -4,8 +4,9 @@ Backfill photos.size_bytes / photos.taken_at for already-registered photos.
 
 Migration 018 adds the two columns empty; rows registered before it keep NULL
 until this script re-reads their source file. Source files are only ever read
-(opened), never modified, and only EXIF metadata is touched - no hashing, so
-the run is cheap even for a large corpus.
+(opened), never modified; no hashing, so the run is cheap even for a large
+corpus. When a file has no EXIF capture date, its upload date (mtime) is
+stored as `taken_at`.
 
 Usage:
     python scripts/backfill_photo_metadata.py [--dry-run] [--limit N]
@@ -56,22 +57,29 @@ def read_metadata(path: Path) -> tuple[int, str | None]:
     """
     (size_bytes, taken_at) of one source file.
 
-    taken_at is None when the file carries no usable EXIF date; the caller
-    still stores the size, so a second run does not re-read the file.
+    `taken_at` is the EXIF capture date; when the file has no usable EXIF
+    date, the file's upload date (mtime) is used. The caller still stores
+    the size even when no date can be determined.
     """
 
     from PIL import Image
 
-    from app.ingest.integrity import read_taken_at
+    from app.ingest.integrity import read_taken_at, upload_taken_at
 
     size_bytes = path.stat().st_size
 
+    taken_at = None
     try:
         with Image.open(path) as image:
-            return size_bytes, read_taken_at(image)
+            taken_at = read_taken_at(image)
     except Exception:
         # Not decodable (or EXIF unreadable): the size is still worth storing.
-        return size_bytes, None
+        pass
+
+    if taken_at is None:
+        taken_at = upload_taken_at(path)
+
+    return size_bytes, taken_at
 
 
 def main() -> int:

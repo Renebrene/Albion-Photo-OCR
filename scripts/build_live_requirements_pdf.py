@@ -167,6 +167,11 @@ def main() -> None:
             "раздел доступен только администратору.",
             s["body"],
         ),
+        Paragraph(
+            "• taken_at: при отсутствии EXIF-даты заполняется датой загрузки файла "
+            "(mtime) — как при новом инспекте, так и в backfill для старых строк.",
+            s["body"],
+        ),
         PageBreak(),
         Paragraph("2. albion_dialogs (расшифровка диалогов)", s["h2"]),
         Paragraph(

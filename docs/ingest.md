@@ -127,7 +127,7 @@ PhotoRecord → DATABASE IDENTITY CHECK → NEW / EXISTING / CONFLICT → INSERT
 - `width`;
 - `height`;
 - `frame_count`;
-- `taken_at` (ISO-строка или `NULL`);
+- `taken_at` (ISO-строка; `NULL` только если файл недоступен для `stat()`) — дата съёмки из EXIF, при отсутствии тега — дата загрузки файла (mtime).
 - `decoded`;
 - `integrity_status`;
 - `error`.

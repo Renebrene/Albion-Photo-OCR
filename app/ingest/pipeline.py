@@ -9,7 +9,7 @@ from app.core.errors import redact_paths
 from app.core.parallel import bounded_submit, default_window
 from app.ingest.identity import create_identity
 from app.ingest.identity_v2 import IDENTITY_SCHEME, active_scheme
-from app.ingest.integrity import check_file, date_in_period, discover, file_date
+from app.ingest.integrity import check_file, date_in_period, discover, file_date, upload_taken_at
 from app.ingest.register import PhotoRecord, register_photo
 from app.ingest.shadow import record_shadow
 from app.ingest.result import (
@@ -38,11 +38,13 @@ def taken_at_date(taken_at: object) -> date | None:
         return None
 
 
-def _fallback_taken_at(taken_at: object) -> str | None:
-    """Use ingestion (upload) time when EXIF capture date is missing."""
+def _fallback_taken_at(taken_at: object, path: Path | None = None) -> str | None:
+    """Use the file's upload date when EXIF capture date is missing."""
 
     if taken_at:
         return str(taken_at)
+    if path is not None:
+        return upload_taken_at(path)
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -93,7 +95,7 @@ def process_file(path: str | Path) -> PhotoRecord:
         width=integrity["width"],
         height=integrity["height"],
         size_bytes=integrity["size_bytes"],
-        taken_at=_fallback_taken_at(integrity["taken_at"]),
+        taken_at=_fallback_taken_at(integrity["taken_at"], path),
     )
 
 

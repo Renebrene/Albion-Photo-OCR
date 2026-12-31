@@ -230,6 +230,22 @@ def file_date(path: Path) -> date | None:
         return None
 
 
+def upload_taken_at(path: Path) -> str | None:
+    """
+    Full timestamp of the file's own date (mtime), in the EXIF format.
+
+    Used as the `taken_at` fallback for photos without any EXIF capture
+    date: the file on disk has a real "дата загрузки", so the stored
+    `taken_at` is no longer left NULL.
+    """
+
+    try:
+        moment = datetime.fromtimestamp(path.stat().st_mtime)
+    except OSError:
+        return None
+    return moment.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def date_in_period(
     value: date | None,
     since: date | None,

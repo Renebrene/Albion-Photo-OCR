@@ -100,12 +100,12 @@ erDiagram
 | `width` | INTEGER | NOT NULL |
 | `height` | INTEGER | NOT NULL |
 | `created_at` | TIMESTAMP | NOT NULL DEFAULT CURRENT_TIMESTAMP |
-| `taken_at` | TIMESTAMP | NULL — дата съёмки из EXIF (`018`) |
+| `taken_at` | TIMESTAMP | NULL до заполнения; дата съёмки из EXIF (`018`), при отсутствии тега — дата загрузки файла (mtime) |
 | `size_bytes` | BIGINT | NULL — размер исходного файла в байтах (`018`) |
 
 `photo_id = PH_ + первые 24 hex SHA-256`. `sha256 UNIQUE` гарантирует одну строку на физический файл.
 
-**`taken_at` / `size_bytes` (2026-10-14, `018_photo_metadata.sql`).** `taken_at` — `EXIF DateTimeOriginal` (fallback `DateTimeDigitized`) кадра 0; `NULL`, если тега нет. `size_bytes` — `stat()` исходника; используется для быстрого пропуска уже зарегистрированных файлов по паре (имя, размер) и для показа веса в интерфейсе. Обе колонки аддитивные; строки, зарегистрированные до `018`, остаются `NULL` до `scripts/backfill_photo_metadata.py` (скрипт только читает исходники). Фильтр грида по дате выбирает колонку: `date_mode=upload` → `created_at`, `date_mode=capture` → `taken_at`.
+**`taken_at` / `size_bytes` (2026-10-14, `018_photo_metadata.sql`).** `taken_at` — `EXIF DateTimeOriginal` (fallback `DateTimeDigitized`) кадра 0; при отсутствии тега заполняется датой загрузки файла (mtime). `size_bytes` — `stat()` исходника; используется для быстрого пропуска уже зарегистрированных файлов по паре (имя, размер) и для показа веса в интерфейсе. Обе колонки аддитивные; строки, зарегистрированные до `018`, оставляют `taken_at` NULL до `scripts/backfill_photo_metadata.py`; этот скрипт теперь подставляет для них дату загрузки. Фильтр грида по дате выбирает колонку: `date_mode=upload` → `created_at`, `date_mode=capture` → `taken_at`.
 
 ### 4.2 `photo_previews` — производные превью (PREVIEW)
 
